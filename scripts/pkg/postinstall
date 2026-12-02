@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+
+app="/Applications/Intel-Hao-Xcode27 Installer.app"
+console_user=$(/usr/bin/stat -f%Su /dev/console)
+[[ -d "$app" && "$console_user" != "root" && "$console_user" != "loginwindow" ]] || exit 0
+uid=$(/usr/bin/id -u "$console_user")
+/bin/launchctl asuser "$uid" /usr/bin/open -a "$app" || true
+exit 0

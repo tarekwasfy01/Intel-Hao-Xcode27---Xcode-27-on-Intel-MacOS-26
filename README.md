@@ -34,7 +34,9 @@ authenticated flow, installs the launcher, and offers to hide the original
 Xcode bundle. The package itself must not contain Apple's Xcode download. The
 current tree contains packaging scaffolding, not that finished GUI installer.
 
-The current scripts are scaffolding for those stages. Read
+The current SwiftUI app and `.pkg` build scripts provide the UI and package
+entry point, but remain experimental and gated on a matching Hao release.
+Read
 [the implementation status](docs/STATUS.md) before running them.
 
 ## Important limits

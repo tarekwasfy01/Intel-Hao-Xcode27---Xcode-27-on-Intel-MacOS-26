@@ -46,15 +46,17 @@ Last updated: 2026-12-02
 4. Run the acceptance plan on a logged-in desktop session.
 5. Only then enable the one-click installer path that hides the original app
    and places the launcher in `/Applications`.
-6. Implement the GUI installer app and connect it to the staged scripts; then
-   make `package-installer-pkg.sh` produce the single user-facing `.pkg`.
+6. Resolve xcodes/macOS authentication interaction and validate the GUI app
+   and automatic package launch in a logged-in desktop session.
 
 ## One-click package status
 
-The repository contains scripts for checking, downloading, embedding, and
-launching, plus a `pkgbuild` wrapper that expects an installer `.app`. That
-GUI app does not exist yet, and no distributable `.pkg` has been built. The
-maintainer Hao release builder also remains gated by matching-Xcode acceptance;
-the release manifest is `not_ready`, so end-user installation currently stops
-before changing Xcode.
+The repository now contains a SwiftUI installer app with a log view, an
+estimated phase bar, a Terminal handoff for interactive Apple/macOS prompts,
+and an explicit release gate. `package-installer-pkg.sh` builds the app and
+makes a `.pkg` that attempts to open it for the logged-in user. The app
+disables installation while the matching Hao release is `not_ready`. This is
+a development package path, not yet a verified one-click public installer:
+xcodes authentication, package launch, and the complete Xcode flow still need
+desktop acceptance.
 
