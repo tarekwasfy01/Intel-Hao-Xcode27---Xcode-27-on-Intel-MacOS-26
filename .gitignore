@@ -1,0 +1,15 @@
+.DS_Store
+.work/
+build/
+dist/
+logs/
+*.ips
+*.crash
+*.xip
+*.ipsw
+*.dmg
+*.pkg
+*.app/
+secrets.env
+*.xcuserstate
+

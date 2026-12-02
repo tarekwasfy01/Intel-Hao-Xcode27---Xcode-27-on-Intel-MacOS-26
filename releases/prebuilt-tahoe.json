@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "status": "not_ready",
+  "target": {
+    "architecture": "x86_64",
+    "macos_version": "26.7.2",
+    "macos_build": "25G332"
+  },
+  "xcode": {
+    "version": "27.2",
+    "build": "25400.63.5"
+  },
+  "cache": {
+    "architecture": "x86_64h",
+    "uuid": "21FB8708FC8E3765BE8C65D612CDF049"
+  },
+  "hao": {
+    "repository": "https://github.com/lythka/hao-runtime.git",
+    "base_commit": "a2e29a4c430e2aa796450685b3c3c8028ab6b5d0",
+    "patch": "patches/hao-runtime/xcode27-tahoe.patch",
+    "patch_sha256": "pending"
+  },
+  "artifact": {
+    "filename": null,
+    "url": null,
+    "sha256": null
+  },
+  "notes": [
+    "Template copied from the current experiment; not a published or supported release.",
+    "Do not enable status=released until the complete Xcode app and Continue flow pass the acceptance plan."
+  ]
+}
