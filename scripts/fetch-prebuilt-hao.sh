@@ -34,22 +34,20 @@ printf '%s  %s\n' "$sha256" "$archive" | /usr/bin/shasum -a 256 --check --status
     echo "Hao artifact checksum mismatch; refusing to extract it." >&2
     exit 65
 }
-members="$dest/archive-members.txt"
-if ! /usr/bin/tar -tzf "$archive" > "$members" || /usr/bin/python3 - "$members" <<'PY'
-import sys
-for line in open(sys.argv[1], encoding='utf-8'):
-    name=line.rstrip('\n')
-    parts=name.split('/')
-    if name.startswith('/') or '..' in parts:
-        raise SystemExit(0)
-raise SystemExit(1)
+if ! /usr/bin/python3 - "$archive" <<'PY'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    for member in archive.getmembers():
+        path=pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or '..' in path.parts:
+            raise SystemExit(1)
+        if not (member.isfile() or member.isdir()):
+            raise SystemExit(1)
 PY
 then
-    rm -f "$members"
     rm -f "$archive"
     echo "Hao archive contains an unsafe path; refusing to extract it." >&2
     exit 65
 fi
-rm -f "$members"
 /usr/bin/tar -xzf "$archive" -C "$dest"
 echo "$dest"
