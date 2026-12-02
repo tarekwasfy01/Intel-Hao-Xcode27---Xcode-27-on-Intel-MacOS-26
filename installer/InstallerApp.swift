@@ -154,7 +154,7 @@ struct InstallerView: View {
                 }
                 .padding(10)
                 .background(.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                .onChange(of: model.output) { _ in proxy.scrollTo("tail", anchor: .bottom) }
+                .onReceive(model.$output) { _ in proxy.scrollTo("tail", anchor: .bottom) }
             }
             .frame(minHeight: 260)
 

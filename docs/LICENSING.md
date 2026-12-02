@@ -16,10 +16,12 @@ GitHub releases.
 
 ## Other tools
 
-`xcodes` is an independent open-source downloader. The installer uses the
-upstream release or Homebrew formula and does not bundle its executable in
-this prototype. Preserve its license and signing/notarization checks if a
-future release changes that policy.
+`xcodes` is an independent open-source downloader. If it is not already
+installed, the installer downloads the pinned upstream release into the user's
+Application Support folder, checks the published SHA-256, and verifies its
+code signature. The installer does not build or modify the xcodes binary.
+Keep its upstream [MIT license](https://github.com/XcodesOrg/xcodes/blob/main/LICENSE)
+notice available to users.
 
 ## Contributions and logs
 

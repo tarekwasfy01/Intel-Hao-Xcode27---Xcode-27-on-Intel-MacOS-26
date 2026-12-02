@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 manifest=${1:-"$root/releases/prebuilt-tahoe.json"}
 dest=${2:-"$root/.work/prebuilt-hao"}
+embedded=${3:-}
 
 [[ -f "$manifest" ]] || {
     echo "No published prebuilt manifest exists yet: $manifest" >&2
@@ -28,7 +29,12 @@ PY
 
 mkdir -p "$dest"
 archive="$dest/$filename"
-/usr/bin/curl --fail --location --retry 3 --output "$archive" "$url"
+if [[ -n "$embedded" ]]; then
+    [[ -f "$embedded" ]] || { echo "Bundled Hao release archive is missing: $embedded" >&2; exit 69; }
+    if [[ "$embedded" != "$archive" ]]; then cp "$embedded" "$archive"; fi
+else
+    /usr/bin/curl --fail --location --retry 3 --output "$archive" "$url"
+fi
 printf '%s  %s\n' "$sha256" "$archive" | /usr/bin/shasum -a 256 --check --status || {
     rm -f "$archive"
     echo "Hao artifact checksum mismatch; refusing to extract it." >&2

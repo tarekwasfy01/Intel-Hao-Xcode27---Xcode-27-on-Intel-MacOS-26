@@ -3,8 +3,40 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
+if [[ "$app" != /* ]]; then app="$root/$app"; fi
+mkdir -p "$(dirname "$app")"
+app_parent=$(cd "$(dirname "$app")" && pwd -P)
+dist_parent=$(cd "$root/dist" 2>/dev/null && pwd -P || true)
+[[ -n "$dist_parent" && "$app_parent" == "$dist_parent" && "$(basename "$app")" != "." ]] || {
+    echo "Installer app output must be a direct child of $root/dist" >&2
+    exit 64
+}
+app="$app_parent/$(basename "$app")"
 contents="$app/Contents"
 resources="$contents/Resources"
+
+release_status=$(/usr/bin/python3 - "$root/releases/prebuilt-tahoe.json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1])).get('status', ''))
+PY
+)
+archive=${HAO_PREBUILT_ARCHIVE:-}
+if [[ "$release_status" == "released" ]]; then
+    [[ -f "$archive" ]] || {
+        echo "HAO_PREBUILT_ARCHIVE must point to the matching released Hao archive." >&2
+        exit 69
+    }
+    expected=$(/usr/bin/python3 - "$root/releases/prebuilt-tahoe.json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))['artifact']['sha256'])
+PY
+)
+    actual=$(/usr/bin/shasum -a 256 "$archive" | /usr/bin/awk '{print $1}')
+    [[ "$actual" == "$expected" ]] || { echo "Hao archive checksum does not match the release manifest." >&2; exit 65; }
+elif [[ -n "$archive" ]]; then
+    echo "Refusing to bundle an Hao archive while the release manifest is not released." >&2
+    exit 65
+fi
 
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$resources/InstallerPayload"
@@ -15,6 +47,9 @@ swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.work/swi
 ditto "$root/scripts" "$resources/InstallerPayload/scripts"
 ditto "$root/releases" "$resources/InstallerPayload/releases"
 ditto "$root/docs" "$resources/InstallerPayload/docs"
+if [[ "$release_status" == "released" ]]; then
+    cp "$archive" "$resources/InstallerPayload/prebuilt-hao.tar.gz"
+fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +69,10 @@ cat > "$contents/Info.plist" <<'PLIST'
 PLIST
 printf 'APPL????' > "$contents/PkgInfo"
 plutil -lint "$contents/Info.plist" >/dev/null
-codesign --force --sign - "$app"
+if [[ -n "${APP_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --sign "$APP_SIGN_IDENTITY" "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
 echo "$app"

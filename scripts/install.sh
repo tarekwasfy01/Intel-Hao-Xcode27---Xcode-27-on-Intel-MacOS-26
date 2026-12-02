@@ -2,13 +2,21 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+home=${HOME:?HOME is not set}
+work="$home/Library/Application Support/Intel-Hao-Xcode27"
+mkdir -p "$work"
 "$root/scripts/check-host.sh"
 
 xcode=$(XCODE_VERSION=${XCODE_VERSION:-27.2} "$root/scripts/find-xcode.sh" 2>/dev/null) || {
     "$root/scripts/download-xcode.sh" >/dev/null
     xcode=$(XCODE_VERSION=${XCODE_VERSION:-27.2} "$root/scripts/find-xcode.sh")
 }
-prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh")
+embedded="$root/prebuilt-hao.tar.gz"
+if [[ -f "$embedded" ]]; then
+    prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$root/releases/prebuilt-tahoe.json" "$work/prebuilt-hao" "$embedded")
+else
+    prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$root/releases/prebuilt-tahoe.json" "$work/prebuilt-hao")
+fi
 
 cat <<EOF
 This prototype will modify Xcode in place, install a launcher in /Applications,
@@ -22,8 +30,8 @@ EOF
     exit 64
 }
 
-"$root/scripts/embed-xcode.sh" "$xcode" "$prebuilt"
-launcher="$root/dist/Xcode 27 via Hao.app"
+sudo "$root/scripts/embed-xcode.sh" "$xcode" "$prebuilt"
+launcher="$work/Xcode 27 via Hao.app"
 LAUNCHER_BINARY="$prebuilt/bin/Launch" "$root/scripts/build-launcher.sh" "$xcode" "$launcher" >/dev/null
 
 dest='/Applications/Xcode 27 via Hao.app'

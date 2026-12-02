@@ -5,7 +5,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
 version=${PKG_VERSION:-0.1.0}
 out=${2:-"$root/dist/Intel-Hao-Xcode27-Installer-$version.pkg"}
-[[ -d "$app" ]] || "$root/scripts/build-installer-app.sh" "$app" >/dev/null
+[[ ! -e "$out" ]] || { echo "Output already exists; choose a fresh package path: $out" >&2; exit 73; }
+if [[ "${SKIP_APP_BUILD:-NO}" != "YES" ]]; then
+    "$root/scripts/build-installer-app.sh" "$app" >/dev/null
+else
+    [[ -d "$app" ]] || { echo "Installer app missing: $app" >&2; exit 69; }
+fi
 [[ -n "${INSTALLER_IDENTITY:-}" || "${ALLOW_UNSIGNED_PKG:-}" == "YES" ]] || {
     echo "Set INSTALLER_IDENTITY for a signed release, or ALLOW_UNSIGNED_PKG=YES for a local development package." >&2
     exit 64

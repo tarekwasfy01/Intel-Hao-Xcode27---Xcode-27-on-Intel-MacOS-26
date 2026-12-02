@@ -46,8 +46,8 @@ Last updated: 2026-12-02
 4. Run the acceptance plan on a logged-in desktop session.
 5. Only then enable the one-click installer path that hides the original app
    and places the launcher in `/Applications`.
-6. Resolve xcodes/macOS authentication interaction and validate the GUI app
-   and automatic package launch in a logged-in desktop session.
+6. Validate package launch, Terminal authentication, and the installer flow in
+   a logged-in desktop session after a matching Hao release is ready.
 
 ## One-click package status
 
@@ -57,6 +57,10 @@ and an explicit release gate. `package-installer-pkg.sh` builds the app and
 makes a `.pkg` that attempts to open it for the logged-in user. The app
 disables installation while the matching Hao release is `not_ready`. This is
 a development package path, not yet a verified one-click public installer:
-xcodes authentication, package launch, and the complete Xcode flow still need
-desktop acceptance.
+package launch and the complete Xcode flow still need desktop acceptance.
+
+If Xcode is absent and `xcodes` is not already installed, the installer now
+downloads the official XcodesOrg CLI release, checks its pinned SHA-256, and
+verifies its code signature. Authentication stays in the interactive
+Terminal session; Homebrew is not required.
 

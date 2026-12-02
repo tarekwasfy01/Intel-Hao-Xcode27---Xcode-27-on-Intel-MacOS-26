@@ -14,12 +14,13 @@ use.
 ## What the installer is intended to do
 
 1. Check that the host is an Intel Mac running macOS 26.
-2. Find Xcode 27.2 or download it through `xcodes`, which authenticates with
+2. Find Xcode 27.2 or download it through the official, checksum-pinned
+   `xcodes` CLI release, which authenticates with
    the user's Apple Developer account and stores credentials in the macOS
    keychain.
-3. Download our prebuilt, versioned Hao runtime package and verify its SHA-256
-   manifest. End users do not compile Hao. A developer-only build script is
-   retained for producing and reviewing releases.
+3. Use our prebuilt, versioned Hao runtime package and verify its SHA-256
+   manifest. The final `.pkg` can contain this release archive. End users do
+   not compile Hao. A developer-only build script produces reviewed releases.
 4. Embed Hao into Xcode's universal launcher and all required ARM-only program
    files. For supported Xcode/Tahoe builds, use precomputed stub skeletons so
    the target does not need to link them. The OS shared cache is never copied
@@ -28,16 +29,13 @@ use.
    `/Applications`, then hide the original Xcode bundle without deleting it.
 6. Collect diagnostics and provide an unhide/restore helper.
 
-The intended deliverable is one signed `.pkg` that starts a GUI installer,
-shows progress and a readable log, obtains the user's Xcode through Apple's
-authenticated flow, installs the launcher, and offers to hide the original
-Xcode bundle. The package itself must not contain Apple's Xcode download. The
-current tree contains packaging scaffolding, not that finished GUI installer.
-
-The current SwiftUI app and `.pkg` build scripts provide the UI and package
-entry point, but remain experimental and gated on a matching Hao release.
-Read
-[the implementation status](docs/STATUS.md) before running them.
+The target deliverable is one signed `.pkg` that installs and opens a GUI
+installer, obtains the user's Xcode through Apple's authenticated flow,
+prepares Hao, installs the launcher, and hides the original Xcode bundle. The
+package never contains Apple's Xcode download. The current SwiftUI app and
+`.pkg` build scripts provide the entry point, but remain experimental and
+gated on a matching Hao release. Read [the implementation status](docs/STATUS.md)
+first.
 
 ## Important limits
 
@@ -62,6 +60,15 @@ cd Intel-Hao-Xcode27
 ./scripts/check-host.sh
 ./scripts/inspect-xcode.sh
 ```
+
+To build a local unsigned development package:
+
+```sh
+ALLOW_UNSIGNED_PKG=YES ./scripts/package-installer-pkg.sh
+```
+
+The installer app currently displays the release gate because no Hao release
+has passed the Continue-flow acceptance step.
 
 The full installer is intentionally gated until the open issues in
 `docs/STATUS.md` and the acceptance cases in `docs/TEST_PLAN.md` are resolved.

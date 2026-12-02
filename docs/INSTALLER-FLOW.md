@@ -1,16 +1,20 @@
 # Installer flow
 
-The eventual one-click app should perform the following steps in order and
-write a readable, timestamped log for each phase.
+The one-click `.pkg` installs and opens the SwiftUI installer app. The app
+shows a timestamped log and estimated phase progress. It hands interactive
+Apple ID and macOS administrator prompts to Terminal so credentials do not
+pass through the app log. Working files go under the user's
+`~/Library/Application Support/Intel-Hao-Xcode27`, outside the read-only app
+bundle.
 
 The target release is one signed `.pkg` that installs and opens a GUI
 installer. That installer obtains Xcode from Apple after user authentication,
-then prepares Hao, installs the launcher, and offers to hide the original
-Xcode bundle. A static package cannot contain Apple's Xcode download. The
-current `package-installer-pkg.sh` is only a packaging stub: the GUI app and
-the automatic post-install launch/progress workflow still need implementation.
-A local unsigned package is acceptable for development tests, but not a
-finished public release.
+then prepares Hao, installs the launcher, and hides the original Xcode bundle.
+A static package cannot contain Apple's Xcode download. Once a matching Hao
+release has passed acceptance, `HAO_PREBUILT_ARCHIVE` can bundle that
+precompiled runtime and its skeletons directly in the `.pkg`; the installer
+verifies the manifest hash before use. A local unsigned package is acceptable
+for development, but not a finished public release.
 
 ## 1. Check the host
 
@@ -20,16 +24,20 @@ final Xcode launch. Stop before changing files when a requirement is missing.
 
 ## 2. Locate or obtain Xcode
 
-Search for the exact Xcode 27.2 build first. If absent, use the `xcodes`
-command-line downloader and its Apple authentication flow. Never scrape or
-reuse another user's download URL or credentials. If authentication or the
-version lookup fails, ask the user to download Xcode from Apple and rerun the
-installer against the resulting `.app`.
+Search for the exact Xcode 27.2 build first. If absent, use the official
+XcodesOrg `xcodes` CLI release and its Apple authentication flow. The CLI is
+downloaded only if the host does not already have it, and its archive is
+checked against a pinned SHA-256. Never scrape or reuse another user's
+download URL or credentials. If authentication or the version lookup fails,
+ask the user to download Xcode from Apple and rerun the installer against the
+resulting `.app`.
 
 ## 3. Fetch prebuilt Hao
 
-Download a versioned Hao runtime package from this project's GitHub Release.
-Verify its SHA-256 against the checked-in release manifest before extraction.
+Use the versioned Hao runtime package bundled in the `.pkg`. During local
+development without a bundled artifact, download it from this project's
+GitHub Release instead. Verify its SHA-256 against the checked-in release
+manifest before extraction.
 The package contains the prebuilt `hao`, `hao-stub`, runtime libraries,
 embedder and supported stub skeletons. End users do not compile Hao.
 
