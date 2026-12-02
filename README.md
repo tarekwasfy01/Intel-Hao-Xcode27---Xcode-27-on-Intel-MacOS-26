@@ -84,4 +84,3 @@ whole upstream tree. See `third_party/licenses/hao-runtime-MIT.txt`.
 Apple Xcode, macOS images, dyld shared caches, SDKs, runtimes, and internal
 `.pkg` files are not included. Each user obtains Apple's software through
 Apple's authenticated download flow.
-
