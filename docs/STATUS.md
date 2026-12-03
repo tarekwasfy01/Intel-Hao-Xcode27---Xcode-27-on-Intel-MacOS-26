@@ -49,8 +49,8 @@ Last updated: 2026-12-03
 - A later attempt to start the launcher from the Codex shell failed: `lsregister`
   stalled while contacting LaunchServices/Spotlight, and direct `open` returned
   `kLSNoExecutableErr`. The launcher binary and its ad-hoc app signature verify
-  locally. No new Xcode process or crash report appeared, so the preference
-  could not be exercised in this turn.
+  locally. That `open` attempt did not start Xcode, so the preference could not
+  be exercised through it.
 - Executing the Launch binary directly bypassed that lookup and did start Xcode,
   but this non-Finder launch exited before the GUI with `malloc_vreport` /
   `tiny_malloc_from_free_list` in its crash report. This is a separate startup
