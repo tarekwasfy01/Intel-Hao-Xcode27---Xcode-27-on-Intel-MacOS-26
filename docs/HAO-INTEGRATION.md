@@ -136,3 +136,11 @@ Components pane reported the iOS 27 simulator as unavailable; no older
 simulator installation has been verified. See `docs/STATUS.md` for the
 observed launch and crash boundary.
 
+As a diagnostic mitigation, the install flow enables the Xcode user default
+`DVTEnableStructureLayoutCycleDetection`. Xcode's own
+`DVTStructuredLayoutKit` contains a diagnostic naming this preference and
+describing how it disables views implicated in repeated layout cycles. This
+setting has not yet been shown to prevent the Components Info crash. To toggle
+it manually, run `scripts/enable-layout-cycle-detection.sh`; verify the crash
+again from a normal GUI launch before calling this a fix.
+

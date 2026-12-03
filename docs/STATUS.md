@@ -40,6 +40,17 @@ Last updated: 2026-12-03
   setup emitted unresolved imports, so its output is not reliable evidence of
   the installed runtime list. Simulator support is not part of the current
   launch acceptance.
+- Enabled Xcode's documented `DVTEnableStructureLayoutCycleDetection` user
+  default after the crash. The embedded `DVTStructuredLayoutKit` diagnostic
+  identifies this preference as the opt-in for detecting layout cycles and
+  disabling implicated structured-layout views. The crash has not yet been
+  retested with this setting. The installer now enables it for the installing
+  user; this is a mitigation experiment, not a confirmed fix.
+- A later attempt to start the launcher from the Codex shell failed: `lsregister`
+  stalled while contacting LaunchServices/Spotlight, and direct `open` returned
+  `kLSNoExecutableErr`. The launcher binary and its ad-hoc app signature verify
+  locally. No new Xcode process or crash report appeared, so the preference
+  could not be exercised in this turn.
 - The release manifest remains `not_ready`. GUI launch is observed, but
   opening a project, using Components without a crash, building, and runtime
   installation remain unverified.
