@@ -51,6 +51,12 @@ Last updated: 2026-12-03
   `kLSNoExecutableErr`. The launcher binary and its ad-hoc app signature verify
   locally. No new Xcode process or crash report appeared, so the preference
   could not be exercised in this turn.
+- Executing the Launch binary directly bypassed that lookup and did start Xcode,
+  but this non-Finder launch exited before the GUI with `malloc_vreport` /
+  `tiny_malloc_from_free_list` in its crash report. This is a separate startup
+  failure from the Components Info crash and does not test the layout-cycle
+  preference. A normal LaunchServices/Finder launch is still needed for that
+  test.
 - The release manifest remains `not_ready`. GUI launch is observed, but
   opening a project, using Components without a crash, building, and runtime
   installation remain unverified.
