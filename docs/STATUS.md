@@ -46,17 +46,22 @@ Last updated: 2026-12-03
   disabling implicated structured-layout views. The crash has not yet been
   retested with this setting. The installer now enables it for the installing
   user; this is a mitigation experiment, not a confirmed fix.
-- A later attempt to start the launcher from the Codex shell failed: `lsregister`
-  stalled while contacting LaunchServices/Spotlight, and direct `open` returned
-  `kLSNoExecutableErr`. The launcher binary and its ad-hoc app signature verify
-  locally. That `open` attempt did not start Xcode, so the preference could not
-  be exercised through it.
-- Executing the Launch binary directly bypassed that lookup and did start Xcode,
-  but this non-Finder launch exited before the GUI with `malloc_vreport` /
-  `tiny_malloc_from_free_list` in its crash report. This is a separate startup
-  failure from the Components Info crash and does not test the layout-cycle
-  preference. A normal LaunchServices/Finder launch is still needed for that
-  test.
+- A direct Launch-binary run on 2026-12-03 (PID 2269) aborted in
+  `HIServices.RegisterApplication` while AppKit initialized. This is the same
+  early GUI-registration failure seen in earlier shell-launched runs; it is
+  separate from the Components → Info SwiftUI/AttributeGraph crash and does
+  not test the layout-cycle preference. Its report does not show the previous
+  `libclang` allocator failure.
+- The `/Applications` launcher copy had a stale `GuestRootPath.txt`; it was
+  replaced from the newer launcher in `~/Applications`. Both now reference
+  the persistent, existing guest root, and the installed app passes strict
+  on-disk signature verification. This corrected configuration did not make
+  direct shell execution viable: PID 2269 still aborted in
+  `HIServices.RegisterApplication` before showing a window.
+- A subsequent `open -a` launch through LaunchServices in the logged-in
+  desktop session started PID 2385 and continued registering frameworks
+  through `Xcode3Core` without a new crash report as of 17:09:47. A visible window,
+  interaction, and the Components → Info path have not yet been confirmed.
 - The release manifest remains `not_ready`. GUI launch is observed, but
   opening a project, using Components without a crash, building, and runtime
   installation remain unverified.
@@ -314,15 +319,14 @@ Last updated: 2026-12-03
 
 ## Current next actions
 
-1. Prepare a persistent arm64e guest root and confirm the launcher records a
-   path that still exists; earlier evidence ties a launch crash to a missing
-   `/private/tmp` guest-root path, although the cause is not proven.
-2. Launch the rebuilt app through LaunchServices in the logged-in desktop
-   session and capture its fresh launcher log/crash report by timestamp.
-3. If onboarding appears, confirm the visible window, test Continue, then test
-   component installation and a clean relaunch as separate steps.
-4. Keep the public installer release marked `not_ready` until GUI startup,
-   restart, and required package flow are confirmed.
+1. Confirm whether the LaunchServices-launched Xcode window becomes visible;
+   the latest log had reached framework registration without a new report.
+2. With the visible GUI, retest Settings → Components → Info while
+   `DVTEnableStructureLayoutCycleDetection=1`, then inspect only a fresh
+   report if it crashes. The previous report remains the known failure: a
+   SwiftUI/AttributeGraph layout recursion ending in `__stack_chk_fail`.
+3. Keep the public installer release marked `not_ready` until GUI startup,
+   component interactions, restart, and required package flow are confirmed.
 
 ## ARM64e guest-cache result
 
