@@ -24,6 +24,18 @@ index 5207bcd..df1b20a 100644
  	codesign -s - -f $@
  
  # hao code runs in signal handlers on native threads that may hold the malloc
+diff --git a/include/hao/runtime.h b/include/hao/runtime.h
+index 15ab2e8..f63eefb 100644
+--- a/include/hao/runtime.h
++++ b/include/hao/runtime.h
+@@ -69,6 +69,7 @@ typedef struct hao_thread {
+     uint8_t *stack;
+     size_t stack_size;
+     int depth;                 /* nested hao_run() levels on this thread */
++    unsigned layout_if_needed_depth; /* native AppKit layout calls through objc.c */
+     uint64_t native_calls, callbacks, traps, steps, blocks;
+     unsigned swift_objects_building;
+     unsigned dlsym_depth;      /* hao_dlsym lookups in progress (a guest malloc zone can re-enter) */
 diff --git a/src/dsc.c b/src/dsc.c
 index 8e0c9e0..e40bfed 100644
 --- a/src/dsc.c
@@ -95,7 +107,7 @@ index 5aa4517..719b297 100644
          hao_call_guest(t, ((uint64_t *)(uintptr_t)img->init_ptrs)[k], args, 5);
      for (uint64_t k = 0; k < img->init_offs_count; k++)
 diff --git a/src/objc.c b/src/objc.c
-index 33cb4e6..9b4df1a 100644
+index 33cb4e6..2c9d3a4 100644
 --- a/src/objc.c
 +++ b/src/objc.c
 @@ -52,6 +52,7 @@ typedef struct { uint64_t count; uint64_t list[]; } protocol_list_t;
@@ -174,6 +186,59 @@ index 33cb4e6..9b4df1a 100644
      /* Prepare every still-unrealized class before registration can publish it
       * or run a Swift metadata initializer. Installing these entries afterwards
       * invokes libobjc's global owner search/cache flush once per method. Classes
+@@ -1862,6 +1878,12 @@ static void msg_rec_make(msg_record *r, hao_thread *t, id recv, Class cls, SEL s
+ /* What a guest message reached (the counters hao_bridge_stats reports) */
+ enum { MSG_NIL, MSG_GUEST, MSG_NATIVE };
+ 
++/* A SwiftUI layout callback can synchronously ask its NSWindow to lay out
++ * again while AppKit is already inside layoutIfNeeded. Under the translated
++ * callback stack this becomes an unbounded AppKit -> guest -> AppKit cycle.
++ * Skip only the recursive request; the outer layout pass remains intact. */
++static uint32_t layout_if_needed_reported;
++
+ static int msgsend(hao_thread *t, uint64_t kind)
+ {
+     hao_cpu *c = &t->cpu;
+@@ -1886,6 +1908,14 @@ static int msgsend(hao_thread *t, uint64_t kind)
+     IMP imp = class_getMethodImplementation(cls, sel);
+     HAO_LOG(3, "msgSend [%s %s]\n", class_getName(cls), sel_getName(sel));
+     c->x[0] = (uint64_t)(uintptr_t)recv;
++    bool layout_if_needed = sel && strcmp(sel_getName(sel), "layoutIfNeeded") == 0;
++    if (layout_if_needed && t->layout_if_needed_depth) {
++        if (!__atomic_exchange_n(&layout_if_needed_reported, 1, __ATOMIC_RELAXED))
++            HAO_LOG(0, "objc: skipped recursive -layoutIfNeeded at depth %u for %s\n",
++                    t->layout_if_needed_depth, class_getName(cls));
++        c->x[0] = 0;   /* the AppKit method returns void */
++        return MSG_NATIVE;
++    }
+     uint64_t g = hao_guest_of_entry((uint64_t)(uintptr_t)imp);
+     if (g) { c->pc = g; return MSG_GUEST; }     /* guest method: stay in translated code */
+     if (sel == bundle_is_loaded && !kind) {
+@@ -1990,13 +2020,20 @@ static int msgsend(hao_thread *t, uint64_t kind)
+         }
+     }
+     /* the signature path converts the result by its encoding, narrow types included */
+-    if (!r->simple && hao_call_native_parsed(c, (uint64_t)(uintptr_t)imp, r->sig, enc)) {
+-        hao_objc_enum_result(c, enum_result);
+-        if (fnret) msgsend_fnret(c);
+-        return MSG_NATIVE;
++    if (!r->simple) {
++        if (layout_if_needed) t->layout_if_needed_depth++;
++        bool called = hao_call_native_parsed(c, (uint64_t)(uintptr_t)imp, r->sig, enc);
++        if (layout_if_needed) t->layout_if_needed_depth--;
++        if (called) {
++            hao_objc_enum_result(c, enum_result);
++            if (fnret) msgsend_fnret(c);
++            return MSG_NATIVE;
++        }
+     }
+     uint64_t arg = c->x[2];
++    if (layout_if_needed) t->layout_if_needed_depth++;
+     hao_native_invoke((uint64_t)(uintptr_t)imp, c, 16);
++    if (layout_if_needed) t->layout_if_needed_depth--;
+     msgsend_result(c, enc);
+     hao_objc_enum_result(c, enum_result);
+     if (fnret) msgsend_fnret(c);
 diff --git a/src/runtime.c b/src/runtime.c
 index 8594f92..cf2d724 100644
 --- a/src/runtime.c

@@ -70,7 +70,6 @@ GUEST_ROOT_PATH="$guest_root_path" "$root/scripts/build-launcher.sh" "$xcode" "$
 dest='/Applications/Xcode 27 via Hao.app'
 sudo ditto "$launcher" "$dest"
 codesign --verify --strict "$dest"
-"$root/scripts/enable-layout-cycle-detection.sh"
 lsregister='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 "$lsregister" -f "$dest"
 sudo chflags hidden "$xcode"

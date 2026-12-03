@@ -26,7 +26,7 @@
     "repository": "https://github.com/lythka/hao-runtime.git",
     "base_commit": "f3abab48c2a6022c2bd1a24aede6ba42fdb7076e",
     "patch": "patches/hao-runtime/xcode27-tahoe.patch",
-    "patch_sha256": "e5566de9682225054021d55dfbf40585cba8777a5411d4c432205b98b0da7457"
+    "patch_sha256": "2b3c199390b704035e1a6aabcaa2da2888a9b7c76b93f433a00bc1d51e674ab2"
   },
   "artifact": {
     "filename": null,

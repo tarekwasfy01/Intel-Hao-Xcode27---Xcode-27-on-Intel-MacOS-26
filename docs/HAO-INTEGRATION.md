@@ -136,11 +136,13 @@ Components pane reported the iOS 27 simulator as unavailable; no older
 simulator installation has been verified. See `docs/STATUS.md` for the
 observed launch and crash boundary.
 
-As a diagnostic mitigation, the install flow enables the Xcode user default
-`DVTEnableStructureLayoutCycleDetection`. Xcode's own
-`DVTStructuredLayoutKit` contains a diagnostic naming this preference and
-describing how it disables views implicated in repeated layout cycles. This
-setting has not yet been shown to prevent the Components Info crash. To toggle
-it manually, run `scripts/enable-layout-cycle-detection.sh`; verify the crash
-again from a normal GUI launch before calling this a fix.
+The installer no longer enables `DVTEnableStructureLayoutCycleDetection`:
+although Xcode's `DVTStructuredLayoutKit` names this preference in a diagnostic,
+the Components → Info crash repeated with the preference set. This SwiftUI
+crash instead showed a synchronous cycle through AppKit `layoutIfNeeded`, Hao's
+Objective-C message bridge, and a translated callback. The current experiment
+tracks `layoutIfNeeded` depth per Hao thread and skips nested requests while
+allowing the outer layout pass to finish. It is installed in the local Xcode
+bundle, but the first fresh-process test is pending; do not describe it as a
+confirmed fix yet.
 

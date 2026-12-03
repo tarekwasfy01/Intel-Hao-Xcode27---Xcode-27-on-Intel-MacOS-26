@@ -43,9 +43,10 @@ Last updated: 2026-12-03
 - Enabled Xcode's documented `DVTEnableStructureLayoutCycleDetection` user
   default after the crash. The embedded `DVTStructuredLayoutKit` diagnostic
   identifies this preference as the opt-in for detecting layout cycles and
-  disabling implicated structured-layout views. The crash has not yet been
-  retested with this setting. The installer now enables it for the installing
-  user; this is a mitigation experiment, not a confirmed fix.
+  disabling implicated structured-layout views. A later Components → Info
+  click still produced the same SwiftUI/AttributeGraph recursion with the
+  setting enabled, so it did not mitigate this crash. It has been removed from
+  the automatic installer flow.
 - A direct Launch-binary run on 2026-12-03 (PID 2269) aborted in
   `HIServices.RegisterApplication` while AppKit initialized. This is the same
   early GUI-registration failure seen in earlier shell-launched runs; it is
@@ -62,6 +63,18 @@ Last updated: 2026-12-03
   desktop session started PID 2385 and continued registering frameworks
   through `Xcode3Core` without a new crash report as of 17:09:47. A visible window,
   interaction, and the Components → Info path have not yet been confirmed.
+- After the new runtime was copied into the Xcode bundle, `open -a` reused the
+  already-running PID 2866. The 17:21:55 crash report therefore still contains
+  the old `libhao.dylib` UUID `42eaf143-710b-3201-b493-4d2be3f77a98`; it cannot
+  evaluate the new guard. PID 2866 crashed with the same SwiftUI/AttributeGraph
+  recursion during a user-reported iOS 26.5 simulator preparation attempt.
+- Added a per-Hao-thread re-entrancy counter around native
+  `-[NSWindow layoutIfNeeded]` calls. A nested request is skipped and logged
+  once per process; the outer layout call continues. The rebuilt, ad-hoc-signed
+  `libhao.dylib` has UUID `6B3D9335-B03D-3891-9AAA-703C890385C4` and was
+  installed in Xcode. A forced fresh LaunchServices instance, PID 5117, loaded
+  frameworks through `PhotoLibraryServices` by 17:23:33 without a new crash
+  report. The Info-click result with this runtime is still pending.
 - The release manifest remains `not_ready`. GUI launch is observed, but
   opening a project, using Components without a crash, building, and runtime
   installation remain unverified.
@@ -319,12 +332,12 @@ Last updated: 2026-12-03
 
 ## Current next actions
 
-1. Confirm whether the LaunchServices-launched Xcode window becomes visible;
-   the latest log had reached framework registration without a new report.
-2. With the visible GUI, retest Settings → Components → Info while
-   `DVTEnableStructureLayoutCycleDetection=1`, then inspect only a fresh
-   report if it crashes. The previous report remains the known failure: a
-   SwiftUI/AttributeGraph layout recursion ending in `__stack_chk_fail`.
+1. With the fresh PID 5117 window, open Settings → Components → Info without
+   starting a simulator download. Check for the one-time
+   `skipped recursive -layoutIfNeeded` log message, a stable Info view, or a
+   fresh crash report.
+2. Keep simulator installation as a separate follow-up; the old process
+   froze during the iOS 26.5 preparation flow, and no new-runtime result exists.
 3. Keep the public installer release marked `not_ready` until GUI startup,
    component interactions, restart, and required package flow are confirmed.
 
