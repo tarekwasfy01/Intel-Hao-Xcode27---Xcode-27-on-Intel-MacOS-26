@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "xcodes": {
+    "version": "2.2.1",
+    "url": "https://github.com/XcodesOrg/xcodes/releases/download/2.2.1/xcodes.zip",
+    "archive_sha256": "b7e60a095dcba4235a4634e6c996dbb7bbb65e3b580c79c3ed7eb5cf02e57ce3",
+    "executable_sha256": "a102fd8aa54dae6d92715f1c23746e11c95734aa15ce5a962181961bdfc76737",
+    "license_sha256": "beb95096524e230aa110e88a056c9ae32305e9e29a8febba3c1b7283c4b08777",
+    "license_url": "https://raw.githubusercontent.com/XcodesOrg/xcodes/2.2.1/LICENSE"
+  },
+  "ipsw": {
+    "version": "3.1.758",
+    "commit": "b7c78d3da084aaab765a526bbda30dc6785eec20",
+    "url": "https://github.com/blacktop/ipsw/releases/download/v3.1.758/ipsw_3.1.758_macOS_universal.tar.gz",
+    "archive_sha256": "394aa5da41f3bfcd4ae17f595eb418aadf5936303a0d0f407793ea1ee0d24316",
+    "release_executable_sha256": "a4f786c0a2031d2b32cac3b60c42b3650f32f0db0a5bf9cf4b01b767569b9564",
+    "executable_sha256": "2f079cf73da90f471d2f73effe949a9801ebb0d6d21cd42a030492a1cf285d3b",
+    "license_sha256": "1be9aa3150025004e57f170ce29dab4825b41dc0f05414eb7751411517a6ef6e"
+  }
+}

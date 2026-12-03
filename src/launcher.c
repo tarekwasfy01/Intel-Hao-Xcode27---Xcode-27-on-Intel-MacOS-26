@@ -47,25 +47,58 @@ static int make_dir(const char *path)
     return mkdir(copy, 0700) == 0 || errno == EEXIST ? 0 : -1;
 }
 
+static int ensure_ignored_plugin(const char *identifier)
+{
+    const char *existing = getenv("DVT_PLUG_INS_TO_IGNORE");
+    size_t id_len = strlen(identifier);
+    if (existing) {
+        const char *p = existing;
+        while (*p) {
+            const char *end = strchr(p, ',');
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            if (len == id_len && memcmp(p, identifier, id_len) == 0) return 0;
+            if (!end) break;
+            p = end + 1;
+        }
+    }
+
+    size_t old_len = existing ? strlen(existing) : 0;
+    size_t total = old_len + (old_len ? 1 : 0) + id_len + 1;
+    char *merged = malloc(total);
+    if (!merged) return -1;
+    if (old_len) snprintf(merged, total, "%s,%s", existing, identifier);
+    else snprintf(merged, total, "%s", identifier);
+    int result = setenv("DVT_PLUG_INS_TO_IGNORE", merged, 1);
+    free(merged);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
-    char target_file[PATH_MAX], target[PATH_MAX], icon[PATH_MAX];
-    char log_dir[PATH_MAX], log_path[PATH_MAX], guest_file[PATH_MAX];
-    char guest_path[PATH_MAX], env_icon[PATH_MAX + 32], env_guest[PATH_MAX + 40];
+    char target_file[PATH_MAX], target[PATH_MAX], target_executable[PATH_MAX];
+    char target_developer_dir[PATH_MAX], icon[PATH_MAX];
+    char log_dir[PATH_MAX], log_path[PATH_MAX], guest_file[PATH_MAX], guest_root_file[PATH_MAX];
+    char guest_path[PATH_MAX], guest_root[PATH_MAX];
+    guest_file[0] = guest_root_file[0] = guest_path[0] = guest_root[0] = '\0';
     const char *home = getenv("HOME");
+    const char *log_override = getenv("HAO_LAUNCHER_LOG_PATH");
     if (!home || launcher_resource(target_file, sizeof target_file, "TargetPath.txt") != 0 ||
         read_line(target_file, target, sizeof target) != 0) {
         dprintf(STDERR_FILENO, "launcher: missing target Xcode path in app Resources\n");
         return 78;
     }
-    if (launcher_resource(guest_file, sizeof guest_file, "GuestLibcxxPath.txt") != 0 ||
+    (void)launcher_resource(guest_file, sizeof guest_file, "GuestLibcxxPath.txt");
+    (void)launcher_resource(guest_root_file, sizeof guest_root_file, "GuestRootPath.txt");
+    if (snprintf(target_executable, sizeof target_executable, "%s/Contents/MacOS/Xcode", target) >= (int)sizeof target_executable ||
+        snprintf(target_developer_dir, sizeof target_developer_dir, "%s/Contents/Developer", target) >= (int)sizeof target_developer_dir ||
         snprintf(icon, sizeof icon, "%s/Contents/Resources/Xcode.icns", target) >= (int)sizeof icon ||
-        snprintf(log_dir, sizeof log_dir, "%s/Library/Logs/Intel-Hao-Xcode27", home) >= (int)sizeof log_dir ||
-        snprintf(log_path, sizeof log_path, "%s/launcher.log", log_dir) >= (int)sizeof log_path) {
+        (!log_override && snprintf(log_dir, sizeof log_dir, "%s/Library/Logs/Intel-Hao-Xcode27", home) >= (int)sizeof log_dir) ||
+        (!log_override && snprintf(log_path, sizeof log_path, "%s/launcher.log", log_dir) >= (int)sizeof log_path) ||
+        (log_override && strlcpy(log_path, log_override, sizeof log_path) >= sizeof log_path)) {
         dprintf(STDERR_FILENO, "launcher: configured path is too long\n");
         return 78;
     }
-    if (make_dir(log_dir) != 0) {
+    if (!log_override && make_dir(log_dir) != 0) {
         dprintf(STDERR_FILENO, "launcher: cannot create log directory: %s\n", log_dir);
         return 73;
     }
@@ -75,45 +108,59 @@ int main(int argc, char **argv)
         (void)dup2(fd, STDERR_FILENO);
         if (fd > STDERR_FILENO) close(fd);
     }
-    if (snprintf(env_icon, sizeof env_icon, "HAO_GUI_ICON=%s", icon) >= (int)sizeof env_icon) {
-        dprintf(STDERR_FILENO, "launcher: icon path is too long\n");
-        return 78;
+    /* Launch Services cannot start Xcode's embedded Hao stub on this host:
+     * it reports kLSNoExecutableErr for the arm64-only host bundle. The
+     * launcher itself is a normal Intel GUI app, so replace this process
+     * directly with the stub. This preserves the Aqua launch context while
+     * avoiding a second Launch Services lookup of the Xcode bundle. */
+    if (setenv("HAO_CRASH_TRACE", "1", 1) != 0 ||
+        (!getenv("HAO_VERBOSE") && setenv("HAO_VERBOSE", "0", 1) != 0) ||
+        setenv("HAO_DIAG_TIME", "1", 1) != 0 ||
+        setenv("HAO_GUI_ICON", icon, 1) != 0 ||
+        setenv("DEVELOPER_DIR", target_developer_dir, 1) != 0 ||
+        setenv("MallocNanoZone", "0", 1) != 0) {
+        dprintf(STDERR_FILENO, "launcher: cannot set Hao environment: %s\n", strerror(errno));
+        return 71;
     }
+    if (ensure_ignored_plugin("com.apple.dt.IDEVisionSupportCore") != 0 ||
+        ensure_ignored_plugin("com.apple.dt.IDEiOSPlatformSupportCore") != 0) {
+        dprintf(STDERR_FILENO, "launcher: cannot configure Xcode optional plug-in fallback: %s\n", strerror(errno));
+        return 71;
+    }
+    dprintf(STDOUT_FILENO,
+            "launcher: configured DVT_PLUG_INS_TO_IGNORE=%s; MallocNanoZone=%s; DEVELOPER_DIR=%s\n",
+            getenv("DVT_PLUG_INS_TO_IGNORE"), getenv("MallocNanoZone"), getenv("DEVELOPER_DIR"));
 
-    char **child_argv = calloc((size_t)argc + 32, sizeof(*child_argv));
+    /* A previous Xcode crash leaves AppKit's "Reopen Windows" recovery
+     * prompt in the way before the welcome flow. Ignore saved application
+     * state for launcher starts, including an ordinary Finder double-click. */
+    char **child_argv = calloc((size_t)argc + 3, sizeof(*child_argv));
     if (!child_argv) {
         dprintf(STDERR_FILENO, "launcher: argv allocation failed\n");
         return 71;
     }
-    size_t n = 0;
-    child_argv[n++] = "/usr/bin/open";
-    child_argv[n++] = "--stderr";
-    child_argv[n++] = log_path;
-    child_argv[n++] = "--env"; child_argv[n++] = "HAO_CRASH_TRACE=1";
-    child_argv[n++] = "--env"; child_argv[n++] = "HAO_VERBOSE=0";
-    child_argv[n++] = "--env"; child_argv[n++] = "HAO_DIAG_TIME=1";
-    child_argv[n++] = "--env"; child_argv[n++] = env_icon;
-    child_argv[n++] = "--env"; child_argv[n++] = "HAO_INTERP=1";
-    child_argv[n++] = "--env"; child_argv[n++] = "HAO_NO_AOT=1";
-
-    if (read_line(guest_file, guest_path, sizeof guest_path) == 0) {
-        if (snprintf(env_guest, sizeof env_guest, "HAO_TEST_GUEST_LIBCXX=%s", guest_path) >= (int)sizeof env_guest) {
-            dprintf(STDERR_FILENO, "launcher: guest libc++ path is too long\n");
-            return 78;
+    if (guest_file[0] && read_line(guest_file, guest_path, sizeof guest_path) == 0) {
+        if (setenv("HAO_TEST_GUEST_LIBCXX", guest_path, 1) != 0) {
+            dprintf(STDERR_FILENO, "launcher: cannot set guest libc++ path: %s\n", strerror(errno));
+            return 71;
         }
-        child_argv[n++] = "--env";
-        child_argv[n++] = env_guest;
+    }
+    if (guest_root_file[0] && read_line(guest_root_file, guest_root, sizeof guest_root) == 0) {
+        if (setenv("HAO_GUEST_ROOT", guest_root, 1) != 0) {
+            dprintf(STDERR_FILENO, "launcher: cannot set guest root: %s\n", strerror(errno));
+            return 71;
+        }
+        dprintf(STDOUT_FILENO, "launcher: HAO_GUEST_ROOT=%s\n", guest_root);
     }
 
-    child_argv[n++] = "-n";
-    child_argv[n++] = "-a";
-    child_argv[n++] = target;
-    child_argv[n++] = "--args";
-    for (int i = 1; i < argc; ++i) child_argv[n++] = argv[i];
-    child_argv[n] = NULL;
+    child_argv[0] = target_executable;
+    child_argv[1] = "-ApplePersistenceIgnoreState";
+    child_argv[2] = "YES";
+    for (int i = 1; i < argc; ++i) child_argv[i + 2] = argv[i];
+    child_argv[argc + 2] = NULL;
 
-    execv("/usr/bin/open", child_argv);
-    dprintf(STDERR_FILENO, "launcher: execv /usr/bin/open failed: %s\n", strerror(errno));
+    execv(target_executable, child_argv);
+    dprintf(STDERR_FILENO, "launcher: execv Xcode failed: %s\n", strerror(errno));
     return 127;
 }
 

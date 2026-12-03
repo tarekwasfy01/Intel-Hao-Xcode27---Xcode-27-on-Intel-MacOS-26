@@ -14,9 +14,11 @@ stub="$prebuilt/bin/hao-stub"
 }
 
 read -r expected_os expected_os_build expected_xcode expected_xcode_build expected_cache < <(/usr/bin/python3 - "$manifest" <<'PY'
-import json, sys
+import json, os, sys
 m=json.load(open(sys.argv[1]))
-if m.get('status') != 'released': raise SystemExit('Hao package manifest is not a released build')
+status=m.get('status')
+if status != 'released' and not (status == 'staged' and os.environ.get('INTEL_HAO_ALLOW_STAGED') == 'YES'):
+    raise SystemExit('Hao package manifest is not released (set INTEL_HAO_ALLOW_STAGED=YES only for a local staged-build experiment)')
 print(m['target']['macos_version'], m['target']['macos_build'], m['xcode']['version'],
       m['xcode']['build'], m['cache']['uuid'])
 PY
@@ -73,19 +75,35 @@ list=$(mktemp "${TMPDIR:-/tmp}/intel-hao-xcode27-scan.XXXXXX")
 trap 'rm -f "$list"' EXIT
 python3 "$embed" --scan "$xcode" > "$list"
 count=$(python3 - "$embed" "$stub" "$skeletons" "$runtime" "$xcode" "$list" <<'PY'
-import os, subprocess, sys
+import concurrent.futures, os, subprocess, sys
 embed, stub, skeletons, runtime, xcode, listfile = sys.argv[1:]
-count=0
+groups={}
 with open(listfile) as f:
     for raw in f:
         program=raw.rstrip('\n')
         if not program: continue
         if not os.path.isabs(program): program=os.path.join(xcode,program)
         rel=os.path.relpath(runtime,os.path.dirname(os.path.abspath(program)))
-        subprocess.run(['python3',embed,'--in-place','--stub',stub,'--bundle-runtime',rel,
-                        '--skeletons',skeletons,program],check=True)
-        count += 1
-print(count)
+        st=os.stat(program)
+        groups.setdefault((st.st_dev,st.st_ino),[]).append((program,rel))
+
+def embed_group(items):
+    output=[]
+    for program, rel in items:
+        p=subprocess.run(['python3',embed,'--in-place','--stub',stub,'--bundle-runtime',rel,
+                          '--skeletons',skeletons,program],capture_output=True,text=True)
+        if p.returncode:
+            raise RuntimeError(f"{program}: {p.stderr.strip() or p.stdout.strip()}")
+        output.append(p.stdout.strip())
+    return output
+
+jobs=max(1,int(os.environ.get('INTEL_HAO_EMBED_JOBS','12')))
+with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    results=list(pool.map(embed_group,groups.values()))
+for group in results:
+    for line in group:
+        if line: print(line)
+print(sum(map(len,groups.values())))
 PY
 )
 echo "Embedded the universal Xcode launcher and $count ARM-only program images."

@@ -14,20 +14,23 @@ use.
 ## What the installer is intended to do
 
 1. Check that the host is an Intel Mac running macOS 26.
-2. Find Xcode 27.2 or download it through the official, checksum-pinned
-   `xcodes` CLI release, which authenticates with
+2. Find Xcode 27.2 or download it through the official `xcodes` CLI, bundled
+   with the release installer and requiring no Homebrew. It authenticates with
    the user's Apple Developer account and stores credentials in the macOS
    keychain.
 3. Use our prebuilt, versioned Hao runtime package and verify its SHA-256
    manifest. The final `.pkg` can contain this release archive. End users do
    not compile Hao. A developer-only build script produces reviewed releases.
-4. Embed Hao into Xcode's universal launcher and all required ARM-only program
+4. Reuse a local arm64e guest cache, or fetch only its file extents from Apple's
+   restore image with the bundled `ipsw` helper and ranged APFS reads. The full
+   IPSW and disk image are not saved. Neither helper is fetched from Homebrew.
+5. Embed Hao into Xcode's universal launcher and all required ARM-only program
    files. For supported Xcode/Tahoe builds, use precomputed stub skeletons so
    the target does not need to link them. The OS shared cache is never copied
    into this repository or shipped by the installer.
-5. Build and install a visible `Xcode 27 via Hao.app` launcher in
+6. Build and install a visible `Xcode 27 via Hao.app` launcher in
    `/Applications`, then hide the original Xcode bundle without deleting it.
-6. Collect diagnostics and provide an unhide/restore helper.
+7. Collect diagnostics and provide an unhide/restore helper.
 
 The target deliverable is one signed `.pkg` that installs and opens a GUI
 installer, obtains the user's Xcode through Apple's authenticated flow,
@@ -73,6 +76,16 @@ has passed the Continue-flow acceptance step.
 The full installer is intentionally gated until the open issues in
 `docs/STATUS.md` and the acceptance cases in `docs/TEST_PLAN.md` are resolved.
 
+## CLI status
+
+The experiment machine has also run `xcodebuild -version` and
+`xcodebuild -showsdks` through `scripts/xcodebuild-hao.sh`. The wrapper uses the
+prebuilt Hao runtime installed under `~/Library/Application Support/Intel-Hao-Xcode27`
+and reads guest-cache paths from the launcher. For a local runtime build, set
+`HAO_BIN`; to target another Xcode bundle, set `XCODE_APP_PATH`. This verifies
+CLI startup and SDK discovery only; a project build and compiler subprocesses
+remain unverified.
+
 ## Documentation
 
 - [Current status and known failures](docs/STATUS.md)
@@ -89,6 +102,9 @@ Installer source is under MIT. Hao remains upstream at
 [`lythka/hao-runtime`](https://github.com/lythka/hao-runtime), also MIT; this
 repository pins a base commit and carries a patch instead of duplicating the
 whole upstream tree. See `third_party/licenses/hao-runtime-MIT.txt`.
+The installer package also carries checksum-pinned `xcodes` and Intel-only
+`ipsw` helpers with their MIT notices; maintainers stage these with
+`scripts/stage-installer-tools.sh`. The binaries are excluded from Git.
 
 Apple Xcode, macOS images, dyld shared caches, SDKs, runtimes, and internal
 `.pkg` files are not included. Each user obtains Apple's software through

@@ -16,7 +16,11 @@ if [[ -e "$out" ]]; then
     echo "Release stage already exists; choose a fresh HAO_RELEASE_STAGE: $out" >&2
     exit 73
 fi
-if [[ ! -d "$work/.git" ]]; then
+if ! git -C "$work" rev-parse --git-dir >/dev/null 2>&1; then
+    if [[ -e "$work" ]] && [[ -n "$(ls -A "$work")" ]]; then
+        echo "Build workdir exists but is not a Git checkout: $work" >&2
+        exit 73
+    fi
     mkdir -p "$(dirname "$work")"
     git clone --filter=blob:none --no-checkout "$source_repo" "$work"
     git -C "$work" fetch --depth 1 origin "$base_commit"
@@ -33,12 +37,16 @@ else
     exit 65
 fi
 
-make -C "$work" -j"$jobs" B=build/xcode27-tahoe MACOS_MIN=26.0
-mkdir -p "$out/bin" "$out/lib" "$out/tools" "$out/skeletons" "$out/tmp"
+make -C "$work" -j"$jobs" B=build/xcode27-tahoe MACOS_MIN=26.0 \
+    ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1
+mkdir -p "$out/bin/front" "$out/lib" "$out/tools" "$out/skeletons" "$out/tmp"
 cp "$work/build/xcode27-tahoe/hao" "$out/bin/hao"
 cp "$work/build/xcode27-tahoe/hao-stub" "$out/bin/hao-stub"
+cp "$work/build/xcode27-tahoe/front/stub.o" "$out/bin/front/stub.o"
 cp "$work/build/xcode27-tahoe/libhao.dylib" "$out/lib/libhao.dylib"
 cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/lib/libhao_identity.dylib"
+cp "$work/build/xcode27-tahoe/libhao.dylib" "$out/bin/libhao.dylib"
+cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/bin/libhao_identity.dylib"
 cp "$work/tools/hao-embed" "$out/tools/hao-embed"
 for module in hao_macho.py hao_fat.py hao_root.py hao_codesig.py stub_identity_gate.py; do
     cp "$work/tools/$module" "$out/tools/$module"
@@ -79,7 +87,7 @@ PY
 )
 
 main="$xcode/Contents/MacOS/Xcode"
-tmp_main="$main.hao-release-$$.tmp"
+tmp_main="$out/tmp/Xcode-main.tmp"
 trap 'rm -f "$tmp_main"' EXIT
 python3 "$out/tools/hao-embed" --translate --out "$tmp_main" --stub "$out/bin/hao-stub" \
     --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
@@ -89,12 +97,12 @@ python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp"
 import os, subprocess, sys
 embed, stub, skeletons, tempdir, listfile, xcode = sys.argv[1:]
 with open(listfile) as f:
-    for index, raw in enumerate(f):
+    for raw in f:
         program=raw.rstrip('\n')
         if not program: continue
         if not os.path.isabs(program): program=os.path.join(xcode,program)
         rel=os.path.relpath(os.path.join(xcode,'Contents/MacOS/HaoRuntime'),os.path.dirname(os.path.abspath(program)))
-        output=program+'.hao-release-%d.tmp' % os.getpid()
+        output=os.path.join(tempdir,'program.tmp')
         subprocess.run(['python3',embed,'--out',output,'--stub',stub,'--bundle-runtime',rel,
                         '--save-skeletons',skeletons,program],check=True)
         os.unlink(output)

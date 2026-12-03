@@ -16,12 +16,15 @@ GitHub releases.
 
 ## Other tools
 
-`xcodes` is an independent open-source downloader. If it is not already
-installed, the installer downloads the pinned upstream release into the user's
-Application Support folder, checks the published SHA-256, and verifies its
-code signature. The installer does not build or modify the xcodes binary.
-Keep its upstream [MIT license](https://github.com/XcodesOrg/xcodes/blob/main/LICENSE)
-notice available to users.
+`xcodes` and `ipsw` are independent open-source tools. A release package may
+include their unmodified, pinned prebuilt binaries to avoid Homebrew and
+per-machine tool downloads. Preserve upstream licenses and record source
+versions and SHA-256 hashes in the release materials. `xcodes` uses Apple's
+authenticated Xcode download flow; `ipsw` performs ranged extraction from
+Apple's restore image. Neither Apple software nor Apple cache files may be
+bundled or redistributed by this project. Keep the upstream [xcodes MIT
+license](https://github.com/XcodesOrg/xcodes/blob/main/LICENSE) and the
+`ipsw` MIT license available to users.
 
 ## Contributions and logs
 

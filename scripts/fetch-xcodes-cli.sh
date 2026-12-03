@@ -5,6 +5,7 @@ dest=${1:-"${HOME:?HOME is not set}/Library/Application Support/Intel-Hao-Xcode2
 version=2.2.1
 url="https://github.com/XcodesOrg/xcodes/releases/download/$version/xcodes.zip"
 expected_sha256=b7e60a095dcba4235a4634e6c996dbb7bbb65e3b580c79c3ed7eb5cf02e57ce3
+expected_binary_sha256=a102fd8aa54dae6d92715f1c23746e11c95734aa15ce5a962181961bdfc76737
 
 mkdir -p "$dest"
 archive="$dest/xcodes-$version.zip"
@@ -37,5 +38,10 @@ with zipfile.ZipFile(archive) as z:
         target.write(source.read())
 PY
 /bin/chmod 0755 "$binary"
-/usr/bin/codesign --verify --strict "$binary"
+actual_binary_sha256=$(/usr/bin/shasum -a 256 "$binary" | /usr/bin/awk '{print $1}')
+[[ "$actual_binary_sha256" == "$expected_binary_sha256" ]] || {
+    rm -f "$binary"
+    echo "Official xcodes executable checksum mismatch." >&2
+    exit 65
+}
 echo "$binary"

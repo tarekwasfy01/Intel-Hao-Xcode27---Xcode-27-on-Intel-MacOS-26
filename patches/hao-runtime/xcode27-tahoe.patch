@@ -1,8 +1,92 @@
+diff --git a/Makefile b/Makefile
+index 5207bcd..df1b20a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -43,6 +43,12 @@ endif
+ ifdef SURVEY
+ REPRO     += -DHAO_SURVEY_BUILD
+ endif
++# This build uses a local Apple arm64e sysroot. Permit only HAO_GUEST_ROOT
++# when the main image requires library validation; each guest image still
++# passes hao's page-hash and signer checks.
++ifdef ALLOW_SIGNED_GUEST_ROOT_WITH_LV
++REPRO     += -DHAO_ALLOW_SIGNED_GUEST_ROOT_WITH_LV
++endif
+ WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+ CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
+ OSO       := -Wl,-oso_prefix,$(CURDIR)/
+@@ -92,7 +98,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
+ # Swift overlays are optional at runtime: do not link this into libhao or the
+ # front ends, which also run processes that never use Swift.
+ $(B)/libhao_swift_compat.dylib: src/swift_compat.swift $(MIN_STAMP)
+-	xcrun swiftc -target x86_64-apple-macos$(MACOS_MIN) -O -emit-library -module-name HaoSwiftCompat -Xlinker -install_name -Xlinker @rpath/libhao_swift_compat.dylib -o $@ $<
++	xcrun swiftc -target x86_64-apple-macos$(MACOS_MIN) -module-cache-path $(abspath $(B))/module-cache -O -emit-library -module-name HaoSwiftCompat -Xlinker -install_name -Xlinker @rpath/libhao_swift_compat.dylib -o $@ $<
+ 	codesign -s - -f $@
+ 
+ # hao code runs in signal handlers on native threads that may hold the malloc
+diff --git a/src/dsc.c b/src/dsc.c
+index 8e0c9e0..e40bfed 100644
+--- a/src/dsc.c
++++ b/src/dsc.c
+@@ -889,6 +889,10 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
+         k = npool++;
+         at_ = 0;
+     }
++    /* A prior guest protection change can cover a pool page that lives in a
++     * shared-cache hole. Selector slots are data, so restore RW/NX before
++     * handing the range to a caller that fills it. */
++    if (mprotect((void *)(uintptr_t)pool[k].page, PG, PROT_READ | PROT_WRITE) != 0) return 0;
+     pool[k].used = at_ + 8ull * n;
+     return pool[k].page + at_;
+ }
+diff --git a/src/guest_sig.c b/src/guest_sig.c
+index 7ec06fe..d481717 100644
+--- a/src/guest_sig.c
++++ b/src/guest_sig.c
+@@ -505,7 +505,11 @@ void hao_guest_switches_for(const hao_codesig *s)
+         fprintf(HAO_DIAG, "AOT: the user's cache directory is not read: the program requires library validation\n");
+     }
+     struct { const char *name; char *v; } sw[] = {
+-        {"HAO_CACHE", hao_opt.cache}, {"HAO_GUEST_ROOT", hao_opt.guest_root}, {"HAO_IF_DIR", hao_opt.if_dir},
++        {"HAO_CACHE", hao_opt.cache},
++#ifndef HAO_ALLOW_SIGNED_GUEST_ROOT_WITH_LV
++        {"HAO_GUEST_ROOT", hao_opt.guest_root},
++#endif
++        {"HAO_IF_DIR", hao_opt.if_dir},
+         {"HAO_ASYNC_CONTRACT_LIBRARY", hao_opt.async_contract_library},
+         {"HAO_TRUST_LIST", hao_opt.libval_user ? (char[1]){0} : hao_opt.trust_list}};
+     for (size_t k = 0; k < sizeof sw / sizeof *sw; k++)
+@@ -514,6 +518,12 @@ void hao_guest_switches_for(const hao_codesig *s)
+             hao_diag_prefix(HAO_DIAG);
+             fprintf(HAO_DIAG, "%s ignored: the program requires library validation\n", sw[k].name);
+         }
++#ifdef HAO_ALLOW_SIGNED_GUEST_ROOT_WITH_LV
++    if (hao_opt.guest_root[0] && hao_opt.verbose) {
++        hao_diag_prefix(HAO_DIAG);
++        fprintf(HAO_DIAG, "HAO_GUEST_ROOT enabled; every guest image remains subject to signature and page-hash validation\n");
++    }
++#endif
+     /* app libraries load as guest code, under library validation, not natively first */
+     if (hao_opt.native_app_libs) {
+         hao_opt.native_app_libs = false;
+diff --git a/src/jit.c b/src/jit.c
+index 1a45058..eeb6849 100644
+--- a/src/jit.c
++++ b/src/jit.c
+@@ -65,7 +65,7 @@ static inline int64_t sext(uint64_t v, int bits) { return (int64_t)(v << (64 - b
+ #define TABLE_BITS 22                  /* largest: large per-image AOT maps retain all entries */
+ #define TABLE_SIZE (1u << TABLE_BITS)
+ #define TABLE_MAX (TABLE_SIZE / 8 * 7) /* load factor limit of the largest table */
+-#define THUNK_SLOTS (1u << 18)        /* plain thunks (32 bytes each, own area) and their hash table */
++#define THUNK_SLOTS (1u << 20)        /* plain thunks (32 bytes each, own area) and their hash table */
+ 
+ typedef struct { uint64_t pc; void *code; } tentry;
+ 
 diff --git a/src/main.c b/src/main.c
-index 7c3c304..d8684fd 100644
+index 5aa4517..719b297 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -126,6 +126,7 @@ void hao_guest_image_init(hao_image *img)
+@@ -138,6 +138,7 @@ void hao_guest_image_init(hao_image *img)
      g_progvars.progname = (uint64_t)(uintptr_t)_NSGetProgname();
      uint64_t args[5] = {(uint64_t)g_argc, (uint64_t)(uintptr_t)g_argv, (uint64_t)(uintptr_t)g_envp,
                          (uint64_t)(uintptr_t)g_apple, (uint64_t)(uintptr_t)&g_progvars};
@@ -10,150 +94,144 @@ index 7c3c304..d8684fd 100644
      for (uint64_t k = 0; k < img->init_ptrs_count; k++)
          hao_call_guest(t, ((uint64_t *)(uintptr_t)img->init_ptrs)[k], args, 5);
      for (uint64_t k = 0; k < img->init_offs_count; k++)
+diff --git a/src/objc.c b/src/objc.c
+index 33cb4e6..9b4df1a 100644
+--- a/src/objc.c
++++ b/src/objc.c
+@@ -52,6 +52,7 @@ typedef struct { uint64_t count; uint64_t list[]; } protocol_list_t;
+ #define ML_SMALL 0x80000000u
+ #define ML_DIRECT_SELS 0x40000000u
+ #define ML_DIRECT_TYPES 0x20000000u
++#define CLASS_DATA_MASK 0x00007ffffffffff8ull
+ 
+ /* iterate a method list (big, relative/small, or a shared-cache image's
+  * direct relative format) */
+@@ -470,7 +471,7 @@ static Protocol *dsc_protocol(uint64_t p)
+ static uint64_t dsc_class(uint64_t c)
+ {
+     if (!c || !hao_dsc_foreign(c)) return c;
+-    uint64_t ro = hao_dsc_load_ptr(c + offsetof(class_t, data)) & ~7ull;
++    uint64_t ro = hao_dsc_load_ptr(c + offsetof(class_t, data)) & CLASS_DATA_MASK;
+     const char *name = ro ? (const char *)(uintptr_t)hao_dsc_load_ptr(ro + offsetof(class_ro_t, name)) : NULL;
+     Class k = name && hao_dsc_foreign((uint64_t)(uintptr_t)name) ? objc_getClass(name) : Nil;
+     HAO_LOG(1, "objc: cache class %#llx (%s) -> %p\n", (unsigned long long)c, name ? name : "?", (void *)k);
+@@ -591,20 +592,32 @@ typedef struct { pending_class *v; size_t n, cap; } pending_list;   /* per image
+ 
+ #define RO_REALIZED (1u << 31)   /* also RW_REALIZED: class_rw_t's flags (objc4) */
+ 
++static uint64_t objc_cache_ptr(hao_image *img, uint64_t slot)
++{
++    return img->dsc ? hao_dsc_load_ptr(slot) : *(const uint64_t *)(uintptr_t)slot;
++}
++
+ static void prepare_class(hao_image *img, class_t *cls, pending_list *pl, int depth)
+ {
+     if (depth > 64 || !set_add(&seen_classes, (uint64_t)(uintptr_t)cls)) return;
+-    class_ro_t *ro = (class_ro_t *)(uintptr_t)(cls->data & ~7ull);
++    uint64_t data = objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->data);
++    if (img->dsc) data = (data & CLASS_DATA_MASK) | (cls->data & 7ull);
++    class_ro_t *ro = (class_ro_t *)(uintptr_t)(data & CLASS_DATA_MASK);
+     if (ro && (ro->flags & RO_REALIZED)) goto add;   /* the runtime's own already: only named */
+-    if (img->dsc) dsc_set(&cls->superclass, dsc_class(cls->superclass));
++    if (img->dsc) {
++        dsc_set(&cls->isa, objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->isa));
++        dsc_set(&cls->superclass, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->superclass)));
++    }
+     class_t *super = (class_t *)(uintptr_t)cls->superclass;
+     if (ro && super && is_guest_data(img, (uint64_t)(uintptr_t)super)) prepare_class(img, super, pl, depth + 1);
+     class_t *meta = (class_t *)(uintptr_t)cls->isa;
+     if (img->dsc && meta) {
+-        dsc_set(&meta->isa, dsc_class(meta->isa));
+-        dsc_set(&meta->superclass, dsc_class(meta->superclass));
++        dsc_set(&meta->isa, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->isa)));
++        dsc_set(&meta->superclass, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->superclass)));
+     }
+-    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(meta->data & ~7ull) : NULL;
++    uint64_t mdata = meta ? objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->data) : 0;
++    if (img->dsc && meta) mdata = (mdata & CLASS_DATA_MASK) | (meta->data & 7ull);
++    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(mdata & CLASS_DATA_MASK) : NULL;
+     const char *why = class_unusable(cls, ro, meta, mro);
+     if (why) { ignore_class(cls, ro, why); return; }
+     if (img->dsc) {
+@@ -654,7 +667,7 @@ static void register_class(class_t *cls, class_ro_t *ro, const struct objc_image
+     /* a superclass the runtime refused while this class was pending */
+     if (cls->superclass && class_ignored(cls->superclass)) { ignore_class(cls, ro, "superclass not registered"); return; }
+     /* realized meanwhile by guest code (see pending_class): only name it */
+-    bool realized = !ro || (*(const uint32_t *)(uintptr_t)(cls->data & 0x00007ffffffffff8ull) & RO_REALIZED) != 0;
++    bool realized = !ro || (*(const uint32_t *)(uintptr_t)(cls->data & CLASS_DATA_MASK) & RO_REALIZED) != 0;
+     Class c;
+     if (realized) {
+         HAO_LOG(2, "objc class %s was realized by guest code first\n", class_getName((Class)cls));
+@@ -1034,7 +1047,10 @@ static void read_image(hao_image *img, bool early)
+     /* 3. classes (superclass first) */
+     a = hao_image_section(img, NULL, "__objc_classlist", &n);
+     pending_list pl = {NULL, 0, 0};
+-    for (uint64_t k = 0; k < n / 8; k++) prepare_class(img, *(class_t **)(uintptr_t)(a + 8 * k), &pl, 0);
++    for (uint64_t k = 0; k < n / 8; k++) {
++        uint64_t cls = img->dsc ? hao_dsc_load_ptr(a + 8 * k) : *(const uint64_t *)(uintptr_t)(a + 8 * k);
++        prepare_class(img, (class_t *)(uintptr_t)cls, &pl, 0);
++    }
+     /* Prepare every still-unrealized class before registration can publish it
+      * or run a Swift metadata initializer. Installing these entries afterwards
+      * invokes libobjc's global owner search/cache flush once per method. Classes
 diff --git a/src/runtime.c b/src/runtime.c
-index 8287d5d..fa369c6 100644
+index 8594f92..cf2d724 100644
 --- a/src/runtime.c
 +++ b/src/runtime.c
-@@ -23,6 +23,8 @@
- #include <dlfcn.h>
- #include <fcntl.h>
- #include <objc/runtime.h>
-+#include <objc/message.h>
-+#include <dispatch/dispatch.h>
- #include <errno.h>
- #include <limits.h>
- #include <pthread.h>
-@@ -591,8 +593,42 @@ __attribute__((noinline)) static void swift_stack_args(hao_thread *t, uint64_t p
-     if (n > 0) hao_thunk_native_stack_swift(t, off, n, mask);
- }
+@@ -4550,6 +4550,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
+  * This callback must not load another image, run guest code or call observers. */
+ extern intptr_t _dyld_get_image_slide(const struct mach_header *);
+ extern void _dyld_register_for_bulk_image_loads(void (*)(unsigned, const struct mach_header **, const char **));
++/* Added to newer Darwin SDKs; Tahoe may run dyld without exporting it. */
++extern const struct mach_header *_dyld_get_dlopen_image_header(void *) __attribute__((weak_import));
  
-+/* Presentation override for the local GUI launcher. AppKit owns the
-+ * application object by the time its event loop drains the main queue. */
-+static void set_gui_launch_icon(void *context)
-+{
-+    const char *path = context;
-+    id *application = dlsym(RTLD_DEFAULT, "NSApp");
-+    if (!application || !*application) return;
-+    id (*send0)(id, SEL) = (void *)objc_msgSend;
-+    id (*send_string)(id, SEL, const char *) = (void *)objc_msgSend;
-+    id (*send_object)(id, SEL, id) = (void *)objc_msgSend;
-+    void (*set_image)(id, SEL, id) = (void *)objc_msgSend;
-+    id file = send_string((id)objc_getClass("NSString"),
-+                          sel_registerName("stringWithUTF8String:"), path);
-+    if (!file) return;
-+    id image = send0((id)objc_getClass("NSImage"), sel_registerName("alloc"));
-+    image = send_object(image, sel_registerName("initWithContentsOfFile:"), file);
-+    if (!image) return;
-+    set_image(*application, sel_registerName("setApplicationIconImage:"), image);
-+    send0(image, sel_registerName("release"));
-+    fprintf(stderr, "hao: set custom Dock icon\n");
-+}
-+
- static inline void native_call(hao_cpu *c, uint64_t pc, const hao_plan *p)
+ static void register_ready_owner(unsigned count, const struct mach_header **headers, const char **paths)
  {
-+    static bool icon_queued;
-+    static const char *icon;
-+    static void *app_main;
-+    if (!icon_queued && pthread_main_np()) {
-+        if (!icon) icon = getenv("HAO_GUI_ICON");
-+        if (icon && !app_main) app_main = dlsym(RTLD_DEFAULT, "NSApplicationMain");
-+        if (icon && *icon && (void *)(uintptr_t)pc == app_main) {
-+            icon_queued = true;
-+            dispatch_async_f(dispatch_get_main_queue(), (void *)icon, set_gui_launch_icon);
-+        }
-+    }
-+
-     char kind = p ? p->kind : 0;
-     if (kind == 'A' && hao_call_native_sig(c, pc, p->enc)) return;
-     /* Foundation.Data? arguments and result (hao/bridge.h kind 'D'): only the nil differs */
-@@ -3685,6 +3721,12 @@ static bool guest_app_library(const char *path)
- static bool try_candidate(const char *cand, bool os, void *c)
- {
-     struct try_ctx *x = c;
-+    const char *test_cxx = getenv("HAO_TEST_GUEST_LIBCXX");
-+    if (test_cxx && !strcmp(cand, LIBCXX)) {
-+        x->guest = load_guest_file(x->loader, test_cxx, false);
-+        if (x->guest) return true;
-+        goto failed;
-+    }
-     bool app = guest_app_library(cand);
-     if (app) {
-         last_load_err[0] = 0;
-@@ -3713,6 +3755,12 @@ failed:
-  * GUEST_DEP (img->dep_image) or MISSING_DEP. */
- static void *open_library(hao_image *img, const char *name, bool cxx, hao_image **guest, char *tried, size_t tn)
- {
-+    const char *test_cxx = getenv("HAO_TEST_GUEST_LIBCXX");
-+    char test_path[PATH_MAX];
-+    if (test_cxx && realpath(test_cxx, test_path) && !strcmp(img->path, test_path)) {
-+        if (!strcmp(name, "@rpath/libc++abi.1.dylib")) name = "/usr/lib/libc++abi.dylib";
-+        if (!strcmp(name, "@rpath/libunwind.1.dylib")) name = "/usr/lib/system/libunwind.dylib";
-+    }
-     struct try_ctx x = {img, NULL, NULL, cxx, tried, tn};
-     if (tried && tn) tried[0] = 0;
-     const char *refused;
+@@ -4578,7 +4580,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
+     hao_image *im = scope->owner;
+     scope->resuming = true;
+     void *handle = runtime_dlopen(scope->path, RTLD_LAZY | RTLD_NOLOAD);
+-    if (handle && _dyld_get_dlopen_image_header(handle) == header) {
++    /* The file descriptor above already matched this exact newly mapped
++     * image. On dyld versions without the optional handle query, RTLD_NOLOAD
++     * of the same scoped path is the available identity check. */
++    if (handle && (!_dyld_get_dlopen_image_header || _dyld_get_dlopen_image_header(handle) == header)) {
+         scope->pinned = handle;
+         im->dep_handle[scope->ordinal - 1] = scope->pinned;
+         im->native_ctor_pending = true;
+diff --git a/src/spawn_pref.c b/src/spawn_pref.c
+index 24c5276..e6d3a83 100644
+--- a/src/spawn_pref.c
++++ b/src/spawn_pref.c
+@@ -75,6 +75,11 @@ bool hao_spawn_host_attr(const void *original, const posix_spawnattr_t *guest, p
+ #include <unistd.h>
+ 
+ #define GENERATIONS "/private/var/db/hao-spawn-generations/"
++#ifndef O_CLOFORK
++/* Tahoe's SDK predates Darwin's close-on-fork open flag. O_CLOEXEC remains
++ * active; on Tahoe these read-only descriptors can survive fork until close. */
++#define O_CLOFORK 0
++#endif
+ #define SAFE_OPEN (O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_CLOFORK | O_NONBLOCK)
+ 
+ static bool protected_node(int fd, bool directory, dev_t device)
 diff --git a/src/swiftvalue/Common.c b/src/swiftvalue/Common.c
-index 8c5c2c0..0201f9c 100644
+index 55da75b..ef2f7ad 100644
 --- a/src/swiftvalue/Common.c
 +++ b/src/swiftvalue/Common.c
-@@ -662,6 +662,12 @@ static bool string_payload(const void *m, const unsigned char *value, unsigned d
-  * enclosing enum is resilient. No discriminator bytes are guessed here. */
- static bool resilient_string_enum(const void *type,const char *desc)
- {
-+    /* swift_getTypeByMangledNameInContext2 cannot safely resolve field types
-+     * in generic contexts containing metadata packs on newer Swift runtimes:
-+     * it may fatalError ("Expected a metadata pack but got metadata") rather
-+     * than returning NULL. This proof only needs non-generic resilient enums,
-+     * so reject a generic context before resolving any field type. */
-+    if (!no_generic_context(desc)) return false;
-     unsigned payloads = u32(desc + 20), empties = u32(desc + 24);
-     const char *fields = relative(desc + 16);
-     if (payloads != 1 || !empties || empties > 63 || !fields ||
-diff --git a/src/swiftvalue/Enum.c b/src/swiftvalue/Enum.c
-index 3fd5df1..ce77dc0 100644
---- a/src/swiftvalue/Enum.c
-+++ b/src/swiftvalue/Enum.c
-@@ -26,6 +26,22 @@ static const char *relative(const char *p) {
- }
- static const witnesses *vwt(const void *type) { return ((const witnesses *const *)type)[-1]; }
+@@ -351,6 +351,10 @@ static bool no_payload_spare_bits_find(const char *desc, const char *type_name,
  
-+/* A Swift type resolver can fatalError rather than fail when a generic field
-+ * contains a metadata pack. The enum layout probes below only need field
-+ * metadata for non-generic contexts, so conservatively reject any generic or
-+ * indirect parent context before asking the runtime to resolve a payload. */
-+static bool no_generic_context(const char *desc)
-+{
-+    for (unsigned depth = 0; desc && depth < 16; ++depth) {
-+        if (u32(desc) & 0x80) return false;
-+        const char *parent = relative(desc + 4);
-+        if ((uintptr_t)parent & 1) return false;
-+        desc = parent;
-+        if (!desc) return true;
-+    }
-+    return false;
-+}
-+
- /* Case I's payload type of the enum TYPE: its field record's mangled NAME
-  * (LENGTH bytes) resolved in DESC's context with TYPE's generic arguments
-  * ARGS. Everything it depends on is fixed by TYPE's metadata, which is never
-@@ -79,6 +95,7 @@ static int enum_cases(const void *type, unsigned field_kind, unsigned least, con
-     if (!type || !kind || !resolve || kind(type) != 0x201) return 0;
-     const void *const *m = type;
-     const char *desc = m[1];
-+    if (!desc || !no_generic_context(desc)) return 0;
-     const witnesses *v = vwt(type);
-     /* Context kind Enum=18, generic flag bit7. */
-     unsigned count = u32(desc + 20) & 0xffffff;
-@@ -129,6 +146,7 @@ int enum_inline_payloads(const void *type, const void **payloads)
-     if (!type || !kind || !resolve || kind(type) != 0x201) return -1;
-     const void *const *m = type;
-     const char *desc = m[1];
-+    if (!desc || !no_generic_context(desc)) return -1;
-     unsigned count = u32(desc + 20) & 0xffffff;
-     if ((u32(desc) & 0x1f) != 0x12 || count > HAO_SV_MAX_ENUM_PAYLOADS) return -1;
-     if (!count) return 0;
+ static const void *field_type(const char *record, const char *desc)
+ {
++    /* This helper has no generic argument vector. Passing NULL arguments for
++     * a field in a generic context can make Swift's demangler fatal on pack
++     * and dependent-member metadata instead of returning an unresolved type. */
++    if (!no_generic_context(desc)) return NULL;
+     if (u32(record)) return NULL; /* direct ordinary case, no unknown flags */
+     const char *name = relative(record + 4);
+     if (!name) return NULL;
 diff --git a/tools/hao-embed b/tools/hao-embed
-index 61d4175..626cc5b 100755
+index 5f682f7..66e4c24 100755
 --- a/tools/hao-embed
 +++ b/tools/hao-embed
 @@ -9,8 +9,8 @@ the kernel selects it, so the process keeps the program's path, name and
@@ -167,29 +245,21 @@ index 61d4175..626cc5b 100755
    hao-embed [--stub PATH] [--translate] --stubs DIR --root ROOT [--cryptex NAME=DIR]... [--x86-cache DIR]
              [--list FILE | --scan] [--require REL]... [--require-embedded] [PROGRAM...]
    hao-embed --scan ROOT                                       list arm64-only programs
-@@ -28,6 +28,11 @@ from the arm slice hao runs (arm64e first). Its manifest entry says
+@@ -28,6 +28,13 @@ from the arm slice hao runs (arm64e first). Its manifest entry says
  "mode": "translate"; source_sha256 is the original universal file.
  Without --translate, files that already have an x86_64 slice are skipped.
  
-+--bundle-runtime RELDIR copies libhao.dylib and libhao_identity.dylib next to the output under RELDIR and rewrites
-+the stub's load commands to use @loader_path/RELDIR. RELDIR is relative to the output executable's directory;
-+this avoids requiring a runtime installed in /usr/lib/hao. It does not grant entitlements or disable library
-+validation, and it does not make privileged host services accept the rewritten executable.
++--bundle-runtime RELDIR rewrites the stub's Hao library loads to
++@loader_path/RELDIR and places libhao.dylib and libhao_identity.dylib there
++beside a concrete output. This supports a user-owned app bundle without
++installing Hao under /usr/lib/hao. It does not grant entitlements or disable
++library validation, and it does not make privileged host services accept the
++rewritten executable. With --save-skeletons, no runtime files are copied.
 +
  --cryptex NAME=DIR: ROOT is the IPSW's system image alone and the cryptex NAME (OS, App) is its own image mounted
  at DIR. Everything under ROOT/System/Volumes/Preboot/Cryptexes/NAME, where the installed system mounts it, is read
  from DIR, and every path recorded is the one a ROOT with the cryptex in place gives (tools/hao_root.py), so the
-@@ -56,7 +61,8 @@ dyld has initialised when libSystem starts (libsecinit sets up the app
- sandbox then, and grants launchservicesd only if CoreFoundation is among
- them) are the native program's. A dependency loads natively when, as
- src/runtime.c binds it, it is an install name of the target's x86_64 shared
--cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64;
-+cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64 or
-+dyld_shared_cache_x86_64h;
- default with --stubs the one under --root, else this host's) or a file under
- ROOT with an x86_64 slice; an @rpath one resolves through the program's LC_RPATHs (which
- every stub carries). Not linked: arm64-only libraries (guest images), missing ones,
-@@ -539,7 +545,7 @@ HAO_LIBS = ("@rpath/libhao.dylib", "@rpath/libhao_identity.dylib")
+@@ -539,7 +546,7 @@ HAO_LIBS = ("@rpath/libhao.dylib", "@rpath/libhao_identity.dylib")
  HAO_LIB_DIR = "/usr/lib/hao"
  
  
@@ -198,7 +268,7 @@ index 61d4175..626cc5b 100755
      """Give the relinked (unsigned) stub at PATH the arm slice ARM's load-time
      identity by tools/stub_identity_gate.py's RULES: the copied commands
      (LC_BUILD_VERSION whole, with its tools; LC_SOURCE_VERSION; the
-@@ -585,8 +591,9 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
+@@ -585,8 +592,9 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
              b = bytearray(b)
              b[16:24] = arm_main[0][16:24]
              b = bytes(b)
@@ -210,7 +280,7 @@ index 61d4175..626cc5b 100755
              name += bytes(-(24 + len(name)) % 8)
              b = struct.pack("<IIIIII", cmd, 24 + len(name), 24, *struct.unpack_from("<III", b, 12)) + name
          elif cmd in (0xC, 0x80000018) and arm_libsystem and identity_rules.lc_str(b) == LIBSYSTEM:
-@@ -626,7 +633,7 @@ HOST_X86_CACHES = ("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyl
+@@ -626,7 +634,7 @@ HOST_X86_CACHES = ("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyl
                     "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld", "/System/Library/dyld")
  ROOT_X86_CACHES = ("System/Library/dyld", "System/Cryptexes/OS/System/Library/dyld",
                     "System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld")
@@ -219,7 +289,7 @@ index 61d4175..626cc5b 100755
  LIBCXX = "/usr/lib/libc++.1.dylib"
  CF_PATH = "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
  
-@@ -666,7 +673,11 @@ class X86Libraries:
+@@ -666,7 +674,11 @@ class X86Libraries:
          self.root = os.path.abspath(root)
          self.tree = hao_root.Root(root, cryptexes)   # paths under ROOT are paths in the tree; tree.host reads them
          self.cache_dir = cache_dir
@@ -232,7 +302,7 @@ index 61d4175..626cc5b 100755
          self.ids = self.cache.ids()
          self.uuid = self.cache.uuid
          self._disk = {}
-@@ -1079,7 +1090,8 @@ def fill_skeleton(sections, key, out):
+@@ -1079,7 +1091,8 @@ def fill_skeleton(sections, key, out):
      return out
  
  
@@ -242,7 +312,7 @@ index 61d4175..626cc5b 100755
      """hao-stub linked again with the program's carried sections (unsigned),
      from BUILD/front/stub.o at that object's own deployment target, with the
      rpaths STUB (the Makefile's hao-stub) was linked with; LINKS (native_deps)
-@@ -1125,7 +1137,11 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
+@@ -1125,7 +1138,11 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
      if uuid_of is not None:
          set_uuid(out, stub_uuid(uuid_of, open(out, "rb").read()))
      if arm is not None:
@@ -255,32 +325,52 @@ index 61d4175..626cc5b 100755
      return out
  
  
-@@ -1273,7 +1289,8 @@ def constraint_pin(arm, slot, blob):
-     return hao_codesig.CONSTRAINT_SLOTS[slot], hao_codesig.check(bytes(arm))["cdhash"].hex(), hashlib.sha256(blob).hexdigest()
+@@ -1165,10 +1182,24 @@ INFO_SECTION = ("__TEXT", "__info_plist")
  
  
--def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None):
-+def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None,
+ def bundle_contents(path):
+-    """The Contents directory of the bundle whose Contents/MacOS holds PATH, else None."""
++    """The resource directory of the bundle containing PATH, else None.
++
++    Modern bundles keep their executable in Contents/MacOS and resources in
++    Contents. Some Xcode platform agents still use the legacy flat layout:
++    executable, Info.plist and _CodeSignature are direct children of the .app.
++    """
+     d = os.path.dirname(os.path.realpath(path))
+     if os.path.basename(d) == "MacOS" and os.path.basename(os.path.dirname(d)) == "Contents":
+         return os.path.dirname(d)
++    if os.path.basename(d).endswith(".app"):
++        info = os.path.join(d, "Info.plist")
++        try:
++            with open(info, "rb") as stream:
++                metadata = plistlib.load(stream)
++            if metadata.get("CFBundleExecutable") == os.path.basename(path):
++                return d
++        except (OSError, plistlib.InvalidFileException, AttributeError):
++            pass
+     return None
+ 
+ 
+@@ -1292,7 +1323,8 @@ def mapped_main_payload(arm):
+     return mapped
+ 
+ 
+-def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None, self_contained=False, arm_app_member=None):
++def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None, self_contained=False, arm_app_member=None,
 +                bundle_runtime=None):
      """Sign a copy of the stub as SRC's identity; returns (path, identifier,
      entitlement keys, bound, deps, constraints) with bound from bound_data (the
      slots set), deps (links, skipped) from native_deps and constraints
-@@ -1298,7 +1315,7 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
-         own = {name for _, name, _, _ in dylib_commands(open(stub, "rb").read())} - {LIBSYSTEM}
-         links, skipped, _ = native_deps(src, data, x86, own)
+@@ -1328,7 +1360,7 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
+         if arm_app_member:
+             links = [link for link in links if link[1] in x86.ids and link[1].startswith("/")]
          stub = relink_stub(sections, work, os.path.dirname(os.path.abspath(stub)), stub, host_test,
 -                           links, data, arm, skeleton_key(data))
 +                           links, data, arm, skeleton_key(data), bundle_runtime)
      elif sections or host_test:
          stub = relink_stub(sections, work, os.path.dirname(os.path.abspath(stub)), stub, host_test)
      ident, ents = identity(src)
-@@ -1366,14 +1383,14 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
- 
- 
- def x86_cache_dir(a):
--    """--x86-cache, else (--stubs) the x86_64 cache under --root, else this host's."""
-+    """--x86-cache, else (--stubs) an x86_64 cache under --root, else this host's."""
-     tree = hao_root.Root(a.root, getattr(a, "cryptexes", None)) if a.stubs else None
+@@ -1401,9 +1433,9 @@ def x86_cache_dir(a):
      cands = [a.x86_cache] if a.x86_cache else \
          [tree.file(os.path.join(a.root, d)) for d in ROOT_X86_CACHES] if a.stubs else list(HOST_X86_CACHES)
      for d in cands:
@@ -292,49 +382,41 @@ index 61d4175..626cc5b 100755
               ("" if a.x86_cache else " (give --x86-cache DIR: the release's RosettaOS or OS cryptex dyld directory)"))
  
  
-@@ -1469,6 +1486,8 @@ def main():
+@@ -1499,6 +1531,8 @@ def main():
      ap.add_argument("--host-test", action="store_true",
                      help="keep only public entitlements and add an rpath to the stub's build directory "
                           "(for running on an AMFI-enforcing development host)")
 +    ap.add_argument("--bundle-runtime", metavar="RELATIVE_DIR",
-+                    help="copy Hao runtime dylibs beside the output under RELATIVE_DIR and load them via @loader_path")
-     ap.add_argument("--translate", action="store_true",
-                     help="also give universal programs the stub, in place of their own x86_64 slices")
-     if len(sys.argv) == 3 and sys.argv[1] == "--scan":
-@@ -1492,7 +1511,7 @@ def main():
-                     help="constraints codesign cannot carry that may be left out: one per line, PATH (relative "
-                          "to --root, or as given) SLOT CDHASH (the arm slice's) SHA256 (the constraint blob's)")
-     ap.add_argument("--x86-cache", metavar="DIR",
--                    help="directory of the dyld_shared_cache_x86_64 the stubs run with (default: with --stubs, "
-+                    help="directory of the dyld_shared_cache_x86_64 or _x86_64h the stubs run with (default: with --stubs, "
-                          "the one under --root; otherwise this host's)")
-     sk = ap.add_mutually_exclusive_group()
-     sk.add_argument("--save-skeletons", metavar="DIR",
-@@ -1501,6 +1520,10 @@ def main():
++                    help="load Hao from a runtime directory relative to each executable, not /usr/lib/hao")
+     ap.add_argument("--self-contained", action="store_true",
+                     help="map the signed main program in a read-only, non-executable segment of its local stub")
+     ap.add_argument("--arm-app-member", metavar="INSTALLED_EXECUTABLE",
+@@ -1536,6 +1570,10 @@ def main():
                      help="fill the skeletons in DIR from each program instead of running ld")
      ap.add_argument("programs", nargs="*")
      a = ap.parse_args()
 +    if a.bundle_runtime and (os.path.isabs(a.bundle_runtime) or not a.bundle_runtime.strip(".")):
 +        sys.exit("hao-embed: --bundle-runtime must be a non-empty relative path")
 +    if a.bundle_runtime and a.stubs:
-+        sys.exit("hao-embed: --bundle-runtime needs a concrete output path (not --stubs)")
++        sys.exit("hao-embed: --bundle-runtime needs concrete output paths (not --stubs)")
      try:
          SKELETONS["save"], SKELETONS["use"] = OutDir(a.save_skeletons) if a.save_skeletons else None, a.skeletons
      except (OSError, RuntimeError) as e:
-@@ -1575,7 +1598,7 @@ def main():
+@@ -1619,7 +1657,8 @@ def main():
                  rel = tree.relpath(p) if a.root else None
                  may_drop = set().union(*(drop_ok.get(k, set()) for k in {p, real, rel}))
                  stub, ident, keys, bound, (links, skipped), (carried, dropped) = signed_stub(
--                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir)
-+                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.bundle_runtime)
+-                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.self_contained, a.arm_app_member)
++                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.self_contained,
++                    a.arm_app_member, a.bundle_runtime)
                  stub_bytes = open(stub, "rb").read()
                  merged = hao_fat.combine(data, stub_bytes, drop_x86_64=translate)
                  if a.stubs:
-@@ -1616,6 +1639,12 @@ def main():
+@@ -1660,6 +1699,12 @@ def main():
                          dst = os.path.join(a.out, os.path.basename(p))
                      else:
                          dst = a.out
-+                    if a.bundle_runtime:
++                    if a.bundle_runtime and not a.save_skeletons:
 +                        runtime_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(dst)), a.bundle_runtime))
 +                        os.makedirs(runtime_dir, exist_ok=True)
 +                        build_dir = os.path.dirname(os.path.abspath(a.stub))

@@ -35,14 +35,35 @@ The Hao build target is macOS 26. The initial prototype uses `make` and the
 local SDK; it does not install HaoExec, patch the System volume, change SIP,
 change NVRAM, or spoof hardware identity.
 
-## Runtime dependencies still to solve
+## Runtime dependencies and current progress
 
-The working experiment has used an explicitly supplied guest ARM64 libc++
-file through Hao's `HAO_TEST_GUEST_LIBCXX` development override. That file is
-not included here. A distributable installer needs a documented, lawful way
-to obtain the needed guest runtime locally from the user's own Apple software,
-or the override must be removed after the upstream Hao path works. Do not copy
-NullMoth build outputs, Apple OS libraries, or caches into the public repo.
+The host does not provide an ARM64 `libc++.1.dylib` in Xcode's SDKs. The
+experiment uses a local macOS 26.6.2 arm64e shared-cache sysroot to supply
+signed guest system libraries. `HAO_GUEST_ROOT` is enabled only in the
+Xcode-specific Hao build; guest code-signature and page-hash checks stay on.
+The launcher records this user-local sysroot and does not include Apple system
+files in the repository or installer.
+
+The upstream pin is `f3abab48c2a6022c2bd1a24aede6ba42fdb7076e`; its Xcode
+documentation describes plugin loading, XPC service discovery, SourceKit,
+IndexStoreDB, SwiftPM and macro-server fixes. These are useful implementation
+references, but the upstream's physical Xcode acceptance is on macOS 27, not
+this Tahoe 26 host.
+
+The Tahoe patch resolves arm64e shared-cache class pointers through
+`hao_dsc_load_ptr`, includes compatibility for the Tahoe SDK, and records the
+other narrow local changes in the patch. Its runtime builds with Xcode 26's
+Apple clang. The new libraries have been inserted into the installed Xcode
+bundle. A LaunchServices run with those libraries registered frameworks
+through `Xcode3Core`; a later run reached the visible Xcode GUI. Hao also
+reported unresolved imports in `SymbolicationDT` and `MZXMLMarshalling`; their
+impact is not yet established. Read `docs/STATUS.md` for the latest run
+evidence before changing the installer.
+
+The experimental sysroot is large and local. The installer should fetch or
+provision a compatible user-owned sysroot only after its source, integrity and
+Apple licensing constraints are documented; never bundle extracted Apple
+caches or dylibs in the public repository or release.
 
 ## Current implementation steps
 
@@ -60,4 +81,58 @@ target machine's matching shared cache and Apple linker.
 The embedding and launcher scripts are prototype automation; inspect their
 code and `docs/STATUS.md` before running them. No end-to-end installation has
 passed yet.
+
+## Legacy flat agent bundles
+
+Xcode 27.2 includes platform preview agents in a legacy flat bundle layout:
+the executable, `Info.plist`, and `_CodeSignature/CodeResources` sit directly
+inside `XCPreviewAgent.app`, without a `Contents` directory. Hao's embedder now
+recognizes that layout when `CFBundleExecutable` matches the binary filename.
+It verifies the special-slot hashes against the original bundle files before
+creating the stub, preserving the bundle-bound identity. The local maintainer
+staging run completed for 582 manifest entries after this fix; this does not
+mean every agent has been run or that Xcode's GUI/install flow has passed.
+
+## Swift metadata resolution guard
+
+`src/swiftvalue/Common.c::field_type` resolves a field's mangled type with a
+null generic-argument vector. It now first rejects descriptors whose context
+chain is generic. The 2026-12-03 Xcode crash report showed the native Swift
+runtime aborting while it decoded a dependent member type from SwiftUI metadata
+in that path. Returning unresolved lets Hao's existing report-only/fallback
+policy handle the value without entering the fatal decoder path. A fresh
+LaunchServices run with this change stayed alive through
+`XcodeOnboardingLargeLabelStyle`; visible onboarding and interaction remain to
+be confirmed.
+
+## XPC executable coverage and current signing boundary
+
+The first visible launch did not prove that the Xcode helper programs were
+launchable: 281 arm64-only executable images remained in the installed bundle,
+including SourceKit and SwiftBuild services. The in-place embed script now
+fills matching Hao skeletons for these programs. Its local staged-build opt-in
+is `INTEL_HAO_ALLOW_STAGED=YES`; `INTEL_HAO_EMBED_JOBS` controls concurrency
+(default 12). The concurrent worker groups hard-linked aliases by inode to
+avoid simultaneous in-place writes. A later architecture scan found no
+remaining arm64-only executable images, and `SKAgent` plus `SWBBuildService`
+were observed running.
+
+Re-embedding the main Xcode image invalidated the bundle-level signature state
+and Taskgated rejected the next launch. A whole-bundle ad-hoc re-sign failed at
+an embedded QuickLook extension. The local experiment resumed by signing only
+the x86_64 Hao stub as a standalone Mach-O, preserving its entitlements, then
+merging it with the original arm64 slice. This avoids binding that x86_64
+signature to the outer `Info.plist` and `_CodeSignature/CodeResources`; the
+standalone signature verifies and the GUI launches, but the Xcode bundle does
+not pass complete code-signature verification. This approach must not be
+described as release-ready or used to claim package-installation compatibility.
+
+At 16:19:48 on 2026-12-03, clicking Info in Settings → Components crashed the
+main process during SwiftUI/AttributeGraph layout. The report enters SwiftUI's
+`AXIsVoiceControlEnabled`, ends at `__stack_chk_fail`/`abort_report_np`, and
+unwinds through Hao's translated callback stack. This occurred after XPC
+services were running and is a distinct unresolved UI/runtime issue. The same
+Components pane reported the iOS 27 simulator as unavailable; no older
+simulator installation has been verified. See `docs/STATUS.md` for the
+observed launch and crash boundary.
 

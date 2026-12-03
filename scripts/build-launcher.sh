@@ -21,6 +21,10 @@ if [[ -n "${GUEST_LIBCXX_PATH:-}" ]]; then
     [[ -f "$GUEST_LIBCXX_PATH" ]] || { echo "Guest libc++ file not found: $GUEST_LIBCXX_PATH" >&2; exit 2; }
     printf '%s\n' "$GUEST_LIBCXX_PATH" > "$contents/Resources/GuestLibcxxPath.txt"
 fi
+if [[ -n "${GUEST_ROOT_PATH:-}" ]]; then
+    [[ -d "$GUEST_ROOT_PATH" ]] || { echo "Guest root directory not found: $GUEST_ROOT_PATH" >&2; exit 2; }
+    printf '%s\n' "$GUEST_ROOT_PATH" > "$contents/Resources/GuestRootPath.txt"
+fi
 printf 'APPL????' > "$contents/PkgInfo"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

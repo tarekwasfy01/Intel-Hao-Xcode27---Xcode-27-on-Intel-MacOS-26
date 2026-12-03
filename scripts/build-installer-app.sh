@@ -47,8 +47,31 @@ swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.work/swi
 ditto "$root/scripts" "$resources/InstallerPayload/scripts"
 ditto "$root/releases" "$resources/InstallerPayload/releases"
 ditto "$root/docs" "$resources/InstallerPayload/docs"
+if [[ -d "$root/third_party/licenses" ]]; then
+    ditto "$root/third_party/licenses" "$resources/InstallerPayload/licenses"
+fi
+tool_dir=${INSTALLER_TOOLS_DIR:-"$root/installer/tools"}
+if [[ -d "$tool_dir" ]]; then
+    mkdir -p "$resources/InstallerPayload/tools"
+    for tool in xcodes ipsw; do
+        if [[ -x "$tool_dir/$tool" ]]; then cp "$tool_dir/$tool" "$resources/InstallerPayload/tools/$tool"; fi
+    done
+fi
 if [[ "$release_status" == "released" ]]; then
     cp "$archive" "$resources/InstallerPayload/prebuilt-hao.tar.gz"
+    for tool in xcodes ipsw; do
+        [[ -x "$resources/InstallerPayload/tools/$tool" ]] || {
+            echo "Release installer must bundle the pinned $tool helper in installer/tools/." >&2
+            exit 69
+        }
+        expected=$(/usr/bin/python3 - "$root/releases/tools-lock.json" "$tool" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))[sys.argv[2]]['executable_sha256'])
+PY
+)
+        actual=$(/usr/bin/shasum -a 256 "$resources/InstallerPayload/tools/$tool" | /usr/bin/awk '{print $1}')
+        [[ "$actual" == "$expected" ]] || { echo "$tool checksum does not match releases/tools-lock.json." >&2; exit 65; }
+    done
 fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
