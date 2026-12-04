@@ -103,9 +103,37 @@ Last updated: 2026-12-04
 - Liberator's `stock27` code installs a system exec-hook kext and adds payloads
   to the system volume. That is a full-system boot architecture, not a local
   Xcode component fallback, and remains outside this installer's design.
-- No simulator download was started by this change; no system files were
-  modified. The UI download remains unresolved and must be retested after a
-  safe implementation of the installed-service identity and dependency path.
+- During this initial diagnostic pass, no simulator download was started and no
+  system files were modified. The later local overlay retest below is separate.
+  The UI download remains unresolved and must be retested after a safe
+  implementation of the installed-service identity and dependency path.
+
+## Local Intel host-framework overlay retest (2026-12-04)
+
+- The user re-applied the reversible Xcode 26.5 host-framework overlay after
+  Xcode 27's System Resources package had replaced the earlier set. The marker
+  records source build `24943`; the CoreSimulator, CoreDevice, ROCKit and
+  DVTDownloads binaries again expose `x86_64` alongside `arm64e`.
+- The overlay is too old for Xcode 27. Xcode 27's `simctl` wrapper expects
+  CoreSimulator `1174.21`, while the overlaid framework and service identify
+  as `1051.54`. `simctl list runtimes` then loses the CoreSimulatorService
+  connection. Running the matching Xcode 26.5 `simctl list runtimes` also
+  returns a connection error, so this is not only the Xcode 27 version check.
+- The new 15:34 crash report was captured during the overlay replacement and
+  still shows the old arm64e-only ROCKit; a subsequent architecture check
+  showed the overlay completed. Do not treat that report as a post-install
+  test. After completion, repeated `simctl` probes still failed to connect,
+  and neither probe listed an installed runtime.
+- The Xcode 27 System Resources package includes separate `SimLaunchHost.x86`
+  and `SimLaunchHost.arm64` services, but that does not supply the missing
+  x86_64 CoreSimulatorService dependency stack. The iOS 26.5 runtime has not
+  been confirmed installed or bootable.
+- Conclusion: do not add this Xcode 26.5 overlay to the public installer or
+  repeat it as the fix. The remaining same-version route is to prepare the
+  Xcode 27 ARM-only service under Hao, including its dependent guest images and
+  installed-identity handling. That route remains blocked on the matching
+  Hao-aware Security.framework integration; no system security changes were
+  made in this retest.
 
 ## Settings window opens with Tahoe framework fallback (2026-12-04)
 
