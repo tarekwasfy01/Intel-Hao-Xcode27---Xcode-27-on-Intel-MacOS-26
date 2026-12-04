@@ -1159,9 +1159,11 @@ Homebrew is not required.
   stub as the verified Apple service. The project does not install that
   protected system integration, and the expected
   `/Library/Application Support/hao/installed-identities` state is absent.
-  Embedding the executable without that identity path would therefore be an
-  unvalidated system-service change and is not a safe completion of the
-  Google-proposed path.
+  This host also has neither `/usr/libexec/hao` nor `/usr/lib/hao`, while the
+  upstream embed tool's default system-service stub loads its runtime from
+  `/usr/lib/hao`. Embedding the executable alone would therefore leave both
+  runtime loading and launchd/XPC identity validation unresolved; it is not a
+  safe completion of the Google-proposed path.
 - Next prerequisite: establish a supported, reviewable way to provide the
   installed-identity lookup to the actual host security image. Until then,
   keep the restored Xcode 27 service and do not claim the Components runtime
