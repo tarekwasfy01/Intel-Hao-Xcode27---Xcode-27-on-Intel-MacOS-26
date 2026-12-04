@@ -39,6 +39,35 @@ framework. Do not copy Xcode 26 binaries over Xcode 27 or call this path fixed
 until the Xcode UI download has completed and the needed Intel/translated
 service path has been validated on this host.
 
+### JIT route under investigation
+
+The universal iOS 26.5 runtime is not itself the missing Intel host service.
+Hao can execute an ARM-only executable or dynamic library as guest code inside
+a Hao-managed process; its Mach-O loader has a guest `dlopen` path for ARM-only
+`MH_DYLIB` images. This makes an in-process guest load of ARM `DVTDownloads`
+plausible, subject to its imports and ABI crossings. It does not create an
+x86_64 Mach-O slice on disk.
+
+`CoreSimulatorService` is a separate launchd/XPC process. A JIT running inside
+Xcode cannot translate that service unless the service itself is started under
+a Hao entry point. The pinned runtime has a limited `posix_spawn` route for
+verified Hao spawn generations, but that is not a general launchd service
+router. Hao's `hao-prepare-installed` can prepare selected installed Apple
+executables, yet its own source marks the identity mechanism as needing
+security review and it relies on Hao-aware system `Security.framework` code.
+This project does not currently install that system integration. Therefore
+neither wrapping the Xcode app nor translating only `DVTDownloads` is enough
+to claim the Components simulator download works.
+
+The relevant upstreams are research references, not drop-in fixes. Rebar has a
+Mach-O loader/JIT and its local Xcode notes identify ARM XPC helpers as a
+separate launch problem. Maclator has loader, syscall and JIT design material,
+but its README lists Swift-heavy Apple and sandboxed apps among unsupported
+areas. Liberator's `stock27` approach is a system-wide exec-hook design and its
+code is PolyForm Noncommercial; it is not included in this installer. Do not
+copy code or binaries from these projects into a release without checking the
+specific source license and preserving its notices.
+
 NullMoth Liberator's `stock27` mechanism is broader: it installs an exec-hook
 kernel extension and adds files to the system volume so ARM programs can start
 through its interpreter. It is not a drop-in per-Xcode component translator

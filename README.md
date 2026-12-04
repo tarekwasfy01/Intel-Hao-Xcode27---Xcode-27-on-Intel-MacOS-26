@@ -5,13 +5,20 @@
 An experimental, local installer and launcher for running Xcode 27 on an
 Intel Mac with macOS Tahoe 26, using the open-source [Hao runtime](https://github.com/lythka/hao-runtime).
 
-**Status: experimental prototype.** Xcode 27.2 has reached its onboarding UI
-through Hao on one Intel Tahoe machine. The host is now macOS 26.7.4 (25G424),
-and the release template records its current x86_64h cache UUID. Matching Hao
-skeletons have not yet been generated or accepted as a release.
-Continue in onboarding and several SwiftUI settings paths have crashed under
-translation. This repository does not claim that Xcode builds projects
-reliably or that the installer is ready for general use.
+**Status: experimental prototype; not a finished installer.** On one Intel
+Mac running macOS 26.7.4 (25G424), Xcode 27.2 has launched through Hao to its
+visible project UI. The user has opened Settings and installed Xcode System
+Components through Xcode itself; the previous `DisableLV` installation-service
+error is no longer blocking that flow. Components → Info has also opened
+without the earlier crash in a later run.
+
+The remaining simulator path is still broken: an Intel-compatible iOS 26.5
+runtime download stays at “Preparing”, and the CoreSimulatorService connection
+has been observed to drop. The iOS 27.2 simulator is shown as unavailable on
+this Intel host. No successful simulator-runtime installation or boot, reliable
+project build, or general installer release has been demonstrated. See
+[the dated status log](docs/STATUS.md) for what is confirmed and what remains
+unresolved.
 
 ## What the installer is intended to do
 
@@ -56,11 +63,12 @@ first.
   modification is part of this installer design.
 - The app is modified in place. There is no Xcode backup; if embedding fails,
   download Xcode again with `xcodes`.
-- Xcode's System Components flow has worked through Hao, but simulator-runtime
-  installation from Settings → Components is still unresolved: the Intel host
-  lacks x86_64 slices in the Xcode 27 CoreSimulator host stack. The installer
-  does not invoke a separate simulator downloader or silently install internal
-  packages.
+- Xcode's System Components flow has worked through Hao. The user has also
+  reached the project UI and Settings, and a later Components → Info attempt
+  stayed open. Simulator-runtime installation from Settings → Components is
+  still unresolved: the Intel host lacks x86_64 slices in parts of the Xcode
+  27 CoreSimulator host stack. The installer does not invoke a separate
+  simulator downloader or silently install internal packages.
 - Command-line builds, XPC helpers, plugins, previews, signing and simulator
   services each need separate end-to-end verification.
 

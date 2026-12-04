@@ -2,6 +2,31 @@
 
 Last updated: 2026-12-04
 
+## User-visible Xcode 27 progress (2026-12-04)
+
+- Xcode 27.2 is visibly running on the Intel Mac with macOS 26.7.4 through the
+  Hao-backed launcher. The user has reached the project-selection/onboarding
+  UI, opened a project, and reached the Xcode project GUI.
+- Xcode Settings have opened in a working run. Xcode System Components were
+  installed through Xcode's own UI without the earlier `DisableLV` connection
+  error. The user later reported that Components → Info opened without the
+  earlier crash. These observations confirm progress through the GUI; they do
+  not establish that every Settings pane is stable.
+- The iOS 26.5 simulator runtime download from Settings → Components remains
+  stuck at “Preparing”. The CoreSimulatorService connection has also been
+  observed to become invalid during a Hao-wrapped command-line probe. No
+  successful runtime installation or simulator boot has been confirmed.
+- The iOS 27.2 simulator is reported as `Unavailable` on this Intel host and is
+  not the current target. The near-term simulator target is an Intel-compatible
+  universal iOS 26.5 runtime.
+- The public installer still has no Xcode-26 runtime dependency or system
+  framework overlay. A Hao JIT route for the missing host pieces remains
+  investigative: in-process ARM dylib loading and a separately launched XPC
+  service are different problems. A change to Xcode's UI downloader or a
+  successful CoreSimulatorService launch has not been implemented.
+- Project builds, simulator startup, and general release acceptance remain
+  unverified. Keep the installer release gate closed until those are proven.
+
 ## Xcode Settings simulator download on Intel (2026-12-04)
 
 - The requested path is Xcode → Settings → Components. A separate download
