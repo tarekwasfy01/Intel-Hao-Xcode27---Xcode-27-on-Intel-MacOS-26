@@ -27,6 +27,39 @@ Last updated: 2026-12-04
 - Project builds, simulator startup, and general release acceptance remain
   unverified. Keep the installer release gate closed until those are proven.
 
+## CoreSimulatorService crash report clarification (2026-12-04)
+
+- The saved report
+  `com.apple.CoreSimulator.CoreSimulatorService-2026-12-04-143223.ips` records
+  a launchd-started `CoreSimulatorService` whose process architecture was
+  `x86_64`. Dyld loaded the `x86_64` CoreSimulator and CoreSimulatorUtilities
+  images, then aborted because `ROCKit.framework` was only `arm64e` while the
+  service required `x86_64h` or `x86_64`.
+- This report disproves the blanket claim that launchd could not start the
+  service at all in that run. It reached dyld dependency loading and failed on
+  a specific missing Intel-compatible dependency. It does not prove which
+  exact UI action triggered the launch or that this is the only blocker.
+- A later read-only `lipo -archs` check of the current installed files returned
+  `arm64e` for CoreSimulatorService, CoreSimulator, and ROCKit, while
+  DVTDownloads had `arm64 arm64e`. The current files therefore differ from the
+  slices represented in the 14:32 crash report; resolve this snapshot mismatch
+  before treating either architecture inventory as the sole current state.
+- The Google explanation that “Preparing” specifically starts CoreSimulator
+  XPC, and that DVTDownloads logs the selected URL/variant in clear text, is
+  still a hypothesis. No matching fresh trace establishing that sequence has
+  been collected.
+- Source inspection of the pinned Xcodes 2.2.1 dependencies confirms that its
+  disk-image install action calls `xcrun simctl runtime add`; this still uses
+  CoreSimulator and is not an independent installation backend. Other runtime
+  types can route through `xcodebuild`. The source does not establish that
+  installing a runtime this way will make the Xcode Components UI refresh
+  immediately.
+- An ad-hoc Hao stub for the system-installed service is not just a writable
+  file replacement. Hao's installed-identity path depends on system Security
+  integration that this project does not currently install. Do not label such
+  a stub viable until launchd, code identity, entitlements, dependent guest
+  frameworks, and the XPC client connection have all been verified.
+
 ## Xcode Settings simulator download on Intel (2026-12-04)
 
 - The requested path is Xcode → Settings → Components. A separate download
