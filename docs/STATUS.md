@@ -42,8 +42,20 @@ Last updated: 2026-12-04
 - A later read-only `lipo -archs` check of the current installed files returned
   `arm64e` for CoreSimulatorService, CoreSimulator, and ROCKit, while
   DVTDownloads had `arm64 arm64e`. The current files therefore differ from the
-  slices represented in the 14:32 crash report; resolve this snapshot mismatch
-  before treating either architecture inventory as the sole current state.
+  slices represented in the 14:32 crash report.
+- `/var/log/install.log` resolves the later state change: Xcode System Resources
+  27.2 ran again at 14:38:40. At 14:38:49 PackageKit atomically replaced the
+  CoreDevice, CoreSimulator, and ROCKit parent bundles. Its postinstall then
+  failed to execute the ARM-only `CoreDevice.framework/.../devicectl` on Intel
+  (`Bad CPU type in executable`) at 14:38:51, even though PackageKit wrote the
+  receipt. Thus the current ARM-only host stack is the result of the 27.2
+  component reinstall, not evidence that the earlier x86_64 service crash
+  report was misread.
+- The 14:32 report is still not a successful overlay acceptance: it failed at
+  dyld while resolving ROCKit. The later package reinstall replaced the set
+  after that report. The protected overlay backup directories could not be
+  inspected in this read-only session, so their contents and whether they hold
+  a complete compatible set remain unverified.
 - The Google explanation that “Preparing” specifically starts CoreSimulator
   XPC, and that DVTDownloads logs the selected URL/variant in clear text, is
   still a hypothesis. No matching fresh trace establishing that sequence has
@@ -59,6 +71,13 @@ Last updated: 2026-12-04
   integration that this project does not currently install. Do not label such
   a stub viable until launchd, code identity, entitlements, dependent guest
   frameworks, and the XPC client connection have all been verified.
+- Hao upstream's issue notes report a separate physical-Intel experiment where
+  `hao-prepare-installed` prepared CoreSimulatorService and simdiskimaged and
+  `simctl` worked. That result used the upstream installed-identity mechanism
+  and matching Hao-aware Security.framework; it is a useful implementation
+  lead, not a drop-in fix for this Tahoe installation. This repo's release
+  payload does not install that Security integration, and the upstream labels
+  this path as requiring further security review.
 
 ## Xcode Settings simulator download on Intel (2026-12-04)
 
