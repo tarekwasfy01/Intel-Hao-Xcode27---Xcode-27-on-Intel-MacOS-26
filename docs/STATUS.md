@@ -1168,3 +1168,10 @@ Homebrew is not required.
   installed-identity lookup to the actual host security image. Until then,
   keep the restored Xcode 27 service and do not claim the Components runtime
   download works under Hao.
+- Also ran the real preparer against a complete copy of the XPC bundle under
+  `/private/tmp` using its test `--root` and `--state` options. It produced an
+  `x86_64 arm64e` executable, wrote the matching test identity row, and
+  `hao-prepare-installed --check` accepted it. This validates the upstream
+  transformation and manifest in isolation, not launchd or CoreSimulator.
+  The generated stub links `/usr/lib/hao/libhao.dylib`; that system runtime is
+  absent on this host. The temporary result is not installed or used by Xcode.
