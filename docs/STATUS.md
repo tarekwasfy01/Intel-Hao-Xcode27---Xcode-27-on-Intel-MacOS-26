@@ -1140,3 +1140,29 @@ Homebrew is not required.
   LaunchAgent started Xcode as PID 21697 with `HAO_VERBOSE=1`. The Settings
   result for this run is pending. In the previous run, `IDESettingsPanel`
   reached its initializers before the process terminated with `SIGABRT`.
+
+## Hao installed-service dry run after restoring Xcode 27 frameworks (2026-12-04)
+
+- The user restored the original Xcode 27 host frameworks after testing the
+  Xcode 26.5 overlay. `CoreSimulatorService` is again `arm64e`-only.
+- Ran the pinned upstream `hao-prepare-installed` for that exact service in
+  `--dry-run` mode. In the host environment (outside the command sandbox), its
+  Apple-anchor signature check passed and it reported that it *would* prepare
+  the arm64e slice with cdhash
+  `eb62d837557b876c0c43412417321aa70f69a926`. No installed file or identity
+  list was changed. A sandboxed `codesign` invocation had reported
+  `CSSMERR_TP_NOT_TRUSTED` even for `/usr/bin/true`; that result was a sandbox
+  artifact and is not evidence that the host's Apple signatures are invalid.
+- Do not run the real prepare step yet. This checkout's integration notes and
+  upstream security model require Hao-aware identity lookup in the host's
+  system `Security.framework` for launchd/XPC clients to accept the embedded
+  stub as the verified Apple service. The project does not install that
+  protected system integration, and the expected
+  `/Library/Application Support/hao/installed-identities` state is absent.
+  Embedding the executable without that identity path would therefore be an
+  unvalidated system-service change and is not a safe completion of the
+  Google-proposed path.
+- Next prerequisite: establish a supported, reviewable way to provide the
+  installed-identity lookup to the actual host security image. Until then,
+  keep the restored Xcode 27 service and do not claim the Components runtime
+  download works under Hao.
