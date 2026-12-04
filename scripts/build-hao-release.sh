@@ -38,7 +38,8 @@ else
 fi
 
 make -C "$work" -j"$jobs" B=build/xcode27-tahoe MACOS_MIN=26.0 \
-    ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1
+    ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1 QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1 \
+    XCODE27_SETTINGS_NIL_RING=1
 mkdir -p "$out/bin/front" "$out/lib" "$out/tools" "$out/skeletons" "$out/tmp"
 cp "$work/build/xcode27-tahoe/hao" "$out/bin/hao"
 cp "$work/build/xcode27-tahoe/hao-stub" "$out/bin/hao-stub"

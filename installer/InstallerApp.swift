@@ -8,11 +8,20 @@ final class InstallerModel: ObservableObject {
     @Published var progress = 0.0
     @Published var running = false
     @Published var releaseReady = false
+    @Published var checkpoint = "Kein vorheriger Lauf"
 
     private var logURL: URL?
     private var monitor: Timer?
 
     init() {
+        let stateURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Intel-Hao-Xcode27/install-state")
+        if let state = try? String(contentsOf: stateURL, encoding: .utf8),
+           let line = state.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("phase=") }) {
+            let phase = String(line.dropFirst("phase=".count))
+            checkpoint = phase == "complete" ? "Letzte Installation abgeschlossen" : "Fortsetzbar ab: \(phase)"
+            output = "Letzter Installationscheckpoint: \(checkpoint)\nVorhandene Downloads und geprüfte Zwischenergebnisse werden wiederverwendet.\n"
+        }
         guard let manifest = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload/releases/prebuilt-tahoe.json"),
               let data = try? Data(contentsOf: manifest),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -84,6 +93,7 @@ final class InstallerModel: ObservableObject {
             let succeeded = code == "0"
             status = succeeded ? "Abgeschlossen" : "Abgebrochen oder fehlgeschlagen"
             if succeeded { progress = 1 }
+            if !succeeded { checkpoint = "Abgebrochen; erneuter Start setzt bei geprüften Dateien fort" }
         }
     }
 
@@ -133,8 +143,12 @@ struct InstallerView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
+            Text(model.checkpoint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             HStack {
-                Button("Installation starten") { model.start() }
+                Button("Installation starten / fortsetzen") { model.start() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.running || !model.releaseReady)
                 Spacer()

@@ -17,6 +17,12 @@ build number.
   visibility cleanly when asked.
 - Can be interrupted and resumed without duplicating files or silently
   overwriting another Xcode version.
+- A completed Xcode XIP, verified Hao archive/payload, and completed guest
+  cache survive closing the installer and are reused on the next run.
+- Incomplete Xcode XIP transfer behavior is reported accurately; no claim of
+  byte-level resume is made unless the chosen downloader supports it.
+- A terminated installer leaves a recoverable stale lock, while an active
+  installer prevents a second concurrent run.
 
 ## Xcode startup
 
@@ -33,9 +39,18 @@ build number.
 
 - Xcode system components install through a supported flow.
 - Verify receipts and exact versions after installation.
+- Open Xcode Settings from the welcome screen and again from an open
+  project. Close and reopen Settings and switch between General and
+  Components. Record the loaded Hao UUID and the first exception for each run.
+- Open Components → Info on an installed component. Record whether the
+  panel renders, the main thread blocks, or a child service exits. Check
+  simulator availability independently of the Info panel.
 - Run `xcodebuild -version`, `xcodebuild -list`, then a small project build.
 - Verify child tools, SourceKit, Swift compiler, signing, XPC helpers and
   plugin loading.
+- Open a Swift file in a package, exercise code completion and build a
+  project with a Swift macro. These actions reach different Swift value,
+  callback and child process paths than opening the project window.
 - Test project builds with and without previews; report simulator support as a
   separate capability (it is not required for this project's first goal).
 

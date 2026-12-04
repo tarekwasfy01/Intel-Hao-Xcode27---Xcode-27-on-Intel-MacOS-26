@@ -108,11 +108,9 @@ int main(int argc, char **argv)
         (void)dup2(fd, STDERR_FILENO);
         if (fd > STDERR_FILENO) close(fd);
     }
-    /* Launch Services cannot start Xcode's embedded Hao stub on this host:
-     * it reports kLSNoExecutableErr for the arm64-only host bundle. The
-     * launcher itself is a normal Intel GUI app, so replace this process
-     * directly with the stub. This preserves the Aqua launch context while
-     * avoiding a second Launch Services lookup of the Xcode bundle. */
+    /* Launch the embedded x86_64 Hao stub through the ordinary Xcode
+     * executable. Keep this path limited to launching; the transformed
+     * executable does not inherit Apple's original signing identity. */
     if (setenv("HAO_CRASH_TRACE", "1", 1) != 0 ||
         (!getenv("HAO_VERBOSE") && setenv("HAO_VERBOSE", "0", 1) != 0) ||
         setenv("HAO_DIAG_TIME", "1", 1) != 0 ||
@@ -134,6 +132,7 @@ int main(int argc, char **argv)
     /* A previous Xcode crash leaves AppKit's "Reopen Windows" recovery
      * prompt in the way before the welcome flow. Ignore saved application
      * state for launcher starts, including an ordinary Finder double-click. */
+    /* argv slots: runner, flags, target, original args, and trailing NULL. */
     char **child_argv = calloc((size_t)argc + 3, sizeof(*child_argv));
     if (!child_argv) {
         dprintf(STDERR_FILENO, "launcher: argv allocation failed\n");
@@ -160,7 +159,7 @@ int main(int argc, char **argv)
     child_argv[argc + 2] = NULL;
 
     execv(target_executable, child_argv);
-    dprintf(STDERR_FILENO, "launcher: execv Xcode failed: %s\n", strerror(errno));
+    dprintf(STDERR_FILENO, "launcher: execv Xcode stub failed: %s\n", strerror(errno));
     return 127;
 }
 

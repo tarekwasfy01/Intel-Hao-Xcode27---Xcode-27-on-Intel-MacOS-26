@@ -9,6 +9,7 @@ launcher_binary=${LAUNCHER_BINARY:-}
 
 contents="$dest/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
+rm -rf "$contents/MacOS/HaoRuntime"
 if [[ -n "$launcher_binary" ]]; then
     cp "$launcher_binary" "$contents/MacOS/Launch"
 else

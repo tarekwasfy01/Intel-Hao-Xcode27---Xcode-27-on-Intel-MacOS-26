@@ -1,7 +1,7 @@
 # GitHub repository metadata
 
-- Repository: `tarekwasfy01/Intel-Hao-Xcode27`
-- Repository title: **Intel-Hao-Xcode27 - Xcode 27 on Intel MacOS 26 Tahoe**
+- Repository: `tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26`
+- Repository title: **Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26**
 - Description: **Xcode 27 on Intel MacOS 26 Tahoe**
 - Suggested visibility: public, after license/source review and before any
   release artifact is published.

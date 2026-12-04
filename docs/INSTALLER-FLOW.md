@@ -5,7 +5,8 @@ shows a timestamped log and estimated phase progress. It hands interactive
 Apple ID and macOS administrator prompts to Terminal so credentials do not
 pass through the app log. Working files go under the user's
 `~/Library/Application Support/Intel-Hao-Xcode27`, outside the read-only app
-bundle.
+bundle. The directory is deliberately persistent across app restarts and
+installer-package upgrades.
 
 The target release is one signed `.pkg` that installs and opens a GUI
 installer. That installer obtains Xcode from Apple after user authentication,
@@ -78,36 +79,96 @@ machine does not match a supported skeleton set, stop and offer a documented
 local-linker fallback only when a compatible Apple linker and cache are
 available; never use a skeleton from a different OS build.
 
-## 5. Component receipts
+## 5. Component installation
 
-Inspect the Xcode component receipts and log missing components. The
-Continue-after-install crash is still under investigation. Until the cause is
-known, do not automatically run the internal `.pkg` files with `sudo`. Prefer
-Xcode's own installation service; if that remains broken, add a manual
-installer step only after package provenance, signature behavior and rollback
-have been reviewed.
+Let Xcode install its requested System Components through Xcode's own UI and
+installation service. The working 2026-12-04 launch configuration proceeds
+without the DisableLV connection error. Do not run Xcode's internal packages
+manually, patch Apple's installer service, or weaken code-signing checks.
+Record successful completion only after Xcode reports the components ready.
+
+The public one-click installer does not search for or require Xcode 26, and it
+does not replace Apple system frameworks with payloads from another Xcode
+release. Simulator downloads must be initiated in Xcode → Settings →
+Components. Apple's catalog provides universal runtimes for Intel, but the UI
+path depends on the system CoreSimulatorService and its host frameworks. On
+this machine, iOS 26.5 remains at “Preparing” and the service connection drops;
+see `docs/STATUS.md`. The local Xcode-26 framework overlay is experimental and
+is not part of the public installer.
 
 ## 6. Build and place the launcher
 
 Build `Xcode 27 via Hao.app` with the Xcode icon, a normal visible application
 bundle, and a target path recorded in `Contents/Resources/TargetPath.txt`.
 Install it in `/Applications`, verify its bundle and ad-hoc signature, then
-register it with the user's LaunchServices database using `lsregister -f` from
-the unsandboxed Terminal installer. Open the registered launcher so the user
-gets Xcode in the logged-in Aqua session. Then hide the original Xcode bundle
-using the reversible Finder hidden flag. Do not delete the original app.
+register it with the user's LaunchServices database. Keep the original Xcode
+bundle hidden with the reversible Finder hidden flag; do not delete it.
 Provide `unhide-xcode.sh` and a restore guide.
 
 ## 7. Launch and report
 
-Register and open the launcher through LaunchServices from the user's
-unsandboxed desktop session. Do not `exec` the GUI executable from an agent or
-headless shell: that bypasses the normal app-registration context. Keep the
-launcher visible in the Dock only long enough to hand off to Xcode; Xcode itself
-should own its normal Dock icon and menu bar.
+Start the Xcode launcher through the on-demand LaunchAgent in the logged-in
+`gui/<uid>` domain using `scripts/launch-xcode.sh`. This reproduces the
+successful local GUI launch context and avoids starting Xcode as a child of
+Codex or another headless process. The agent plist lives under the persistent
+Application Support directory, outside `~/Library/LaunchAgents`, so Xcode does
+not auto-open at every login. The installer uses this same script after
+installing and registering the launcher.
 
 The installer should collect a support report only with the user's review.
 Crash reports, usernames, Apple account details, paths, hardware identifiers
 and project names must be redacted before attaching them to a GitHub issue or
 pull request.
+
+## Resuming an interrupted run
+
+The installer stores its last completed phase in `install-state` under the
+persistent Application Support directory and prevents two simultaneous runs
+with a PID lock. A stale lock from a terminated run is cleared automatically.
+Rerunning the same installer rechecks real artifacts instead of trusting the
+phase text: an Apple-signed Xcode source is verified again, the Hao archive is
+SHA-256 checked, the extracted payload is reused only when complete, and a
+completed guest-cache extraction is validated against its pinned UUID. A
+completed embed is recorded so a retry does not translate the same Xcode
+executable twice. A failed/incomplete embed has no completion marker and must
+be restored from Apple's XIP before retrying.
+
+If the exact Xcode version is present with a clearly Hao-modified launcher
+that no longer has Apple's Team ID, the installer removes that same-version
+app only after a fresh XIP is cached, then installs the pristine Apple copy.
+If the Apple Team ID remains but macOS cannot complete the trust check, the
+installer preserves the app and stops. A trust-service failure is not proof
+that the app is modified, and must not trigger deletion; other Xcode versions
+are always left alone.
+
+Xcode archives are retained under
+`~/Library/Application Support/Intel-Hao-Xcode27/xcode-downloads`. A completed
+XIP in `~/Downloads` is adopted into that cache; installation uses a second
+hard link when possible so `xcodes` can move its input to Trash without losing
+the retained archive. `xcodes download` does not expose a documented
+byte-resume interface in this installer. If the XIP transfer itself is
+interrupted before a completed archive appears, it may need to be downloaded
+again. After the XIP has completed, later retries do not need to fetch it
+again.
+
+The installer invokes `xcodes install --no-superuser` after the archive has
+been cached. This lets Xcodes finish extraction and signature assessment
+without an extra administrator-password prompt. Xcodes skips its optional
+privileged first-launch workflow in this mode; Xcode can then present its own
+license and component setup when the user opens it. The installer does not
+install Xcode packages behind the user's back.
+
+The smaller Hao and xcodes-tool downloads use `curl --continue-at -` with a
+persistent `.part` file. Their checksums are verified before atomic promotion
+to the final cached archive. For the arm64e guest cache, `ipsw` publishes each
+completed output file atomically and leaves completed files after a later
+extraction error; reruns retain and validate those completed files. A
+partially written output file is not guaranteed to resume at its byte offset.
+Such `.ipsw-*.tmp` outputs are moved under `.interrupted-partials/` before a
+retry, preserving them for diagnosis without letting a stale temporary block
+the extractor. Their data may need to be fetched again.
+
+The GUI's “Installation starten / fortsetzen” button starts the same
+idempotent script again and displays the last recorded checkpoint. Current
+release manifests remain gated until the full Xcode acceptance flow succeeds.
 

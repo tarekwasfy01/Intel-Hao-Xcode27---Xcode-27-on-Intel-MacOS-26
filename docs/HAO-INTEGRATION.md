@@ -19,10 +19,53 @@ must be found by `hao-embed --scan` and embedded individually. Each stub must
 load Hao from a path inside the Xcode bundle, not from a developer's checkout
 or the system's `/usr/lib/hao`.
 
+## Xcode Components and system-installed simulator services
+
+The requested flow is Xcode → Settings → Components. Its installer talks to
+system-installed services under `/Library/Developer`; embedding the Xcode app
+alone does not make those services Intel-capable. On the current host,
+`CoreSimulator`, `CoreDevice`, `CoreDeviceUtilities`, `ROCKit`, and the
+`CoreSimulatorService` executable are arm64e-only. `DVTDownloads` has arm64 and
+arm64e slices, but no x86_64 slice.
+
+The pinned Hao source has `tools/hao-prepare-installed` for selected Apple
+executables under `/Library/Developer`. That upstream tool explicitly says it
+needs security review: it relies on a root-owned installed-identity list read
+by Hao-integrated code in the system `Security.framework`. This project does
+not patch Tahoe's protected system framework or install that identity system.
+Also, `hao-embed` accepts only `MH_EXECUTE` files with `LC_MAIN`; it does not
+turn a dynamic library such as `DVTDownloads.framework` into a native Intel
+framework. Do not copy Xcode 26 binaries over Xcode 27 or call this path fixed
+until the Xcode UI download has completed and the needed Intel/translated
+service path has been validated on this host.
+
+NullMoth Liberator's `stock27` mechanism is broader: it installs an exec-hook
+kernel extension and adds files to the system volume so ARM programs can start
+through its interpreter. It is not a drop-in per-Xcode component translator
+and is outside this installer's current no-system-volume-change design.
+
 The x86_64 or x86_64h dyld cache of the target macOS release helps Hao determine
 which native dependencies to link into each stub. The cache's UUID should be
 recorded in the installation log. Neither the cache nor its subcache files are
 redistributed.
+
+`scripts/build-hao-release.sh` and `scripts/embed-xcode.sh` discover the cache
+from the current host installation (including the active Preboot Cryptex) and
+validate its UUID. On this Intel Tahoe host, the selected cache is
+`dyld_shared_cache_x86_64h`, UUID `196F330150DA380B8364BE52D4538D1B`, for
+macOS 26.7.4 build `25G424`. The release manifest records that identity, not
+the cache bytes. The previously staged skeleton archive is still from macOS
+26.7.2 build `25G332`; it is not valid for this host. Generate and review a
+fresh skeleton set before publishing or embedding. Skeletons are pinned to the
+exact macOS build, Xcode build, and cache UUID; a GitHub release built here is
+not automatically valid on another Tahoe installation.
+
+This host cache is x86_64/x86_64h. It cannot provide Hao's arm64e guest system
+libraries or replace the separate guest cache. The Intel macOS installation
+does not contain an arm64e dyld shared cache. The current guest-cache manifest
+therefore remains pinned to the Apple Silicon restore-image cache for macOS
+26.6.2 build `25G83` (`Mac14,8`). Both caches stay local; neither is committed
+to GitHub or embedded in the installer.
 
 ## Build inputs and alternatives
 
@@ -78,9 +121,12 @@ it is invalid for any Xcode build, Tahoe build or shared-cache UUID that does
 not match its manifest. A local-linker fallback is separate and requires the
 target machine's matching shared cache and Apple linker.
 
-The embedding and launcher scripts are prototype automation; inspect their
-code and `docs/STATUS.md` before running them. No end-to-end installation has
-passed yet.
+The embedding and launcher scripts remain experimental. The currently
+working local setup uses the patched runtime, retains library validation, and
+starts Xcode through an on-demand LaunchAgent in the logged-in GUI domain. The
+user has confirmed that Xcode's System Components flow now proceeds without
+the previous DisableLV connection error. Full package completion and general
+release acceptance remain separate checks; see `docs/STATUS.md`.
 
 ## Legacy flat agent bundles
 
@@ -104,6 +150,32 @@ policy handle the value without entering the fatal decoder path. A fresh
 LaunchServices run with this change stayed alive through
 `XcodeOnboardingLargeLabelStyle`; visible onboarding and interaction remain to
 be confirmed.
+
+## Uncertified guest Swift storage at destruction
+
+The Settings-panel run on 2026-12-04 ended its Xcode log with an unresolved
+active representation for `Optional<SymbolCache._SymbolCacheSwiftType<String>>`
+while destroying captured storage. The Xcode/Tahoe build now has an opt-in
+`QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1` compile flag. When an array or generic
+box was created by guest ARM code and the value walk cannot certify its active
+representation, Hao keeps that storage allocated until process exit rather
+than handing unproven guest bytes to the native Swift destroy witness. This
+may leak storage, and the change is only a targeted crash-avoidance hypothesis;
+it must be validated against a fresh Settings launch before being described as
+a fix. Other Swift values and the runtime's strict/report-only policy are
+unchanged.
+
+## Swift Optional callback result ring
+
+The next Settings attempt after the storage quarantine still crashed. Its Hao
+log separately reported that entries in the fixed 64-slot per-thread ring of
+guest-created Optional nils had been overwritten before a callback returned
+its indirect result. That can leave a guest-encoded nil for native SwiftUI to
+read. The Xcode/Tahoe build now has an opt-in
+`XCODE27_SETTINGS_NIL_RING=1` option that expands this ring to 4096 entries
+(about 160 KiB extra per HAO thread). The upstream default remains 64. This is
+based on a direct runtime warning; Settings must be retested to determine
+whether the larger ring removes this crash.
 
 ## XPC executable coverage and current signing boundary
 
@@ -132,17 +204,69 @@ main process during SwiftUI/AttributeGraph layout. The report enters SwiftUI's
 `AXIsVoiceControlEnabled`, ends at `__stack_chk_fail`/`abort_report_np`, and
 unwinds through Hao's translated callback stack. This occurred after XPC
 services were running and is a distinct unresolved UI/runtime issue. The same
-Components pane reported the iOS 27 simulator as unavailable; no older
-simulator installation has been verified. See `docs/STATUS.md` for the
-observed launch and crash boundary.
+Components pane reports the iOS 27.2 simulator as unavailable on this Intel
+host. Treat that as unsupported for now; do not attempt to download it or
+claim the Intel host-framework fallback enables it. Translating and distributing
+an iOS 27 runtime is deferred. The iOS 26.5 runtime is the relevant Intel-host
+test; its download currently remains at “Preparing”. See `docs/STATUS.md` for
+the observed launch and crash boundary.
+
+Apple documents universal simulator runtimes for Intel and Apple silicon. The
+Xcode UI download for iOS 26.5 remains at “Preparing” on this machine; the
+separate Hao-wrapped command-line probe reaches runtime discovery and then
+loses the CoreSimulatorService connection. Live architecture inspection shows
+the Xcode 27 system host components currently lack x86_64 slices. The local
+Xcode-26 framework overlay is experimental and is not part of the public
+installer. Making the UI download work without Xcode 26 payloads remains
+unresolved. An ARM-only iOS 27.2 runtime remains unavailable and out of scope.
 
 The installer no longer enables `DVTEnableStructureLayoutCycleDetection`:
 although Xcode's `DVTStructuredLayoutKit` names this preference in a diagnostic,
-the Components → Info crash repeated with the preference set. This SwiftUI
-crash instead showed a synchronous cycle through AppKit `layoutIfNeeded`, Hao's
-Objective-C message bridge, and a translated callback. The current experiment
-tracks `layoutIfNeeded` depth per Hao thread and skips nested requests while
-allowing the outer layout pass to finish. It is installed in the local Xcode
-bundle, but the first fresh-process test is pending; do not describe it as a
-confirmed fix yet.
+the Components → Info crash repeated with the preference set. A prior
+`layoutIfNeeded` reentrancy guard also did not fix the Settings crash. The
+2026-12-04 report pinpoints repeated `NSWindow setContentSize:` calls through
+Hao's Objective-C bridge during recursive SwiftUI/AttributeGraph layout. The
+first guard only skipped a second setter while that setter was already active;
+that can be too late when the first nested callback starts recursion. The
+current experimental guard also skips a window resize from any nested guest
+callback (`hao_thread.depth > 1`). This may leave a Settings window at its
+default size. The runtime has been rebuilt and installed with this behavior.
+On PID 8013 it logged a skipped nested resize at HAO depth 4 and registered
+`IDESettingsPanel`, but the user reports Settings still aborts. The latest
+saved `.ips` file still belongs to the previous runtime, so the exact new
+post-fallback crash frame is unavailable. A fresh bundle scan also finds 305
+remaining arm64-only `LC_MAIN` executables, including helper XPCs; these are
+separate launch gaps and are not present in the observed in-process SwiftUI
+crash stack.
+
+The host `SwiftUI`, `SwiftUICore`, and `AttributeGraph` images in the reported
+26.7.2 crash are native x86_64 system frameworks. The report's recursive
+AttributeGraph/SwiftUI frames and Hao callback boundary do not point to a
+missing host dyld cache. The generic Swift metadata guard and the narrow
+`layoutIfNeeded` guard address separate observed hazards; neither has yet been
+shown to fix the Components crash. Further SwiftUI changes should first log the
+guest callback PC and the Swift value/metadata conversion at that boundary, so
+any fallback is limited to a value whose ABI is known. Returning arbitrary
+zero values or suppressing all strict failures could corrupt SwiftUI state and
+would hide the actual fault.
+
+## Components installer launch mode
+
+The working local combination is: the Xcode-specific Hao build with
+`ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1`, embedding with
+`--keep-library-validation`, preserved source entitlements, the matching
+arm64e guest root, and Xcode started by an on-demand LaunchAgent in the
+logged-in `gui/<uid>` launchd domain. Do not remove library validation, bypass
+signature/page-hash checks, or substitute a direct child-process launch. The
+user confirmed on 2026-12-04 that Xcode's System Components installation now
+starts without the DisableLV connection error. Do not claim completion until
+the UI reports the components installed.
+
+Keep the embedding safeguards intact: `scripts/embed-xcode.sh` requires the
+original Apple-signed ARM source, preserves its entitlements, and refuses to
+re-embed a transformed executable. Do not re-sign or lipo-replace the
+embedded executable after `hao-embed`; the stub's `__hao_slice` record binds
+it to the ARM slice's CDHash. Never patch Apple's installer service or
+fabricate Apple's signing identity. No internal package is installed
+manually by this project.
 

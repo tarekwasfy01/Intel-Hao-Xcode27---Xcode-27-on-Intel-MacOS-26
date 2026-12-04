@@ -6,10 +6,12 @@ An experimental, local installer and launcher for running Xcode 27 on an
 Intel Mac with macOS Tahoe 26, using the open-source [Hao runtime](https://github.com/lythka/hao-runtime).
 
 **Status: experimental prototype.** Xcode 27.2 has reached its onboarding UI
-through Hao on one Tahoe 26.7.2 machine. Continue in the onboarding flow has
-crashed, and the cause is not yet established. This repository does not claim
-that Xcode builds projects reliably or that the installer is ready for general
-use.
+through Hao on one Intel Tahoe machine. The host is now macOS 26.7.4 (25G424),
+and the release template records its current x86_64h cache UUID. Matching Hao
+skeletons have not yet been generated or accepted as a release.
+Continue in onboarding and several SwiftUI settings paths have crashed under
+translation. This repository does not claim that Xcode builds projects
+reliably or that the installer is ready for general use.
 
 ## What the installer is intended to do
 
@@ -17,7 +19,9 @@ use.
 2. Find Xcode 27.2 or download it through the official `xcodes` CLI, bundled
    with the release installer and requiring no Homebrew. It authenticates with
    the user's Apple Developer account and stores credentials in the macOS
-   keychain.
+   keychain. A completed XIP is retained in the user's Application Support
+   cache and reused on later attempts; an XIP already in `~/Downloads` is
+   adopted instead of downloaded again.
 3. Use our prebuilt, versioned Hao runtime package and verify its SHA-256
    manifest. The final `.pkg` can contain this release archive. End users do
    not compile Hao. A developer-only build script produces reviewed releases.
@@ -29,7 +33,10 @@ use.
    the target does not need to link them. The OS shared cache is never copied
    into this repository or shipped by the installer.
 6. Build and install a visible `Xcode 27 via Hao.app` launcher in
-   `/Applications`, then hide the original Xcode bundle without deleting it.
+   `/Applications`, then hide the pristine Xcode bundle. If the same-version
+   Hao-modified bundle no longer carries Apple's Team ID, remove it only after
+   the fresh XIP is cached. If macOS cannot verify a bundle that still carries
+   Apple's Team ID, preserve it and stop instead of deleting the only Xcode.
 7. Collect diagnostics and provide an unhide/restore helper.
 
 The target deliverable is one signed `.pkg` that installs and opens a GUI
@@ -49,17 +56,19 @@ first.
   modification is part of this installer design.
 - The app is modified in place. There is no Xcode backup; if embedding fails,
   download Xcode again with `xcodes`.
-- Xcode's component installer and the crash after Continue are unresolved.
-  The installer will not silently execute internal packages whose signature
-  status has not been validated.
+- Xcode's System Components flow has worked through Hao, but simulator-runtime
+  installation from Settings → Components is still unresolved: the Intel host
+  lacks x86_64 slices in the Xcode 27 CoreSimulator host stack. The installer
+  does not invoke a separate simulator downloader or silently install internal
+  packages.
 - Command-line builds, XPC helpers, plugins, previews, signing and simulator
   services each need separate end-to-end verification.
 
 ## Quick start (prototype)
 
 ```sh
-git clone https://github.com/tarekwasfy01/Intel-Hao-Xcode27.git
-cd Intel-Hao-Xcode27
+git clone https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26.git
+cd Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26
 ./scripts/check-host.sh
 ./scripts/inspect-xcode.sh
 ```
@@ -75,6 +84,9 @@ has passed the Continue-flow acceptance step.
 
 The full installer is intentionally gated until the open issues in
 `docs/STATUS.md` and the acceptance cases in `docs/TEST_PLAN.md` are resolved.
+Installer reruns reuse validated artifacts in the persistent work directory.
+See [resuming an interrupted run](docs/INSTALLER-FLOW.md#resuming-an-interrupted-run)
+for the exact limits on resuming network transfers.
 
 ## CLI status
 

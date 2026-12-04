@@ -1,40 +1,40 @@
 {
-  "schema_version": 1,
-  "status": "not_ready",
-  "target": {
-    "architecture": "x86_64",
-    "macos_version": "26.7.2",
-    "macos_build": "25G332"
-  },
-  "xcode": {
-    "version": "27.2",
-    "build": "25400.63.5"
+  "artifact": {
+    "filename": null,
+    "sha256": null,
+    "url": null
   },
   "cache": {
     "architecture": "x86_64h",
-    "uuid": "21FB8708FC8E3765BE8C65D612CDF049"
+    "uuid": "196F330150DA380B8364BE52D4538D1B"
   },
   "guest_cache": {
-    "macos_version": "26.6.2",
+    "architecture": "arm64e",
     "build": "25G83",
     "device": "Mac14,8",
-    "architecture": "arm64e",
-    "uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
-    "source": "Apple macOS restore image, remote dyld cache extraction"
+    "macos_version": "26.6.2",
+    "source": "Apple macOS restore image, remote dyld cache extraction",
+    "uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413"
   },
   "hao": {
-    "repository": "https://github.com/lythka/hao-runtime.git",
     "base_commit": "f3abab48c2a6022c2bd1a24aede6ba42fdb7076e",
     "patch": "patches/hao-runtime/xcode27-tahoe.patch",
-    "patch_sha256": "2b3c199390b704035e1a6aabcaa2da2888a9b7c76b93f433a00bc1d51e674ab2"
-  },
-  "artifact": {
-    "filename": null,
-    "url": null,
-    "sha256": null
+    "patch_sha256": "4a254f19989e3ae4f0aa01ddda781cf27f779411a6bfa5d73328932f920b1647",
+    "repository": "https://github.com/lythka/hao-runtime.git"
   },
   "notes": [
     "Template copied from the current experiment; not a published or supported release.",
     "Do not enable status=released until the complete Xcode app and Continue flow pass the acceptance plan."
-  ]
+  ],
+  "schema_version": 1,
+  "status": "not_ready",
+  "target": {
+    "architecture": "x86_64",
+    "macos_build": "25G424",
+    "macos_version": "26.7.4"
+  },
+  "xcode": {
+    "build": "25400.63.5",
+    "version": "27.2"
+  }
 }

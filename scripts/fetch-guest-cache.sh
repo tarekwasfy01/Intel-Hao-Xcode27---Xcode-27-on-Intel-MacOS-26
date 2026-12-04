@@ -48,8 +48,18 @@ if [[ -r "$cache" ]] && ! find "$cache_root" -type f -name '.ipsw-*.tmp' -print 
 fi
 
 if [[ -d "$cache_root" ]]; then
-    find "$cache_root" -type f -name '.ipsw-*.tmp' -delete
+    # ipsw publishes completed output files atomically and leaves them in place
+    # when another file fails. Keep those completed files for the next run.
+    # An interrupted in-progress output is not guaranteed to resume by byte.
     rm -f "$complete"
+    echo "Reusing completed guest-cache files from the previous extraction attempt."
+    partial_store="$dest/.interrupted-partials/$build/$device"
+    while IFS= read -r -d '' partial; do
+        relative=${partial#"$cache_root"/}
+        mkdir -p "$partial_store/$(dirname "$relative")"
+        mv "$partial" "$partial_store/$relative"
+        echo "Preserved incomplete extraction output (not byte-resumable): $partial_store/$relative"
+    done < <(find "$cache_root" -type f -name '.ipsw-*.tmp' -print0)
 fi
 echo "Fetching Apple's macOS $build $arch cache via ranged APFS reads; the full IPSW and full disk image are not saved."
 url=$("$ipsw" download ipsw --macos --build "$build" --urls | /usr/bin/grep -E '^https://updates\.cdn-apple\.com/' | /usr/bin/head -n 1)

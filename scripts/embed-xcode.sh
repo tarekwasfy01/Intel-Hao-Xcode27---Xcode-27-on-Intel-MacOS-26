@@ -7,10 +7,15 @@ prebuilt=${2:-"$root/.work/prebuilt-hao"}
 manifest="$prebuilt/manifest.json"
 [[ -d "$xcode" ]] || { echo "Usage: $0 /path/to/Xcode.app [prebuilt-Hao-directory]" >&2; exit 64; }
 [[ -f "$manifest" ]] || { echo "Prebuilt manifest missing: $manifest" >&2; exit 69; }
-embed="$prebuilt/tools/hao-embed"
+embed=${HAO_EMBED_TOOL:-"$prebuilt/tools/hao-embed"}
 stub="$prebuilt/bin/hao-stub"
 [[ -x "$prebuilt/bin/hao" && -f "$stub" && -f "$embed" ]] || {
     echo "Verified prebuilt Hao package not found at $prebuilt" >&2; exit 69;
+}
+python3 "$embed" --help 2>&1 | grep -q -- '--keep-library-validation' || {
+    echo "This Xcode install requires the patched Hao embedder with --keep-library-validation." >&2
+    echo "Rebuild the prebuilt Hao payload from patches/hao-runtime/xcode27-tahoe.patch first." >&2
+    exit 69
 }
 
 read -r expected_os expected_os_build expected_xcode expected_xcode_build expected_cache < <(/usr/bin/python3 - "$manifest" <<'PY'
@@ -63,13 +68,50 @@ PY
 
 skeletons="$prebuilt/skeletons"
 [[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
+main="$xcode/Contents/MacOS/Xcode"
+# Embedding is destructive to the original executable signature. Refuse to
+# translate an already embedded/ad-hoc Xcode again: the source Apple signature
+# and its privileged-service entitlements cannot be recovered from that stub.
+arm_signature=$(codesign -d -vvv --arch arm64 "$main" 2>&1) || {
+    echo "Cannot inspect the original arm64 Xcode signature; refusing in-place embedding." >&2
+    exit 65
+}
+if ! printf '%s\n' "$arm_signature" | grep -q '^Authority=Apple Mac OS Application Signing$' || \
+   ! printf '%s\n' "$arm_signature" | grep -q '^TeamIdentifier=59GAB85EFG$' || \
+   ! codesign --verify --strict --arch arm64 "$main" >/dev/null 2>&1; then
+    echo "Xcode's arm64 executable is not the intact Apple-signed source (expected Apple Mac OS Application Signing, TeamIdentifier 59GAB85EFG)." >&2
+    echo "Restore Xcode from Apple's official download before embedding; this prevents repeat embedding from dropping original entitlements." >&2
+    exit 65
+fi
+
+# Perform all source validation before changing anything inside Xcode.app.
 runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
 
-main="$xcode/Contents/MacOS/Xcode"
-python3 "$embed" --translate --in-place --stub "$stub" --bundle-runtime HaoRuntime \
+python3 "$embed" --translate --in-place --keep-library-validation --stub "$stub" --bundle-runtime HaoRuntime \
     --skeletons "$skeletons" "$main"
+python3 - "$main" <<'PY'
+import plistlib, subprocess, sys
+path=sys.argv[1]
+r=subprocess.run(["codesign", "-d", "--arch", "x86_64", "--entitlements", "-", "--xml", path],
+                 capture_output=True)
+blob=r.stdout
+start=blob.find(b"<?xml")
+if r.returncode or start < 0:
+    raise SystemExit("embedded Xcode stub has no readable x86_64 entitlement plist")
+try:
+    entitlements=plistlib.loads(blob[start:])
+except Exception as exc:
+    raise SystemExit(f"embedded Xcode stub entitlement plist is invalid: {exc}")
+if entitlements.get("com.apple.security.cs.disable-library-validation"):
+    raise SystemExit("embedded Xcode stub still has DisableLV; refusing installer flow")
+if not entitlements.get("com.apple.security.cs.allow-jit"):
+    raise SystemExit("embedded Xcode stub lacks Hao's allow-jit entitlement")
+v=subprocess.run(["codesign", "-d", "-vvv", "--arch", "x86_64", path], capture_output=True, text=True)
+if v.returncode or "flags=" not in v.stderr or "runtime" not in v.stderr:
+    raise SystemExit("embedded Xcode stub is missing its Hardened Runtime signature")
+PY
 
 list=$(mktemp "${TMPDIR:-/tmp}/intel-hao-xcode27-scan.XXXXXX")
 trap 'rm -f "$list"' EXIT

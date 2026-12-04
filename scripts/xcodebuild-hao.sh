@@ -5,6 +5,16 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 xcode=${XCODE_APP_PATH:-/Applications/Xcode-27.2.0.app}
 work=${INTEL_HAO_SUPPORT_DIR:-"${HOME:?HOME is not set}/Library/Application Support/Intel-Hao-Xcode27"}
 hao=${HAO_BIN:-"$work/prebuilt-hao/bin/hao"}
+if [[ -z "${HAO_BIN:-}" && ! -x "$hao" ]]; then
+    for candidate in \
+        "$root/.work/hao-runtime-xcode27/build/xcode27-tahoe/hao" \
+        "$root/.work/hao-runtime-latest/build/hao"; do
+        if [[ -x "$candidate" ]]; then
+            hao=$candidate
+            break
+        fi
+    done
+fi
 launcher=${HAO_LAUNCHER_APP_PATH:-'/Applications/Xcode 27 via Hao.app'}
 binary="$xcode/Contents/Developer/usr/bin/xcodebuild"
 [[ -x "$hao" ]] || { echo "Prebuilt Hao CLI is missing: $hao" >&2; exit 69; }

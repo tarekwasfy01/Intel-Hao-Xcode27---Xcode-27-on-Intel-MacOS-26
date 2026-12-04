@@ -1,6 +1,396 @@
 # Status
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
+
+## Xcode Settings simulator download on Intel (2026-12-04)
+
+- The requested path is Xcode → Settings → Components. A separate download
+  script is not part of this flow. Apple provides universal runtimes for Intel;
+  the iOS 26.5 UI download currently stays at “Preparing”. The Hao-wrapped
+  command-line probe reaches runtime discovery but loses its connection to
+  CoreSimulatorService.
+- Read-only architecture inspection of the live
+  `/Library/Developer/PrivateFrameworks` files reports `arm64e` only for
+  `CoreSimulator`, `CoreDevice`, `CoreDeviceUtilities`, `ROCKit`, and the
+  `CoreSimulatorService` executable. `DVTDownloads` has `arm64 arm64e`, without
+  `x86_64`. This supersedes older notes claiming the four frameworks are
+  currently universal; dated backups from the Xcode 26.5 overlay remain separate.
+- The pinned Hao source contains `tools/hao-prepare-installed` for selected
+  Apple-signed executables in `/Library/Developer`, but its own header marks
+  this path as needing security review. It depends on Hao-aware code in the
+  system `Security.framework` reading a root-owned installed-identities list;
+  this project does not patch Tahoe's protected system framework. `hao-embed`
+  also only embeds `MH_EXECUTE` files with `LC_MAIN`; it cannot produce a native
+  Intel `DVTDownloads` dylib slice. Therefore blindly embedding these files or
+  swapping old Xcode binaries is not a validated fix for the Xcode UI flow.
+- Liberator's `stock27` code installs a system exec-hook kext and adds payloads
+  to the system volume. That is a full-system boot architecture, not a local
+  Xcode component fallback, and remains outside this installer's design.
+- No simulator download was started by this change; no system files were
+  modified. The UI download remains unresolved and must be retested after a
+  safe implementation of the installed-service identity and dependency path.
+
+## Settings window opens with Tahoe framework fallback (2026-12-04)
+
+- On macOS 26.7.4 (25G424), the user confirmed that Xcode 27.2 (27B52)
+  displayed its Settings window. LaunchAgent PID 1688 remained running after
+  Hao loaded and initialized IDESettingsPanel.
+- The previous run with the same Hao layout guard aborted in SwiftUI's
+  AXIsVoiceControlEnabled. The system log named DictationServices and the
+  ARM-only USDLib_FormatLoaderProxy_Xcode dependency of Xcode's ModelIO.
+- The revised native Xcode stub excludes SystemFrameworks from
+  DYLD_VERSIONED_FRAMEWORK_PATH while keeping InternalFrameworks. The ARM
+  slice and x86_64 entitlements match the previous executable. The working
+  run used the existing Hao runtime with the layout guard. The fallback is
+  implemented in the checked-in Hao patch. Components and simulator operation
+  have not been verified by this run.
+
+## Historical Settings-path comparison build (2026-12-04)
+
+- The user confirms that a prior Xcode run visibly opened Settings and the
+  Components list; the Info detail was the part that crashed. The archived
+  run used Hao UUID `42EAF143-710B-3201-B493-4D2BE3F77A98` on macOS 26.7.2
+  (cache `21FB8708…`).
+- Rebuilt the historical patch revision (`e5566de…`, before the later AppKit
+  layout guards) from pinned Hao commit `f3abab48` in an isolated worktree.
+  Added only the guarded `HAO_GUEST_ROOT` policy exception needed for the
+  library-validated launcher on 26.7.4. No layout guards, Swift storage
+  quarantine, or enlarged Optional ring are in this comparison runtime.
+- Build completed as x86_64 UUID `C0BB6D37-BBE2-3509-A4BE-B3E0C46A18A6`.
+  It replaced the active runtime after preserving the prior one as
+  `libhao.dylib.pre-legacy-settings-compare-20261204`.
+- Restarted through the existing LaunchAgent as PID 19431. Startup reached
+  Xcode's main entry and later loaded WebKit. Settings has not yet been
+  retested with this historical-path runtime. The app bundle and its Xcode
+  executable were not replaced.
+
+## Settings crash: uncertified Swift storage fallback (2026-12-04)
+
+- The latest Xcode 27.2 run used HAO UUID
+  `E09F4E02-94DF-37D4-AA00-0FD5B9B66163` on macOS 26.7.4. Its log shows
+  `IDESettingsPanel` finishing registration and initialization, then records
+  `stored value has unresolved active representation at its final
+  destruction` for `Swift.Optional<SymbolCache._SymbolCacheSwiftType<String>>`
+  inside a Settings callback capture. Launchd reports the process exited with
+  `SIGABRT`; no matching fresh Xcode `.ips` report exists, so the exact faulting
+  instruction is still unavailable.
+- This is a more specific lead than the earlier `ModelIO`/`DictationServices`
+  loader warning: the current run got past panel registration, and its final
+  Xcode log event is the unresolved Swift storage audit. It does not prove that
+  this warning caused the abort.
+- Added an Xcode-build-only HAO fallback. Before a guest-created Swift array
+  or generic box is destroyed, Hao now distinguishes a fully walked value from
+  an unresolved one. If its active representation is unresolved, the wrapper
+  emits the existing audit and intentionally retains that storage until
+  process exit instead of invoking a native destroy witness on unproven guest
+  bytes. This can leak memory; it is limited to the exact storage objects whose
+  value walk failed. The general strict/report-only policy is unchanged.
+- Rebuilt the x86_64 Hao runtime with this compile-time option and verified the
+  release patch applies cleanly to the pinned upstream commit. Installed it
+  into the Xcode bundle after macOS administrator authorization; the prior
+  runtime is retained as `libhao.dylib.pre-settings-quarantine-20261204`.
+  Installed UUID: `B215DD66-E7AE-311A-9DD7-3B00E14A8715`; strict code-signature
+  verification passes.
+- Restarted Xcode through its existing LaunchAgent as PID 17161. It remains
+  alive after logging an unresolved `_objc_debug_tag60_permutations` import in
+  `SymbolicationDT`. Opening Settings then crashed Xcode again, even though the
+  unresolved `SymbolCache` storage was retained as intended. The same run
+  emitted a second concrete warning: Optional callback nil entries exceeded
+  `HAO_SWIFT_MADE_RING` (64), so a callback result could keep guest encoding.
+- Added a second Xcode-only compatibility option that raises this per-thread
+  ring to 4096 entries. The added storage is about 160 KiB per HAO thread; it
+  keeps the callback result conversion records instead of dropping entries.
+  It does not change the default ring size in ordinary Hao builds.
+- The host x86_64 Swift value fixture passes. The broader guest `svpolicy`
+  test is inconclusive on this Intel machine: its native ARM reference
+  binaries cannot run here, and the translated run did not match the
+  unavailable native baseline. The 4096-entry build is not installed yet.
+
+## Xcode System Components works through Hao (2026-12-04)
+
+- The user confirmed that Xcode 27.2's System Components installation now
+  proceeds without the former `DisableLV` / installation-service connection
+  error. This supersedes the earlier 2026-12-03 `PKInstallErrorDomain 201`
+  failure notes below. The user has not yet reported the final completion
+  result, so package installation is recorded as in progress, not complete.
+- The successful local launch uses the currently embedded Hao runtime built
+  from the pinned source plus `xcode27-tahoe.patch`, with
+  `ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1`, a verified guest root, and
+  `--keep-library-validation`. Keep all of these settings. In particular,
+  preserve library validation and guest image signature/page-hash checks.
+- Xcode was started as PID 6220 by the on-demand LaunchAgent in `gui/501`.
+  This avoids the `HIServices.RegisterApplication` abort seen when the Xcode
+  executable is launched directly as a Codex/Terminal child. HAO's report-only
+  SwiftUI representation audit emitted warnings during onboarding but did not
+  stop this process.
+- `scripts/launch-xcode.sh` now reproduces this launch context by creating an
+  on-demand LaunchAgent plist in the persistent Application Support directory
+  and bootstrapping it into the current user's GUI domain. It is intentionally
+  outside `~/Library/LaunchAgents`, so Xcode will not auto-launch at login.
+  `scripts/install.sh` now uses this same launch script after placing the app.
+- The Xcode package UI remains the installation path. Do not install internal
+  packages manually, alter Apple's installer service, re-sign or lipo-replace
+  the embedded Xcode executable, or change the working Hao settings.
+- The public release remains `not_ready`: the reported successful UI
+  connection is not yet a completed component install or full installer
+  acceptance, and the 26.7.4 full-bundle skeleton release has not been
+  independently accepted. No GitHub commit or push was made.
+- The 2026-12-04 01:30 report (PID 6659, Xcode 27.2 on 26.7.4) confirms that
+  opening Settings from an already-open project hits the same native SwiftUI
+  `AXIsVoiceControlEnabled` abort and recursive AttributeGraph layout seen from
+  the welcome screen. The stack returns through Hao's Objective-C bridge at
+  `NSWindow setContentSize:`; its loaded `libhao.dylib` UUID is still the
+  pre-fix `F4A93F83-9DB5-3885-910D-0F0441E0D416`.
+- Added a narrow, per-Hao-thread reentrancy guard for `NSWindow
+  -setContentSize:`. It skips only a nested call to this void setter while the
+  outer call is active, logs that fallback once, and lets the outer AppKit
+  layout finish. Other SwiftUI errors and values are not suppressed. The HAO
+  runtime rebuilt successfully with UUID
+  `BDFE96FA-D9FF-38FA-9AA2-E5C0BB768FDF`, passed strict ad-hoc signature
+  verification, and was copied into the Xcode bundle. The fresh LaunchAgent
+  process PID 7778 loaded after the old PID 6659 crashed and continued through
+  WebKit, AuthKitUI and VFX initialization. The Settings click has not yet been
+  retested with this runtime. The release manifest remains `not_ready`.
+
+- Follow-up analysis: the saved PID 6659 crash was loaded with the prior Hao
+  UUID, so it cannot establish that the PID 7778 runtime was the one tested.
+  The new runtime also only guarded a setter that was already active; the
+  stack can recurse during the first nested guest callback. Expanded the local
+  fallback to skip `NSWindow -setContentSize:` at HAO callback depth > 1. This
+  intentionally risks a stale/default window size to preserve the app process.
+  Rebuilt as a local experiment (UUID `4E2AC6C5-F224-309E-98C5-C6AF83DE637F`),
+  signature-verified, and installed in the Xcode bundle after macOS admin
+  authorization. It is not a generally safe fallback and does not change the
+  release state (`not_ready`). Fresh LaunchAgent process PID 8013 loaded the
+  updated bundle; see the subsequent user-reported Settings abort below.
+
+- The user then opened a project and reported that opening Settings still
+  crashes. PID 8013's log confirms the new fallback did run at HAO depth 4
+  (`NSKVONotifying_NSWindow`) and then registered `IDESettingsPanel`; launchd
+  now records the process exited with `SIGABRT`. No matching new `.ips` report
+  is present yet, so the exact post-fallback crash frame is unavailable.
+- A fresh read-only `hao-embed --scan` of the installed Xcode 27.2 bundle finds
+  305 remaining arm64-only `LC_MAIN` executables. Examples include
+  `IDEInstallService.xpc`, `Xcode Service.app`, `DeviceHub.app`, and many
+  toolchain/SDK helpers. None is named Settings. These are real outstanding
+  embedding gaps for helper/tool operations, but the observed Settings failure
+  is in the Xcode process's SwiftUI/AttributeGraph layout path; the scan alone
+  does not explain that in-process abort. Do not mark the UI crash fixed or the
+  Xcode bundle fully embedded.
+- The earlier pre-upgrade Settings state is now identified. On macOS 26.7.2,
+  PID 17823 started at 16:14:45 and ran for about five minutes before its
+  16:19:48 crash. The user had reached Settings → Components; the crash report
+  is from the subsequent Info action. It loaded HAO UUID
+  `42EAF143-710B-3201-B493-4D2BE3F77A98`, which is preserved in
+  `dist/prebuilt-tahoe-f3abab48`. This is the known state where the Settings
+  window and Components list opened, while the Info detail still crashed.
+- Later on that same macOS 26.7.2 installation, PID 5117 (17:24) and PID 6722
+  (19:17) crashed while opening Settings with HAO UUID
+  `6B3D9335-B03D-3891-9AAA-703C890385C4`. The 6B3D runtime followed the added
+  `layoutIfNeeded` re-entrancy guard; the older 42EAF artifact predates that
+  guard. At 19:17, Xcode had `IDELastViewedSettingsPane=IDESourceControlUI.SettingsPane`,
+  and HAO logged unresolved `NavigationLinkPresentedValue` values from that
+  pane. The pane used by PID 5117 is not recorded. Therefore the Settings-open
+  crash existed before upgrading macOS, but the older 42EAF run did get farther.
+- The 26.7.4 update changed the loaded SwiftUI, SwiftUICore, AppKit and
+  CoreFoundation binaries/cache UUIDs while AttributeGraph retained its UUID.
+  Both macOS versions show the same `AXIsVoiceControlEnabled` and recursive
+  AttributeGraph failure family. The OS update may have changed the failure
+  point, but it was not the first time Settings crashed.
+- The old 42EAF build predates the `layoutIfNeeded`/`setContentSize` guards;
+  6B3D and later runtimes include them. This is a concrete implementation
+  difference worth testing against the archived build, but the reports do not
+  prove that the guard caused the change in behavior. The current 305 missing
+  helper executables are insufficient to explain the in-process layout crash.
+  The host shared-cache UUID also changed from `21FB8708…` on 26.7.2 to
+  `196F3301…` on 26.7.4, while the HAO runtime was rebuilt against the newer
+  cache.
+- A direct attempt to use the exact archived 42EAF binary on the updated
+  26.7.4 host was not equivalent to the earlier working setup: it aborted in
+  `libclang.dylib` during guest initialization at host `malloc_zone_error`.
+  The launch log showed that this binary ignored `HAO_GUEST_ROOT` in the
+  library-validated process. The historical source patch already allowed
+  guest-root use in `guest_sig.c`, but its older `aot_policy.c` still rejected
+  the variable before it reached that code. A local compatibility rebuild
+  added the same narrow guarded-process policy exception used by the current
+  patch, preserving per-image signer and page-hash checks. Runtime UUID
+  `E09F4E02-94DF-37D4-AA00-0FD5B9B66163` then started without a project and
+  loaded `libclang`, WebKit, AuthKitUI, VFX, ImageKit, SourceEditor, and
+  SourceModel; LaunchAgent PID 15293 remained alive at the last check. This
+  is a repaired historical-code comparison build, not the exact archived
+  binary. The user has not yet confirmed the visible window or retried
+  Settings, so do not mark the UI issue fixed.
+- Comparison with the earlier Settings opening: the user confirms that a
+  Settings window was visibly open in an earlier run. The matching retained
+  26.7.2 report identifies HAO UUID `42EAF143-710B-3201-B493-4D2BE3F77A98`;
+  that run reached the Components list, while opening its Info detail crashed.
+  The current attempt is on macOS 26.7.4 (25G424), uses runtime
+  `B215DD66-E7AE-311A-9DD7-3B00E14A8715`, and starts through the
+  Welcome/onboarding callback before
+  the project is opened. Its log records unresolved SwiftUI onboarding values
+  before `IDESettingsPanel` loads. The earlier saved
+  `IDELastViewedSettingsPane=IDESourceControlUI.SettingsPane` was removed; the
+  current preference is unset. `DVTEnableStructureLayoutCycleDetection` is
+  enabled now, but earlier tests with it enabled still crashed. The most
+  plausible recorded difference is the startup/UI state (Welcome first versus
+  entering through an already-open project), not a proven missing Settings
+  executable. Treat this as a hypothesis until a crash report from the current
+  runtime is available.
+
+## macOS 26.7.4 and resumable installer work (2026-12-04)
+
+- The host is now macOS 26.7.4 (25G424). The release template records the
+  current x86_64h cache UUID `196F330150DA380B8364BE52D4538D1B`; no matching
+  complete Hao skeleton archive has been accepted for 26.7.4, so a full-bundle
+  release embed remains blocked. A matching scratch skeleton was generated
+  for the Xcode main executable only and used for the local GUI experiment;
+  `status=not_ready` remains correct.
+- Xcode 27.2+27B52 finished downloading to `~/Downloads` as a 2,045,843,072
+  byte XIP. The installer cached it by hard link; the original and cached
+  archive have the same inode and SHA-256. `xcodes` unpacked Xcode to
+  `/Applications/Xcode-27.2.0.app` and reached its final macOS administrator
+  password step; that prompt was cancelled, so xcodes' post-install workflow
+  did not finish. The XIP remains cached for retry.
+- The Xcode finder now requires Apple's intact ARM64 launcher signature, so
+  the previously embedded/ad-hoc bundle is not mistaken for a pristine source.
+- Signature commands in this restricted shell report `CSSMERR_TP_NOT_TRUSTED`
+  for Xcode 27, Xcode 26, and even system apps; `security` also reports that no
+  keychain is available. These results do not isolate an Xcode defect. Hao's
+  own CodeDirectory verifier reports the Xcode 27 launcher page hashes valid,
+  and xcodes had passed its signature/security-assessment stage before asking
+  for the administrator password. The installer now preserves a same-version
+  app carrying Apple's Team ID if the OS trust check cannot complete, rather
+  than deleting it based on an indeterminate error.
+- Installer runs now use an exclusive PID lock, recover a stale lock after a
+  terminated run, and record phase checkpoints. A completed embedding phase is
+  recorded to prevent a retry from translating that same app a second time.
+- Smaller Hao and xcodes helper downloads retain `.part` files and use curl's
+  range continuation. Verified archives and extracted payloads are reused.
+  Guest-cache retries retain atomically completed files; an in-progress file
+  is not guaranteed to resume at its byte offset.
+- The SwiftUI installer labels the action as start/resume and displays the
+  last checkpoint. The release gate still disables installation because no
+  matching Xcode 27.2 / macOS 26.7.4 Hao release has passed acceptance.
+- The local embedder now reads entitlements from Hao's parsed ARM CodeDirectory
+  after validating its page hashes. `codesign -d --entitlements` omitted the
+  source Xcode 27 plist, which had silently stripped
+  `com.apple.private.system_installd.connection` from the generated x86 slice.
+  The new scratch x86 slice contains that entitlement and Xcode's application
+  identifier plus `allow-jit`; it has no DisableLV entitlement. This does not
+  provide Apple's signing Team ID or prove that installd will authorize it.
+- That main executable was embedded into the installed app for a local attempt.
+  Direct launch then aborted during an ARM-only framework initializer in
+  `malloc`; logs also showed unresolved imports such as
+  `_objc_debug_tag60_permutations` and `_UACursorGetScale`. No Components UI
+  install was reached. The crash report is from macOS 26.7.4, PID 3635.
+- The runtime build option `ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1` is implemented
+  in the pinned Hao source and permits a library-validated main process to use
+  a guest root while retaining per-image signature/page-hash validation. A
+  separate 12-job build with that option completed, but could not be deployed
+  after the second macOS administrator prompt remained pending. The app still
+  has the prior runtime; the temporary admin script is
+  `/private/tmp/intel-hao-embed-main.sh`.
+- This is a local repository update only; no commit or push was performed.
+
+## Restore Xcode Components GUI launch path (2026-12-03)
+
+- The user reports that yesterday Xcode's Components installation succeeded
+  through the Hao-embedded route without running Apple's packages manually.
+  The error returned after moving to macOS 26.7.4.
+- A first retry launched an alternate ARM guest runner and failed on the
+  unresolved ARM-only `_objc_debug_tag60_permutations` import. That route is
+  not used for the current Xcode UI launcher.
+- Signing only the x86_64 slice and then lipo-merging it made taskgated reject
+  the universal Xcode executable. Signing the whole universal executable
+  removed that immediate rejection but changed the ARM slice's CDHash without
+  updating Hao's `__hao_slice` binding. The launcher then refused to start.
+- Fixed the signing order in the embedder flow: `hao-embed` now accepts
+  `--keep-library-validation` for the Xcode main executable. This omits
+  `DisableLV` while retaining `allow-jit` and the hardened runtime signature.
+  The kernel therefore enables library validation at exec. The installer no
+  longer runs a post-embedding codesign step, and it rejects a stale prebuilt
+  embedder that lacks the new option.
+- Applied this option to the installed Xcode 27.2 main executable using the
+  local Hao embedder. Hao verified the ARM CDHash binding and entered Xcode's
+  `main` and WebKit initialization phases. The resulting x86_64 slice has
+  Hardened Runtime and `allow-jit`, with no DisableLV entitlement. This is
+  launch progress; a stable visible GUI and a successful UI package install
+  have not yet been confirmed. No package was installed manually.
+- `scripts/xcodebuild-hao.sh -version` now falls back to the local Xcode-targeted
+  Hao build when no prebuilt runtime is installed; it returned Xcode 27.2,
+  build 27B52. A released installer still needs a prebuilt payload containing
+  the patched embedder and CLI.
+- The installed app could not be registered from the restricted agent process:
+  LaunchServices returned `kLSServerCommunicationErr` (`-10822`), and `open`
+  then reported `kLSNoExecutableErr`. Running `lsregister -f` and `open -n`
+  outside that sandbox succeeded without changing Spotlight settings. The
+  fresh launcher run (PID 1711) reached Xcode's main and WebKit initialization;
+  no later crash report appeared during this check. The Components UI error
+  still needs a fresh user-triggered install attempt.
+
+### Components installation error confirmed (2026-12-03)
+
+- The retry reproduces `PKInstallErrorDomain Code=201` while installing
+  Xcode's FLE packages. Unified log shows Xcode opening `com.apple.system_installd`,
+  receiving `XPC_ERROR_CONNECTION_INTERRUPTED`, then failing to establish the
+  installation-service connection.
+- Signature inspection identifies a missing authorization context: the
+  Xcode 27 ARM and x86 slices are both ad-hoc signed and expose only
+  `com.apple.security.cs.allow-jit`; there is no Apple Team ID. The installed
+  Xcode 26 executable is Apple-signed (Team ID `59GAB85EFG`) and carries
+  `com.apple.private.system_installd.connection`. Therefore
+  `--keep-library-validation` removed one possible blocker but did not restore
+  the system installer trust/entitlement path. No packages were installed in
+  this retry.
+- `scripts/embed-xcode.sh` now refuses to re-embed an already modified Xcode
+  executable. The original Apple-signed binary and its entitlements must be
+  intact before an in-place embed; restoring them requires Apple's official
+  Xcode download. The GUI installation path is not represented as working
+  until the privileged installer accepts the translated process.
+- Searched Downloads, Desktop, local caches, project staging, and mounted
+  volumes for an original Xcode 27 archive; none was found. `xcodes` attempted
+  the official 27.2 download but its saved Apple ID authentication was rejected
+  before transfer. No partial XIP was left behind; a local Apple sign-in is
+  needed before the source can be restored.
+
+## Latest Settings crash and iOS 26.5 runtime attempt (2026-12-03)
+
+- The latest Xcode 27.2 report is PID 6722, launched through the installed
+  Hao launcher on macOS 26.7.2. Opening Settings from the Open Project window
+  again aborts in native SwiftUI `AXIsVoiceControlEnabled`, with recursive
+  `SwiftUICore`/`AttributeGraph` frames and Hao's callback bridge below
+  `NSWindow setContentSize`. The loaded Hao UUID is
+  `6B3D9335-B03D-3891-9AAA-703C890385C4`. The prior `layoutIfNeeded`
+  re-entrancy guard did not prevent this crash; do not treat it as fixed.
+- At the same timestamp, Hao logged unresolved `Optional<SwiftUI.NavigationLinkPresentedValue>` values in the
+  `IDESourceControlUI.SourceControlSettingsView.body` callback. The values were
+  passed through under report-only policy, not converted. Xcode preferences
+  confirmed `IDELastViewedSettingsPane=IDESourceControlUI.SettingsPane`, which
+  matches the callback. That one preference was removed so Xcode can reopen
+  Settings at its default pane; this is a targeted workaround, not a fix for
+  the underlying SwiftUI value representation. A fresh LaunchServices run
+  (PID 1929) is now progressing through framework registration; the Settings
+  interaction still needs a fresh manual confirmation.
+- `/Library/Developer/CoreSimulator/Profiles/Runtimes` is absent, so no
+  system-installed simulator runtime was confirmed. The user account has
+  twelve iOS 26.5 simulator device records, using about 13 GB; preserve those
+  device data until the user asks to remove them.
+- The root volume now reports 67 GB free. The official Xcode 26.5 command
+  found the iOS 26.5 Universal Simulator (23F77), size 10.6 GB. The download
+  reached only 621 KB over several minutes, so it was stopped. An
+  out-of-sandbox `networkQuality` check measured 1.177 Mbps and timed out
+  contacting Apple's `mensura.cdn-apple.com`; this points to a network/CDN
+  path problem, not a disk-space or simulator-registration error.
+  An Apple Developer Forums user reports that disabling Wi-Fi Low Data Mode
+  fixed a similar Xcode 26.6 runtime download, but this has not been tested on
+  this machine.
+- Next: restore a reliable connection to Apple's CDN (check Wi-Fi Low Data
+  Mode or use a faster network), resume the same official Xcode 26.5 download,
+  and verify runtime registration with Xcode 26.5's native `simctl`. For the
+  Settings crash, add targeted callback/Swift-value diagnostics around the
+  `setContentSize` boundary before changing the runtime again; the current
+  report does not justify another generic recursion guard or a zero-value
+  fallback.
 
 ## XPC services, GUI launch, and Components crash (2026-12-03)
 
@@ -428,3 +818,220 @@ Homebrew is not required.
   The rebuilt launcher still needs a fresh LaunchServices run to establish
   whether Xcode proceeds past plugin discovery.
 
+
+## Xcode 27.2 remaining helper embedding (2026-12-04)
+
+- Reused the current Xcode 27.2 bundle and locally built Hao x86_64 stub; the
+  already embedded main `Xcode` launcher was left untouched. A fresh
+  `hao-embed --scan` found 305 remaining arm64-only executable images.
+- Added `scripts/embed-remaining-xcode.sh` for resumable in-place helper
+  embedding. It rescans on every run, uses up to 12 workers, serializes files
+  sharing a destination directory or hard-link inode, and uses a root-owned
+  temporary directory for signing work. An initial run failed before modifying
+  binaries because the administrator shell inherited the user's private
+  `TMPDIR`; the corrected retry embedded all 305/305 successfully.
+- A fresh post-run scan returned zero arm64-only executable paths. Sampled
+  DeviceHub, `debugserver`, `swift-frontend`, and the main Xcode launcher all
+  contain x86_64 slices. This establishes embedding and architecture coverage,
+  not successful Xcode Settings rendering or general IDE stability; that still
+  requires a fresh launch and targeted runtime testing.
+
+## Settings crash: variadic appendFormat bridge (2026-12-04)
+
+- The latest Hao log localizes the abort to AppKit's unsatisfiable-constraint
+  exception formatting: `-[__NSCFString appendFormat:]` receives a `%@` object
+  value `0x410`; CoreFoundation then faults in `objc_opt_respondsToSelector`.
+  This is a concrete Objective-C variadic bridge failure, separate from the
+  remaining Swift-value audit reports and not evidence of another missing
+  executable (the post-embed scan found none).
+- Compared the local Rebar upstream (`.work/rebar/objc.h`): its
+  `variadic_send` handles `appendFormat:` by formatting with
+  `initWithFormat:arguments:` and appending the completed string. Ported that
+  approach to HAO for `NSMutableString -appendFormat:` and
+  `NSString -stringByAppendingFormat:`. Overrides are covered because they
+  still use the host's variadic ABI; formatted strings are passed to the
+  nonvariadic append selectors.
+- Rebuilt HAO x86_64 `libhao.dylib` (UUID
+  `3F77325C-C324-3F72-81B7-E72F3F10DFD9`). The guest `objcva.m nsformat`
+  section ran through HAO interpreter and produced correctly formatted
+  `appendFormat:`, `stringByAppendingFormat:`, long-double, and assertion
+  outputs. The native ARM64 comparison portion cannot execute on this Intel
+  host (`Bad CPU type`).
+- Updated `patches/hao-runtime/xcode27-tahoe.patch` so release builds include
+  the fix. Installing into `/Applications/Xcode-27.2.0.app` is still pending:
+  the managed shell cannot write the root-owned bundle and `sudo -n` has no
+  cached credentials. The ready-to-run admin command is
+  `/private/tmp/install-hao-lib.sh`; after it completes, restart the HAO
+  LaunchAgent and retest Settings.
+
+### Follow-up on upstream compatibility
+
+- Rebar also handles the two variadic `NSAssertionHandler` methods explicitly.
+  Hao now uses the declared signatures to format the guest arguments before
+  invoking the original Foundation handler. This preserves the exception and
+  the source location. Temporary strings use the autorelease pool so a native
+  exception can unwind the call.
+- Liberator's Objective-C bridge independently uses the format-then-append
+  approach. Maclator runs ARM dyld and the ARM userland together. Its JIT
+  interpreter fallback shares that guest state, so it cannot be dropped into
+  Hao's native Objective-C or Swift calls.
+- The new Hao library is `C6AB484B-30AC-3087-8572-54B42BF34CA2`. The existing
+  `nsformat` fixture matched native x86_64 for both append selectors and both
+  assertion descriptions in JIT and interpreter modes. The full output had
+  one expected architecture difference in hexadecimal long-double formatting.
+- The next GUI run should use the checks in [TEST_PLAN.md](TEST_PLAN.md).
+  Earlier logs showed untracked Swift Optional writes and pending simulator
+  XPC replies. Neither was established as the cause of the last Settings
+  crash. These remain separate checks when exercising the GUI and toolchain.
+- A later HAO fault trace (PID 1688) showed the same variadic Objective-C path
+  failing in `DVTFoundation` while Foundation formatted an object argument:
+  guest `x3=0x400000003` reached native `objc_opt_respondsToSelector` without
+  conversion. Built the targeted append bridge as UUID
+  `8C3B7723-A9DE-357E-B485-0D3CE91DB004`, verified its code signature and SHA-256,
+  then installed it atomically after administrator authentication. The prior
+  runtime is retained as `libhao.dylib.pre-append-format-20261204`. The
+  LaunchAgent is running as PID 2933. The user reports Components → Info now
+  stays open and the Codex component installed; simulator download remains at
+  “Preparing”.
+
+## Intel simulator host-framework fallback (2026-12-04)
+
+- The installed Xcode 27.2 `CoreSimulator.framework`, `CoreDevice.framework`,
+  `CoreDeviceUtilities.framework`, and `ROCKit.framework` host binaries are
+  arm64e-only. Xcode 27.2's own System Resources payload has the same limit.
+- The local Xcode 26.5 System Resources payload contains x86_64 slices of
+  those frameworks and of `CoreSimulatorService`. Their framework versions
+  match the Xcode 26.5 host stack, so this is a compatibility overlay for
+  older simulator runtimes, not a way to run an ARM-only iOS 27 runtime.
+- A launcher-local `DYLD_FRAMEWORK_PATH` would not reliably affect the
+  launchd-started simulator service, which links to fixed system paths. That
+  first design was discarded before installation.
+- Added `scripts/install-intel-simulator-host-frameworks.sh` as a local-only
+  experiment to copy five signed framework bundles from a local Xcode 26.5 package into
+  `/Library/Developer/PrivateFrameworks`. It retains the current 27.2
+  framework folders in a dated backup and leaves the Xcode 27 package receipt
+  intact. Added `scripts/restore-xcode27-simulator-host-frameworks.sh` as the
+  rollback path. The public one-click install flow does not invoke this step.
+- The user reports that the Codex component installs and Components → Info no
+  longer crashes. The iOS 26.5 simulator download remains at “Preparing”. A
+  CoreSimulatorService crash report from 14:09 shows the Intel service cannot
+  load system `ROCKit.framework`: the available image is arm64e-only. A fresh
+  architecture check confirms CoreSimulator, CoreDevice,
+  CoreDeviceUtilities, and ROCKit are universal x86_64/arm64e. The installed
+  DVTDownloads still lacks x86_64, so the five-framework fallback is
+  incomplete. Its marker lists only four frameworks and is stale. No simulator
+  runtime is confirmed installed.
+- The public one-click installer no longer searches for or requires a local
+  Xcode 26 app, and does not replace system frameworks with files from another
+  Xcode release. A legacy host-framework overlay script remains only as a
+  local experiment, outside the GitHub installer path.
+- After that fallback was installed, an Intel `simctl list runtimes` probe
+  loaded the universal CoreSimulator binary but aborted on the next missing
+  host slice: `/Library/Developer/PrivateFrameworks/DVTDownloads.framework`
+  was arm64/arm64e-only. The local Xcode 26.5 package has a signed x86_64,
+  arm64, arm64e DVTDownloads image. The fallback and rollback scripts now
+  include that fifth framework; it still needs installation after Xcode quits.
+- Tested Xcode 27's CLI through `scripts/xcodebuild-hao.sh` with
+  `-downloadPlatform iOS -buildVersion 26.5 -architectureVariant universal`.
+  Apple's documented universal variant targets Intel and Apple silicon. Both
+  normal install and `-exportPath ~/Downloads` attempts reached `Finding
+  content...`, then failed with `Unable to connect to simulator` after the
+  CoreSimulatorService connection became invalid; no runtime file was
+  exported. The option itself is accepted, but the native host service is the
+  blocker. This is the intended Xcode 27-only download route for the GitHub
+  installer once the host service can start without Xcode 26 payloads.
+- The iOS 27.2 simulator remains `Unavailable` on this Intel host. Treat that
+  as unsupported for now; do not download it or claim this fallback enables
+  it. Translating and distributing a compatible iOS 27 runtime is deferred
+  future work; an Intel-compatible iOS 26.5 runtime is the relevant test.
+- Installed the verified `C6AB484B` library into the Xcode bundle after
+  macOS administrator authentication, retaining the previous library.
+  LaunchAgent PID 12050 passed the guest main entry point. The Settings click
+  still needs a result from this run.
+
+- PID 12050 exited with SIGABRT when opening Settings. The macOS unified
+  log shows SwiftUI's `AXIsVoiceControlEnabled` failing to load
+  `DictationServices`. Dyld named Xcode's native `ModelIO` and its ARM-only
+  `USDLib_FormatLoaderProxy_Xcode` dependency. The earlier Objective-C
+  formatting fault was absent from this stack.
+- An isolated native loader probe reproduced the missing Intel slice. Adding
+  the Intel slice from the local Xcode 26 proxy allowed both Xcode 27's
+  ModelIO and DictationServices to load. The universal file preserves both
+  slices byte for byte, including the original Xcode 27 ARM slice. Full
+  Settings behavior still needs a run through the embedded launcher.
+
+## Reproducing the earlier Settings window (2026-12-04)
+
+- A diagnostic Xcode 26 proxy slice was briefly used to prove that the native
+  `ModelIO` dependency graph could load when its ARM-only `USDLib` companion
+  was given an Intel implementation. That file was restored to the original
+  Xcode 27 ARM-only contents. It is not part of this project or installer.
+- The source-only alternative of changing Xcode's dyld framework search
+  environment was not verified and is not included in the HAO patch.
+- Correction after checking the archived files: the matching retained log is
+  `/private/tmp/hao-modelio.lwZGnJ/pre-proxy-launcher.log`, and it identifies
+  Xcode PID 12050, not PID 12446. At HAO time 12484 it recorded the nested
+  `NSWindow -setContentSize:` fallback at depth 4; at 12527 it registered
+  `IDESettingsPanel` and logged its initializers. The file ends there for the
+  Xcode process. This proves that the panel bundle loaded after the fallback,
+  but does not prove that the window became visible or stayed open. No matching
+  `.ips` crash report for PID 12050 was found in the retained DiagnosticReports.
+- The separate `with-xcode26-proxy.log` run identifies PID 12306 and ends
+  without an `IDESettingsPanel` registration. Its temporary proxy slice has
+  already been restored and is not part of the project. There is no retained
+  preference snapshot from the apparent PID 12050 run, so its selected pane
+  and window geometry cannot be reconstructed. Current Xcode preferences have
+  `IDELastViewedSettingsPane`, `NSWindow Frame IDESettingsPanel`, and
+  `DVTEnableStructureLayoutCycleDetection` unset after cleanup.
+- The fresh project-first LaunchAgent run was PID 12906 and loaded the
+  A3D7BA6A runtime. Its log records a failed native `DictationServices`
+  preload because Xcode's `USDLib_FormatLoaderProxy_Xcode` has no Intel slice.
+  The installed A3D7BA6A library contains that preload and its log strings,
+  but the current HAO source and release patch do not. The retained build log
+  is dated 02:47 and `src/main.c` was last modified at 02:50, consistent with
+  the preload experiment being removed from source after that library was
+  built. The older PID 12050 log was created at 02:39, before A3D7BA6A was
+  built, so its Settings-panel milestone came from a different runtime. The
+  retained Xcode-bundle backup `.libhao-previous-6df215...` is UUID C6AB484B,
+  timestamped 02:34; it contains the `appendFormat:` and nested resize guard
+  strings but no DictationServices preload. Based on these timestamps, C6AB is
+  the most likely runtime used by PID 12050, though the missing crash report
+  means the exact loaded UUID cannot be proven from that run.
+  Later in that same run it registered `IDESettingsPanel` and logged its
+  initializers. The LaunchAgent then exited with `SIGABRT` (successive crashes
+  is 2); no matching Xcode `.ips` report or crash stack was present at the time
+  of inspection. This is the first retained project-first run where the panel
+  registration and subsequent abort are tied to the same PID. It still does
+  not prove whether the window rendered before the abort. The preload warning
+  remains a separate lead, not proof of the Settings crash cause.
+- No saved-state directory or historical preference backup for Xcode was
+  found. The current Xcode preference plist was rewritten at 03:11 after the
+  pane/frame cleanup; it cannot tell us which pane or window frame PID 12050
+  had selected.
+
+## Settings crash trace (2026-12-04)
+
+- The latest supplied crash report fails during SwiftUI/AttributeGraph layout
+  after `NSWindow setContentSize:`; its stack includes `AXIsVoiceControlEnabled`
+  and recursive SwiftUI frames. It does not identify a missing Xcode binary.
+- Added an opt-in `settings-trace` in the pinned Hao patch. At `HAO_VERBOSE=1`
+  it records only Settings-related Objective-C classes and AppKit layout
+  selectors, including HAO nesting depth and guest IMP, and suppresses output
+  after 256 records. The launcher script now uses verbosity 1 for its explicit
+  diagnostic mode; verbosity 3 had produced a 176 MB log before Settings was
+  tested, and that generated log was truncated after stopping the experiment.
+- Diagnostic runtime v1 (UUID `C0ECCED9-0581-3405-888C-0DF2CBE18688`) was
+  installed by the user. Xcode opened and stayed alive through the click, then
+  LaunchAgent recorded `SIGABRT`. The trace cap was consumed by build-settings
+  class messages before it reached the relevant window calls; the log also
+  grew with repeated Swift value reports.
+- Narrowed the trace to actual Settings classes (excluding `BuildSettings`) and
+  window/view layout selectors; raised the trace cap to 512. Capped Swift
+  report-only diagnostics at 256 entries plus one suppression notice. Built
+  diagnostic v2 (UUID `7BB712F1-5D75-3526-9242-41E6D55FECF3`), updated the
+  pinned release patch and hash, and verified the complete patch applies to its
+  pinned Hao base commit.
+- Diagnostic v2 was installed via `osascript` with administrator privileges.
+  LaunchAgent started Xcode as PID 21697 with `HAO_VERBOSE=1`. The Settings
+  result for this run is pending. In the previous run, `IDESettingsPanel`
+  reached its initializers before the process terminated with `SIGABRT`.
