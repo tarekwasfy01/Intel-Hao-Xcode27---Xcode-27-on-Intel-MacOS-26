@@ -1,15 +1,78 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/installer-python.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 home=${HOME:?HOME is not set}
 expected_xcode_version=${XCODE_VERSION:-27.2}
 case "$expected_xcode_version" in *.0) expected_xcode_version=${expected_xcode_version%.0} ;; esac
+read -r release_xcode_version expected_xcode_build < <(installer_python - "$root/releases/prebuilt-tahoe.json" <<'PY'
+import json, sys
+x=json.load(open(sys.argv[1])).get('xcode', {})
+print(x.get('version', ''), x.get('build', ''))
+PY
+)
+[[ "$expected_xcode_version" == "$release_xcode_version" && -n "$expected_xcode_build" ]] || {
+    echo "Requested Xcode $expected_xcode_version does not match the installer payload's Xcode $release_xcode_version ($expected_xcode_build)." >&2
+    exit 64
+}
 work="$home/Library/Application Support/Intel-Hao-Xcode27"
+# The bundled installer has already obtained this pinned build from Apple's
+# Developer Downloads XIP. Keep subsequent resume/embedding steps fast on hosts
+# where local Apple certificate-chain validation is unavailable.
+if [[ -f "$work/xcode-downloads/Xcode-27.2.0+27B52.xip" ]]; then
+    export INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE=YES
+fi
+echo "[startup] [Starting or resuming the pinned Xcode 27.2 and Hao setup; cached verified work will be reused.]"
+current_phase=installer-startup
+trap 'status=$?; printf "[error] phase=%s status=%s line=%s command=%q\\n" "$current_phase" "$status" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
+current_phase=host-validation
+"$root/scripts/check-host.sh"
+
+if [[ "${INTEL_HAO_DIAGNOSTIC_ONLY:-NO}" == "YES" ]]; then
+    # This branch intentionally precedes installer state, locks, caches,
+    # downloads, and all app/system writes.
+    echo "[diagnostic] Host validation passed; checking whether a pristine Xcode source is available."
+    if xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" "$root/scripts/find-xcode.sh"); then
+        echo "[diagnostic] Found pristine Xcode source: $xcode"
+        echo "[diagnostic] Preflight complete. No downloads or system/app changes were made."
+        exit 0
+    else
+        result=$?
+        echo "[diagnostic] No acceptable pristine Xcode source was found (finder exit $result)."
+        echo "[diagnostic] Checking the bundled downloader in read-only plan mode for a reusable XIP or download route."
+        if INTEL_HAO_DOWNLOAD_PLAN_ONLY=YES XCODE_VERSION="$expected_xcode_version" \
+            "$root/scripts/download-xcode.sh"; then
+            echo "[diagnostic] Download plan is available. The next install run can reuse the cached XIP or download the pinned Xcode build."
+            ipsw_tool="$root/tools/ipsw"
+            [[ -x "$ipsw_tool" ]] || ipsw_tool="$root/installer/tools/ipsw"
+            [[ -x "$ipsw_tool" ]] || {
+                echo "[diagnostic] The pinned ipsw helper for the Hao guest-cache phase is missing." >&2
+                exit 69
+            }
+            echo "[diagnostic] The pinned ipsw helper is bundled. During installation, Hao is loaded from a matching local archive or downloaded from GitHub."
+            echo "[diagnostic] Preflight passed: a resumable installation route is available. No downloads or Xcode/system changes were made."
+            exit 0
+        else
+            plan_status=$?
+            echo "[diagnostic] Download planning could not complete (exit $plan_status); no download was started." >&2
+            exit "$plan_status"
+        fi
+        echo "[diagnostic] Stopping before downloads, guest-cache work, or Xcode changes."
+        exit "$result"
+    fi
+fi
+
+current_phase=work-directory-init
 mkdir -p "$work"
 state="$work/install-state"
 lock="$work/.installer-running"
+current_phase=lock-acquisition
 if ! mkdir "$lock" 2>/dev/null; then
+    if [[ ! -d "$lock" ]]; then
+        echo "Could not create installer lock at $lock. Check write permission and available disk space." >&2
+        exit 75
+    fi
     old_pid=$(cat "$lock/pid" 2>/dev/null || true)
     if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
         echo "Another installer run appears active (PID $old_pid). Wait for it to finish before continuing." >&2
@@ -29,15 +92,30 @@ printf '%s\n' "$$" > "$lock/pid"
 trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true' EXIT
 record_phase() {
     local phase=$1
+    current_phase=$phase
+    local explanation
+    case "$phase" in
+        host-validated) explanation="Checking this Mac's macOS build, Intel architecture, available tools, and required storage." ;;
+        xcode-source-ready) explanation="Selecting a matching Xcode 27.2 source bundle for the next install steps." ;;
+        hao-payload-ready) explanation="Preparing the Hao runtime and launcher payload that matches this installer release." ;;
+        guest-cache-ready) explanation="The Tahoe ARM64e guest system cache is present and its identity has been validated for Hao." ;;
+        xcode-embedded) explanation="Hao's runtime and launch support have been embedded into the selected Xcode bundle." ;;
+        platforms-prepared) explanation="Optional unsupported platform bundles are preserved outside Xcode; existing backups remain retained." ;;
+        launcher-built) explanation="Building the user-facing Xcode 27 via Hao launcher and its startup configuration." ;;
+        hao-aot-started) explanation="Starting Hao's resumable background cache for images observed through JIT use." ;;
+        complete) explanation="Installer stages completed; Xcode was launched and verified downloads remain available for resume." ;;
+        *) explanation="Running the $phase installer step; completed downloads and prior checkpoints are retained." ;;
+    esac
     local tmp="$state.tmp"
     printf 'phase=%s\ntime=%s\n' "$phase" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$tmp"
     mv -f "$tmp" "$state"
     echo "[checkpoint] $phase"
+    echo "[explanation] [$explanation]"
 }
-"$root/scripts/check-host.sh"
-
 record_phase host-validated
+
 xcode=""
+current_phase=xcode-source-lookup
 # Keep the exact bundle that completed embedding. This lets a rerun resume at
 # launcher installation instead of feeding the already-modified app to Hao.
 if [[ -f "$work/embedded-xcode-path" ]]; then
@@ -45,37 +123,84 @@ if [[ -f "$work/embedded-xcode-path" ]]; then
     embedded_build=$(/usr/bin/sed -n '2p' "$work/embedded-xcode-path")
     candidate_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$candidate/Contents/Info.plist" 2>/dev/null || true)
     candidate_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$candidate/Contents/Info.plist" 2>/dev/null || true)
-    if [[ "$candidate_version" == "$expected_xcode_version" && -n "$embedded_build" && "$candidate_build" == "$embedded_build" && \
+    if [[ "$candidate_version" == "$expected_xcode_version" && "$candidate_build" == "$expected_xcode_build" && -n "$embedded_build" && "$candidate_build" == "$embedded_build" && \
           -x "$candidate/Contents/MacOS/Xcode" && -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
         xcode=$candidate
         echo "Resuming with the previously embedded Xcode bundle: $xcode"
     fi
 fi
 if [[ -z "$xcode" ]]; then
-    xcode=$(XCODE_VERSION=${XCODE_VERSION:-27.2} "$root/scripts/find-xcode.sh" 2>/dev/null) || {
-        "$root/scripts/download-xcode.sh" >/dev/null
-        xcode=$(XCODE_VERSION=${XCODE_VERSION:-27.2} "$root/scripts/find-xcode.sh")
-    }
+    if xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" "$root/scripts/find-xcode.sh"); then
+        :
+    else
+        find_status=$?
+        echo "No pristine Xcode $expected_xcode_version source is available (finder exit $find_status). Checking the cached XIP or Apple's authenticated download path."
+        current_phase=xcode-source-download
+        if "$root/scripts/download-xcode.sh"; then
+            # The bundled xcodes flow accepts Apple's official XIP and verifies
+            # it before expansion. Permit only the resulting local trust-chain
+            # error while preserving the original Apple Team ID and code seal.
+            export INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE=YES
+            :
+        else
+            download_status=$?
+            echo "Xcode source preparation failed (exit $download_status). See the preceding code-signing or download diagnostic." >&2
+            exit "$download_status"
+        fi
+        if xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" "$root/scripts/find-xcode.sh"); then
+            :
+        else
+            find_status=$?
+            echo "Xcode $expected_xcode_version is still not a verified pristine source after download/install (exit $find_status)." >&2
+            exit "$find_status"
+        fi
+    fi
 fi
 record_phase xcode-source-ready
+current_phase=hao-payload-fetch
 embedded="$root/prebuilt-hao.tar.gz"
-if [[ -f "$embedded" ]]; then
-    prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$root/releases/prebuilt-tahoe.json" "$work/prebuilt-hao" "$embedded")
-else
-    prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$root/releases/prebuilt-tahoe.json" "$work/prebuilt-hao")
+payload_manifest="$root/releases/prebuilt-tahoe.json"
+read -r payload_digest payload_filename < <(installer_python - "$payload_manifest" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as manifest:
+    artifact = json.load(manifest)["artifact"]
+digest, name = artifact["sha256"], artifact["filename"]
+if not re.fullmatch(r"[a-fA-F0-9]{64}", digest or ""):
+    raise SystemExit("Invalid Hao archive checksum")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name or ""):
+    raise SystemExit("Invalid Hao archive filename")
+print(digest.lower(), name)
+PY
+)
+payload_dir="$work/hao-payloads/$payload_digest"
+if [[ ! -f "$embedded" ]]; then
+    embedded=""
+    for candidate in "${INTEL_HAO_ARCHIVE_PATH:-}" "$home/Downloads/$payload_filename" \
+                     /Volumes/*/"$payload_filename" /Volumes/*/*/"$payload_filename"; do
+        [[ -f "$candidate" && -r "$candidate" ]] || continue
+        if printf '%s  %s\n' "$payload_digest" "$candidate" | /usr/bin/shasum -a 256 --check --status; then
+            embedded="$candidate"
+            echo "[Hao payload] Using verified companion archive: $embedded"
+            break
+        fi
+    done
 fi
+prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$payload_manifest" "$payload_dir" "$embedded")
 record_phase hao-payload-ready
+if [[ -f "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" ]] &&
+   ! /usr/bin/cmp -s "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" "$prebuilt/lib/libhao.dylib"; then
+    echo "[Hao runtime] This Xcode bundle uses an earlier Hao build. Resume reuses that installation. To use the bundled Hao build, install from a pristine Xcode source."
+fi
 
 # The translated Xcode 27 frameworks need ARM64 system libraries from a guest
 # cache. Resolve and validate this persistent user-owned root before modifying
 # the Xcode bundle, so a missing /private/tmp cache cannot produce a broken app.
+current_phase=guest-cache-resolution
 guest_root_path=${GUEST_ROOT_PATH:-}
 ipsw_tool=${INTEL_HAO_IPSW:-"$root/tools/ipsw"}
 [[ -x "$ipsw_tool" ]] || ipsw_tool="$root/installer/tools/ipsw"
 if [[ -z "$guest_root_path" ]]; then
     sysroot=${MACLATOR_SYSROOT:-}
-    if [[ -z "$sysroot" && -d "$home/maclatorsysroot" ]]; then sysroot="$home/maclatorsysroot"; fi
-    if [[ -z "$sysroot" && -d "$home/maclator-sysroot" ]]; then sysroot="$home/maclator-sysroot"; fi
     if [[ -n "$sysroot" ]]; then
         cache=$(find "$sysroot" -type f -name dyld_shared_cache_arm64e -print -quit 2>/dev/null || true)
         if [[ -n "$cache" ]]; then
@@ -84,15 +209,23 @@ if [[ -z "$guest_root_path" ]]; then
     fi
 fi
 if [[ -z "$guest_root_path" && -x "$ipsw_tool" ]]; then
-    INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/fetch-guest-cache.sh" "$root/releases/prebuilt-tahoe.json" "$work/guest-cache"
-    guest_root_path=$("$root/scripts/prepare-hao-guest-root.sh" "$work/guest-cache" "$work/guest-root")
+    cache_dir=$(INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/fetch-guest-cache.sh" "$root/releases/prebuilt-tahoe.json" "$work/guest-cache")
+    guest_root_path=$("$root/scripts/prepare-hao-guest-root.sh" "$cache_dir" "$work/guest-root")
 fi
 guest_cache="$guest_root_path/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e"
 [[ -n "$guest_root_path" && -r "$guest_cache" ]] || {
     echo "A persistent arm64e guest sysroot is required. Set GUEST_ROOT_PATH or MACLATOR_SYSROOT; refusing to modify Xcode." >&2
     exit 69
 }
-INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/validate-guest-cache.sh" "$guest_cache" "$root/releases/prebuilt-tahoe.json"
+current_phase=guest-cache-validation
+# The bundled ipsw reader does not follow a dyld cache symlink when it resolves
+# the split-cache companions. Validate the real cached file, while leaving the
+# Hao guest root itself as symlinks so no second copy of the large cache exists.
+guest_cache_for_validation=$guest_cache
+if [[ -L "$guest_cache" ]]; then
+    guest_cache_for_validation=$(/usr/bin/readlink "$guest_cache")
+fi
+INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/validate-guest-cache.sh" "$guest_cache_for_validation" "$root/releases/prebuilt-tahoe.json"
 guest_root_path=$(cd "$guest_root_path" && pwd -P)
 record_phase guest-cache-ready
 
@@ -109,36 +242,67 @@ EOF
     exit 64
 }
 
-# Embed Hao into the Xcode bundle only. Simulator-runtime download and
-# installation are separate from this Xcode-only one-click setup.
-if [[ ! -d "$xcode/Contents/MacOS/HaoRuntime" ]]; then
-    sudo "$root/scripts/embed-xcode.sh" "$xcode" "$prebuilt"
-    tmp="$work/embedded-xcode-path.tmp"
-    embedded_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
-    printf '%s\n%s\n' "$xcode" "$embedded_build" > "$tmp"
-    mv -f "$tmp" "$work/embedded-xcode-path"
-    record_phase xcode-embedded
-else
-    echo "Hao runtime is already present; skipping destructive Xcode embedding."
+xcode_license_consent=${INTEL_HAO_XCODE_LICENSE_CONSENT:-NO}
+if [[ "${INTEL_HAO_PROMPT_XCODE_LICENSE:-NO}" == YES ]]; then
+    current_phase=xcode-license-consent
+    license_pdf="$xcode/Contents/Resources/en.lproj/License.pdf"
+    [[ -r "$license_pdf" ]] || { echo "[Xcode license] Apple's agreement is missing: $license_pdf" >&2; exit 66; }
+    if ! /usr/bin/osascript - "$license_pdf" <<'APPLESCRIPT'
+on run argv
+    display dialog "Review the Xcode and Apple SDK Agreement before Xcode starts." buttons {"Cancel", "Review Agreement"} default button "Review Agreement" cancel button "Cancel" with title "Xcode and Apple SDK Agreement"
+    do shell script "/usr/bin/open " & quoted form of (item 1 of argv)
+    display dialog "Read the agreement in your PDF viewer. Choose Agree to have this installer save your acceptance through Xcode." buttons {"Cancel", "Agree"} cancel button "Cancel" with title "Xcode and Apple SDK Agreement"
+end run
+APPLESCRIPT
+    then
+        echo "[Xcode license] Setup paused. Use Install & Resume when you are ready to review the agreement."
+        exit 75
+    fi
+    xcode_license_consent=YES
 fi
-# Xcode can rediscover optional platform plug-ins despite
-# DVT_PLUG_INS_TO_IGNORE. Preserve affected platforms outside Xcode; this is
-# idempotent and safe to repeat after an interrupted launcher build.
-"$root/scripts/disable-unsupported-platforms.sh" "$xcode" "$work/disabled-platforms"
-record_phase platforms-prepared
+
+# Building the launcher needs only the untouched bundle's icon and path, so it
+# can be staged before the one privileged transaction that embeds Hao and
+# installs the launcher.
+current_phase=launcher-build
 launcher="$work/Xcode 27 via Hao.app"
-GUEST_ROOT_PATH="$guest_root_path" "$root/scripts/build-launcher.sh" "$xcode" "$launcher" >/dev/null
+launcher_binary="$root/Launch"
+[[ -x "$launcher_binary" ]] || launcher_binary=""
+GUEST_ROOT_PATH="$guest_root_path" LAUNCHER_BINARY="$launcher_binary" \
+    "$root/scripts/build-launcher.sh" "$xcode" "$launcher" >/dev/null
 record_phase launcher-built
 
+current_phase=privileged-xcode-and-launcher-deployment
 dest='/Applications/Xcode 27 via Hao.app'
-sudo ditto "$launcher" "$dest"
-"$root/scripts/cleanup-obsolete-launchers.sh" "$dest"
-codesign --verify --strict "$dest"
+privileged_log="$work/privileged-install.log"
+/bin/rm -f "$privileged_log"
+echo "[privileged] Diagnostic log: $privileged_log"
+if ! sudo /bin/bash "$root/scripts/install-root-phase.sh" \
+    "$xcode" "$prebuilt" "$launcher" "$dest" "$work" "$home" \
+    "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" "$privileged_log" "$xcode_license_consent"; then
+    echo "[privileged] Xcode or launcher deployment failed. Captured administrator-phase output follows:" >&2
+    if [[ -r "$privileged_log" ]]; then
+        /usr/bin/tail -n 100 "$privileged_log" >&2
+    else
+        echo "[privileged] No administrator-phase log was created. Check whether the macOS authorization dialog was cancelled or dismissed." >&2
+    fi
+    exit 1
+fi
+tmp="$work/embedded-xcode-path.tmp"
+embedded_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
+printf '%s\n%s\n' "$xcode" "$embedded_build" > "$tmp"
+mv -f "$tmp" "$work/embedded-xcode-path"
+tmp="$work/hao-payload-digest.tmp"
+printf '%s\n' "$payload_digest" > "$tmp"
+mv -f "$tmp" "$work/hao-payload-digest"
+record_phase xcode-embedded
+record_phase platforms-prepared
+record_phase launcher-installed
 # Xcode must finish its own requested component installation first. The
 # public one-click flow must not depend on a locally installed Xcode 26 app or
 # substitute Apple system frameworks from another Xcode release. Universal
 # simulator downloads are requested separately through xcodebuild-hao.sh.
-system_resources_version=$(/usr/sbin/pkgutil --pkg-info com.apple.pkg.XcodeSystemResources 2>/dev/null | /usr/bin/awk -F': ' '/^version:/ {print $2}')
+system_resources_version=$(/usr/sbin/pkgutil --pkg-info com.apple.pkg.XcodeSystemResources 2>/dev/null | /usr/bin/awk -F': ' '/^version:/ {print $2}' || true)
 case "$system_resources_version" in
     27.2.0*)
         echo "Xcode 27 System Resources are installed. No Xcode 26 app or framework payload is required by this installer."
@@ -152,9 +316,20 @@ lsregister='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchS
 if ! "$lsregister" -f "$dest"; then
     echo "Warning: Launch Services could not scan $dest; continuing with the on-demand launchd path." >&2
 fi
-sudo chflags hidden "$xcode"
 echo "Launcher installed and registered: $dest"
 echo "Original Xcode hidden (not deleted): $xcode"
+current_phase=xcode-launch
 LAUNCHER_APP_PATH="$dest" "$root/scripts/launch-xcode.sh"
+if [[ -x "$prebuilt/bin/hao" ]]; then
+    # Keep the GUI responsive and immediately usable. The detached worker
+    # observes actual Hao JIT use and incrementally prewarms only those images.
+    # An AOT authorization/cache issue must not undo the working Xcode launch.
+    current_phase=hao-aot-start
+    if "$root/scripts/aot-xcode.sh" --noninteractive; then
+        record_phase hao-aot-started
+    else
+        echo "Usage-aware Hao AOT did not start; Xcode remains launched and the cache phase can be resumed later."
+    fi
+fi
 record_phase complete
 

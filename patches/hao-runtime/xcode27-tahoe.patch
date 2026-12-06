@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index 5207bcd..9394add 100644
+index 5207bcd..2f86035 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -43,6 +43,23 @@ endif
@@ -26,6 +26,15 @@ index 5207bcd..9394add 100644
  WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
  CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
  OSO       := -Wl,-oso_prefix,$(CURDIR)/
+@@ -54,7 +71,7 @@ CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c
+         src/native_callback.c
+ CORE_O := $(patsubst src/%.c,$(B)/%.o,$(CORE))
+ 
+-RT := src/ffi_bridge.c src/spawn_pref.c src/companions.c src/bridge.c src/macho.c src/code.c src/libval.c src/dsc.c src/commpage.c src/runtime.c src/interpose.c src/varsniff.c src/vafmt.c src/syscall.c src/signals.c src/objc.c src/regvar.c src/abi.c src/blocks.c src/fnslots.c src/swiftmeta.c src/swiftobjects.c src/callbacks.c src/gss.c src/cxxstr.c src/thunks.c src/libm.c src/vecsig.c src/swift.c src/swiftcc.c src/jit.c src/trust.c src/idlist.c src/guest_sig.c src/main.c src/unwind.c
++RT := src/ffi_bridge.c src/spawn_pref.c src/companions.c src/bridge.c src/macho.c src/nullmoth_exports.c src/code.c src/libval.c src/dsc.c src/commpage.c src/runtime.c src/interpose.c src/varsniff.c src/vafmt.c src/syscall.c src/signals.c src/objc.c src/regvar.c src/abi.c src/blocks.c src/fnslots.c src/swiftmeta.c src/swiftobjects.c src/callbacks.c src/gss.c src/cxxstr.c src/thunks.c src/libm.c src/vecsig.c src/swift.c src/swiftcc.c src/jit.c src/trust.c src/idlist.c src/guest_sig.c src/main.c src/unwind.c
+ RT += src/swiftresult.c src/swiftvalue.c src/swiftschema.c src/swiftcall.c
+ RT += src/async_contract.c src/valist_builder.c
+ RT += src/aot_mapped_vm.c src/ioreg.c src/ids.c src/aot_use.c src/hostcpu.c src/defs.c src/machthread.c src/apilayout.c
 @@ -92,7 +109,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
  # Swift overlays are optional at runtime: do not link this into libhao or the
  # front ends, which also run processes that never use Swift.
@@ -36,9 +45,10 @@ index 5207bcd..9394add 100644
  
  # hao code runs in signal handlers on native threads that may hold the malloc
 diff --git a/include/hao/runtime.h b/include/hao/runtime.h
+index 15ab2e8..c13a749 100644
 --- a/include/hao/runtime.h
 +++ b/include/hao/runtime.h
-@@ -63,12 +63,17 @@
+@@ -63,12 +63,17 @@ typedef struct hao_eh_rec {
  #define HAO_JIT_JC_SLOTS 2048   /* a power of two */
  #define HAO_NCACHE_SLOTS 256    /* a power of two */
  #define HAO_STEP_RING 16        /* a power of two */
@@ -56,26 +66,6 @@ diff --git a/include/hao/runtime.h b/include/hao/runtime.h
      uint64_t native_calls, callbacks, traps, steps, blocks;
      unsigned swift_objects_building;
      unsigned dlsym_depth;      /* hao_dlsym lookups in progress (a guest malloc zone can re-enter) */
-diff --git a/src/swiftvalue.c b/src/swiftvalue.c
-index 0a5a753..72d1efc 100644
---- a/src/swiftvalue.c
-+++ b/src/swiftvalue.c
-@@ -483,6 +483,15 @@ static bool report_listed(const void *type, const void *walked, const void *valu
-  * Use the diagnostic writer directly so repeated verbose lines bypass stdio. */
- static void report_skipped_patches(const void *type, const char *why, unsigned count)
- {
-+    static unsigned report_count;
-+    unsigned report_index = __atomic_fetch_add(&report_count, 1, __ATOMIC_RELAXED);
-+    if (report_index >= 256) {
-+        if (report_index == 256) {
-+            static const char capped[] = "hao: Swift value report-only: further records suppressed\n";
-+            hao_diag_write(capped, sizeof capped - 1);
-+        }
-+        return;
-+    }
-     char line[1024] = "hao: Swift value report-only: skipped_patches=";
-     size_t len = strlen(line);
-     len += hao_diag_fmt_u64(line + len,count,10);
 diff --git a/src/aot_policy.c b/src/aot_policy.c
 index 7894538..94b0080 100644
 --- a/src/aot_policy.c
@@ -249,10 +239,167 @@ index 5aa4517..719b297 100644
      for (uint64_t k = 0; k < img->init_ptrs_count; k++)
          hao_call_guest(t, ((uint64_t *)(uintptr_t)img->init_ptrs)[k], args, 5);
      for (uint64_t k = 0; k < img->init_offs_count; k++)
+diff --git a/src/nullmoth_exports.c b/src/nullmoth_exports.c
+new file mode 100644
+index 0000000..02b31c4
+--- /dev/null
++++ b/src/nullmoth_exports.c
+@@ -0,0 +1,133 @@
++#include "nullmoth_exports.h"
++
++#include <mach-o/dyld.h>
++#include <mach-o/loader.h>
++#include <stdint.h>
++#include <string.h>
++
++static uint64_t nm_uleb(const uint8_t **p, const uint8_t *end, bool *ok)
++{
++    uint64_t value = 0;
++    unsigned shift = 0;
++    while (*p < end && shift < 64) {
++        uint8_t byte = *(*p)++;
++        if (shift == 63 && (byte & 0x7e)) { *ok = false; return 0; }
++        value |= (uint64_t)(byte & 0x7f) << shift;
++        if (!(byte & 0x80)) return value;
++        shift += 7;
++    }
++    *ok = false;
++    return 0;
++}
++
++static bool nm_export_offset(const uint8_t *start, size_t size, const char *name,
++                             uint64_t *offset)
++{
++    const uint8_t *end = start + size, *node = start;
++    const char *part = name;
++    for (size_t depth = 0; depth <= strlen(name); depth++) {
++        bool ok = true;
++        const uint8_t *p = node;
++        uint64_t terminal = nm_uleb(&p, end, &ok);
++        if (!ok || terminal > (uint64_t)(end - p)) return false;
++        const uint8_t *children = p + terminal;
++        if (!*part) {
++            if (!terminal) return false;
++            const uint8_t *q = p;
++            uint64_t flags = nm_uleb(&q, children, &ok);
++            if (!ok || flags & (EXPORT_SYMBOL_FLAGS_REEXPORT | EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER) ||
++                (flags & EXPORT_SYMBOL_FLAGS_KIND_MASK) != EXPORT_SYMBOL_FLAGS_KIND_REGULAR)
++                return false;
++            *offset = nm_uleb(&q, children, &ok);
++            return ok && q == children;
++        }
++        const uint8_t *q = children;
++        if (q >= end) return false;
++        unsigned count = *q++;
++        const uint8_t *next = NULL;
++        for (unsigned i = 0; i < count; i++) {
++            const char *edge = (const char *)q;
++            size_t edge_len = strnlen(edge, (size_t)(end - q));
++            if (!edge_len || edge_len == (size_t)(end - q)) return false;
++            q += edge_len + 1;
++            uint64_t child = nm_uleb(&q, end, &ok);
++            if (!ok || child >= size) return false;
++            if (!strncmp(part, edge, edge_len)) {
++                part += edge_len;
++                next = start + child;
++                break;
++            }
++        }
++        if (!next) return false;
++        node = next;
++    }
++    return false;
++}
++
++static bool nm_loaded_export(const struct mach_header_64 *header, intptr_t slide,
++                             const char *symbol, void **address)
++{
++    if (!header || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_X86_64 ||
++        header->sizeofcmds > (1u << 24)) return false;
++    const uint8_t *p = (const uint8_t *)(header + 1), *end = p + header->sizeofcmds;
++    const struct segment_command_64 *linkedit = NULL;
++    uint32_t dataoff = 0, datasize = 0;
++    for (uint32_t i = 0; i < header->ncmds && p + sizeof(struct load_command) <= end; i++) {
++        const struct load_command *lc = (const void *)p;
++        if (lc->cmdsize < sizeof *lc || lc->cmdsize > (uint64_t)(end - p)) return false;
++        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
++            const struct segment_command_64 *seg = (const void *)lc;
++            if (!strncmp(seg->segname, "__LINKEDIT", sizeof seg->segname)) linkedit = seg;
++        } else if (lc->cmd == LC_DYLD_EXPORTS_TRIE && lc->cmdsize >= sizeof(struct linkedit_data_command)) {
++            const struct linkedit_data_command *ld = (const void *)lc;
++            dataoff = ld->dataoff; datasize = ld->datasize;
++        } else if ((lc->cmd == LC_DYLD_INFO || lc->cmd == LC_DYLD_INFO_ONLY) && lc->cmdsize >= sizeof(struct dyld_info_command)) {
++            const struct dyld_info_command *di = (const void *)lc;
++            dataoff = di->export_off; datasize = di->export_size;
++        }
++        p += lc->cmdsize;
++    }
++    if (!linkedit || !datasize || dataoff < linkedit->fileoff ||
++        (uint64_t)dataoff + datasize > linkedit->fileoff + linkedit->filesize) return false;
++    const uint8_t *trie = (const uint8_t *)(uintptr_t)(linkedit->vmaddr + (uint64_t)slide +
++                                                       (dataoff - linkedit->fileoff));
++    uint64_t offset;
++    if (!nm_export_offset(trie, datasize, symbol, &offset) || offset > UINTPTR_MAX - (uintptr_t)slide)
++        return false;
++    uintptr_t target = (uintptr_t)slide + (uintptr_t)offset;
++    p = (const uint8_t *)(header + 1);
++    bool executable = false;
++    for (uint32_t i = 0; i < header->ncmds && p + sizeof(struct load_command) <= end; i++) {
++        const struct load_command *lc = (const void *)p;
++        if (lc->cmdsize < sizeof *lc || lc->cmdsize > (uint64_t)(end - p)) return false;
++        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
++            const struct segment_command_64 *seg = (const void *)lc;
++            uint64_t lo = seg->vmaddr + (uint64_t)slide;
++            if ((seg->initprot & VM_PROT_EXECUTE) && target >= lo && target - lo < seg->vmsize) {
++                executable = true;
++                break;
++            }
++        }
++        p += lc->cmdsize;
++    }
++    if (!executable) return false; /* data exports are guest addresses, not host pointers */
++    *address = (void *)target;
++    return true;
++}
++
++bool hao_nullmoth_export(const char *image_path, const char *symbol, void **address)
++{
++    if (!image_path || !symbol || !*symbol || !address) return false;
++    char name[4096];
++    size_t n = strnlen(symbol, sizeof name);
++    if (n >= sizeof name - 1) return false;
++    if (symbol[0] == '_') memcpy(name, symbol, n + 1);
++    else { name[0] = '_'; memcpy(name + 1, symbol, n + 1); }
++    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
++        const char *loaded = _dyld_get_image_name(i);
++        if (!loaded || strcmp(loaded, image_path)) continue;
++        return nm_loaded_export((const struct mach_header_64 *)_dyld_get_image_header(i),
++                                _dyld_get_image_vmaddr_slide(i), name, address);
++    }
++    return false;
++}
+diff --git a/src/nullmoth_exports.h b/src/nullmoth_exports.h
+new file mode 100644
+index 0000000..e4cab9a
+--- /dev/null
++++ b/src/nullmoth_exports.h
+@@ -0,0 +1,11 @@
++#ifndef HAO_NULLMOTH_EXPORTS_H
++#define HAO_NULLMOTH_EXPORTS_H
++
++#include <stdbool.h>
++
++/* Resolve a callable x86_64 wrapper from a loaded NullMoth image's Mach-O
++ * export trie. Native dlsym has not exposed xlat2's generated exports on the
++ * target macOS build, even though the trie contains them. */
++bool hao_nullmoth_export(const char *image_path, const char *symbol, void **address);
++
++#endif
 diff --git a/src/objc.c b/src/objc.c
+index 33cb4e6..2122849 100644
 --- a/src/objc.c
 +++ b/src/objc.c
-@@ -52,6 +52,7 @@
+@@ -52,6 +52,7 @@ typedef struct { uint64_t count; uint64_t list[]; } protocol_list_t;
  #define ML_SMALL 0x80000000u
  #define ML_DIRECT_SELS 0x40000000u
  #define ML_DIRECT_TYPES 0x20000000u
@@ -260,7 +407,7 @@ diff --git a/src/objc.c b/src/objc.c
  
  /* iterate a method list (big, relative/small, or a shared-cache image's
   * direct relative format) */
-@@ -470,7 +471,7 @@
+@@ -470,7 +471,7 @@ static Protocol *dsc_protocol(uint64_t p)
  static uint64_t dsc_class(uint64_t c)
  {
      if (!c || !hao_dsc_foreign(c)) return c;
@@ -269,7 +416,7 @@ diff --git a/src/objc.c b/src/objc.c
      const char *name = ro ? (const char *)(uintptr_t)hao_dsc_load_ptr(ro + offsetof(class_ro_t, name)) : NULL;
      Class k = name && hao_dsc_foreign((uint64_t)(uintptr_t)name) ? objc_getClass(name) : Nil;
      HAO_LOG(1, "objc: cache class %#llx (%s) -> %p\n", (unsigned long long)c, name ? name : "?", (void *)k);
-@@ -591,20 +592,32 @@
+@@ -591,20 +592,32 @@ typedef struct { pending_class *v; size_t n, cap; } pending_list;   /* per image
  
  #define RO_REALIZED (1u << 31)   /* also RW_REALIZED: class_rw_t's flags (objc4) */
  
@@ -297,18 +444,17 @@ diff --git a/src/objc.c b/src/objc.c
      if (img->dsc && meta) {
 -        dsc_set(&meta->isa, dsc_class(meta->isa));
 -        dsc_set(&meta->superclass, dsc_class(meta->superclass));
--    }
--    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(meta->data & ~7ull) : NULL;
 +        dsc_set(&meta->isa, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->isa)));
 +        dsc_set(&meta->superclass, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->superclass)));
-+    }
+     }
+-    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(meta->data & ~7ull) : NULL;
 +    uint64_t mdata = meta ? objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->data) : 0;
 +    if (img->dsc && meta) mdata = (mdata & CLASS_DATA_MASK) | (meta->data & 7ull);
 +    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(mdata & CLASS_DATA_MASK) : NULL;
      const char *why = class_unusable(cls, ro, meta, mro);
      if (why) { ignore_class(cls, ro, why); return; }
      if (img->dsc) {
-@@ -654,7 +667,7 @@
+@@ -654,7 +667,7 @@ static void register_class(class_t *cls, class_ro_t *ro, const struct objc_image
      /* a superclass the runtime refused while this class was pending */
      if (cls->superclass && class_ignored(cls->superclass)) { ignore_class(cls, ro, "superclass not registered"); return; }
      /* realized meanwhile by guest code (see pending_class): only name it */
@@ -317,7 +463,7 @@ diff --git a/src/objc.c b/src/objc.c
      Class c;
      if (realized) {
          HAO_LOG(2, "objc class %s was realized by guest code first\n", class_getName((Class)cls));
-@@ -1034,7 +1047,10 @@
+@@ -1034,7 +1047,10 @@ static void read_image(hao_image *img, bool early)
      /* 3. classes (superclass first) */
      a = hao_image_section(img, NULL, "__objc_classlist", &n);
      pending_list pl = {NULL, 0, 0};
@@ -329,7 +475,7 @@ diff --git a/src/objc.c b/src/objc.c
      /* Prepare every still-unrealized class before registration can publish it
       * or run a Swift metadata initializer. Installing these entries afterwards
       * invokes libobjc's global owner search/cache flush once per method. Classes
-@@ -1166,7 +1182,7 @@
+@@ -1166,7 +1182,7 @@ typedef struct { id receiver; Class super_class; } objc_super_t;
   * arguments and the SDK's NS_FORMAT_FUNCTION types the slots from the format
   * (tests/guest/objcva.sh, section nsformat).
   */
@@ -338,7 +484,7 @@ diff --git a/src/objc.c b/src/objc.c
  #define VA_LIST_MAX ((size_t)1 << 24)   /* objects of a nil-terminated list read at most (128 MB of guest stack) */
  /* The SDK's declaring class and method kind are part of each contract.
   * A selector is shared globally: CalendarFoundation's fixed-argument NSDate
-@@ -1194,6 +1210,9 @@
+@@ -1194,6 +1210,9 @@ static const struct { const char *sel; int kind; const char *vsel; const char *o
      {"dictionaryWithObjectsAndKeys:", VA_DICT, "dictionaryWithObjects:forKeys:count:", "NSDictionary", true},
      {"initWithObjectsAndKeys:", VA_DICT, "initWithObjects:forKeys:count:", "NSDictionary", false},
      {"alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:", VA_FORMAT_LAST, NULL, "NSAlert", true},
@@ -348,7 +494,7 @@ diff --git a/src/objc.c b/src/objc.c
  };
  /* va_sels' selectors, registered by msgsend_init before it publishes sel_setarg (release): a reader that loads
   * sel_setarg with acquire sees the whole table. Filled once, before the first guest objc_msgSend can trap, so no
-@@ -1317,7 +1336,7 @@
+@@ -1317,7 +1336,7 @@ static int va_plan(Class cls, SEL sel, IMP imp, SEL *vs, int *nnamed)
               * bypass a native override. Inherited implementations compare
               * equal; overrides keep their own dispatch/variadic inference. */
              Method contract = class_getInstanceMethod(owner, sel);
@@ -357,12 +503,10 @@ diff --git a/src/objc.c b/src/objc.c
              kind = va_sels[k].kind;
              vsel = va_sels[k].vsel;
              break;
-@@ -1400,6 +1419,21 @@
-         c->x[0] = call_n_fmt(imp, recv, sel, a, named - 1, pct, str);
-         msg0(str, "release");
+@@ -1402,6 +1421,21 @@ static void va_run(hao_cpu *c, id recv, Class cls, SEL sel, IMP imp, int kind, S
          msg0(pct, "release");
-+        return;
-+    }
+         return;
+     }
 +    case VA_FORMAT_APPEND: {
 +        hao_fmtfix fx;
 +        id fmt = (id)(uintptr_t)hao_fmt_fix('C', a[named - 1], &fx);
@@ -376,10 +520,12 @@ diff --git a/src/objc.c b/src/objc.c
 +            id result = ((id (*)(id, SEL, id))objc_msgSend)(recv, sel_registerName("stringByAppendingString:"), str);
 +            c->x[0] = (uint64_t)(uintptr_t)result;
 +        }
-         return;
++        return;
++    }
      }
-     }
-@@ -1885,9 +1919,43 @@
+ }
+ 
+@@ -1885,9 +1919,43 @@ static int msgsend(hao_thread *t, uint64_t kind)
      }
      IMP imp = class_getMethodImplementation(cls, sel);
      HAO_LOG(3, "msgSend [%s %s]\n", class_getName(cls), sel_getName(sel));
@@ -423,7 +569,7 @@ diff --git a/src/objc.c b/src/objc.c
      if (sel == bundle_is_loaded && !kind) {
          Class bundle = objc_getClass("NSBundle");
          Class current = cls;
-@@ -1990,13 +2058,24 @@
+@@ -1990,13 +2058,24 @@ static int msgsend(hao_thread *t, uint64_t kind)
          }
      }
      /* the signature path converts the result by its encoding, narrow types included */
@@ -449,9 +595,26 @@ diff --git a/src/objc.c b/src/objc.c
      hao_objc_enum_result(c, enum_result);
      if (fnret) msgsend_fnret(c);
 diff --git a/src/runtime.c b/src/runtime.c
+index 8594f92..f1222a1 100644
 --- a/src/runtime.c
 +++ b/src/runtime.c
-@@ -4550,6 +4550,8 @@
+@@ -24,6 +24,7 @@
+ #include "hao/bridge.h"
+ #include "hao/native_bundle.h"
+ #include "hao/dlsym_once.h"
++#include "nullmoth_exports.h"
+ #include <dlfcn.h>
+ #include <fcntl.h>
+ #include <objc/runtime.h>
+@@ -52,6 +53,7 @@
+ #include <libproc.h>
+ #include <os/log.h>
+ #include <mach-o/loader.h>
++#include <CommonCrypto/CommonDigest.h>
+ 
+ hao_image *hao_main_image;
+ static hao_real_dlopen_fn native_open;
+@@ -4550,6 +4552,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
   * This callback must not load another image, run guest code or call observers. */
  extern intptr_t _dyld_get_image_slide(const struct mach_header *);
  extern void _dyld_register_for_bulk_image_loads(void (*)(unsigned, const struct mach_header **, const char **));
@@ -460,7 +623,7 @@ diff --git a/src/runtime.c b/src/runtime.c
  
  static void register_ready_owner(unsigned count, const struct mach_header **headers, const char **paths)
  {
-@@ -4578,7 +4580,10 @@
+@@ -4578,7 +4582,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
      hao_image *im = scope->owner;
      scope->resuming = true;
      void *handle = runtime_dlopen(scope->path, RTLD_LAZY | RTLD_NOLOAD);
@@ -472,7 +635,272 @@ diff --git a/src/runtime.c b/src/runtime.c
          scope->pinned = handle;
          im->dep_handle[scope->ordinal - 1] = scope->pinned;
          im->native_ctor_pending = true;
-@@ -5216,6 +5221,7 @@
+@@ -4647,6 +4654,192 @@ static void resume_native_constructor(void)
+     scope->resuming = false;
+ }
+ 
++static bool nullmoth_hash_file(const char *path, char hex[65], char *why, size_t n)
++{
++    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY);
++    if (fd < 0) { if (why && n) snprintf(why, n, "cannot open source/cache file"); return false; }
++    struct stat st;
++    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
++        close(fd); if (why && n) snprintf(why, n, "not a regular file"); return false;
++    }
++    CC_SHA256_CTX ctx;
++    CC_SHA256_Init(&ctx);
++    uint8_t bytes[1 << 16], digest[CC_SHA256_DIGEST_LENGTH];
++    for (;;) {
++        ssize_t got = read(fd, bytes, sizeof bytes);
++        if (got < 0 && errno == EINTR) continue;
++        if (got < 0) { close(fd); if (why && n) snprintf(why, n, "read failed"); return false; }
++        if (!got) break;
++        CC_SHA256_Update(&ctx, bytes, (CC_LONG)got);
++    }
++    close(fd);
++    CC_SHA256_Final(digest, &ctx);
++    for (size_t i = 0; i < sizeof digest; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
++    return true;
++}
++
++static bool nullmoth_user_file(const char *path, bool directory)
++{
++    struct stat st;
++    return !lstat(path, &st) && (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) &&
++           st.st_uid == geteuid() && !(st.st_mode & (S_IWGRP | S_IWOTH));
++}
++
++/* Cache layout written by scripts/prepare-nullmoth-provider.sh:
++ *   $HAO_NULLMOTH_CACHE/<source-sha256>/provider.dylib + provider.meta
++ * The marker binds both byte sequences. This is not a signature; it only
++ * prevents stale or partial translations from silently replacing a source. */
++static bool nullmoth_provider_path(const char *candidate, char *out, size_t outn,
++                                   char *abi_out, size_t abi_outn, char *why, size_t whyn)
++{
++    const char *root = getenv("HAO_NULLMOTH_CACHE");
++    char fallback[PATH_MAX];
++    if (!root || !*root) {
++        const char *home = getenv("HOME");
++        if (!home || snprintf(fallback, sizeof fallback, "%s/Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache", home) >= (int)sizeof fallback)
++            return false;
++        root = fallback;
++    }
++    char canonical[PATH_MAX], source[PATH_MAX], digest[65];
++    if (!realpath(root, canonical) || !realpath(candidate, source)) return false;
++    if (!nullmoth_user_file(canonical, true)) {
++        if (why && whyn) snprintf(why, whyn, "cache root ownership or permissions are unsafe");
++        return false;
++    }
++    if (!nullmoth_hash_file(source, digest, why, whyn)) return false;
++    char dir[PATH_MAX], meta[PATH_MAX], dylib[PATH_MAX], abi[PATH_MAX], closure[PATH_MAX];
++    if (snprintf(dir, sizeof dir, "%s/%s", canonical, digest) >= (int)sizeof dir ||
++        snprintf(meta, sizeof meta, "%s/provider.meta", dir) >= (int)sizeof meta ||
++        snprintf(dylib, sizeof dylib, "%s/provider.dylib", dir) >= (int)sizeof dylib ||
++        snprintf(abi, sizeof abi, "%s/abi-compat.dylib", dir) >= (int)sizeof abi ||
++        snprintf(closure, sizeof closure, "%s/MacOS-arm2x86", dir) >= (int)sizeof closure) return false;
++    if (!nullmoth_user_file(dir, true) || !nullmoth_user_file(meta, false) ||
++        !nullmoth_user_file(dylib, false) || !nullmoth_user_file(abi, false) ||
++        !nullmoth_user_file(closure, true)) return false;
++    int fd = open(meta, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY);
++    if (fd < 0) return false;
++    char record[512]; ssize_t len = read(fd, record, sizeof record - 1); close(fd);
++    if (len <= 0 || len >= (ssize_t)sizeof record - 1) return false;
++    record[len] = 0;
++    char expected[96];
++    if (!strstr(record, "format=NullMoth-xlat2-dylib-v5\n") ||
++        snprintf(expected, sizeof expected, "source_sha256=%s\n", digest) >= (int)sizeof expected ||
++        !strstr(record, expected) || !strstr(record, "bundle_base=0x") ||
++        !strstr(record, "status=ready\n")) return false;
++    /* Swift-heavy xlat2 providers currently fail inside translated Swift
++     * entry points (observed with IconComposerFoundation.ToolCommandRegistry).
++     * Keep them on Hao's established guest/JIT path until the Swift ABI is
++     * covered. The provider remains hash-bound and can still be prepared. */
++    unsigned swift_async_count = 0, swiftcc_count = 0;
++    const char *async_field = strstr(record, "translated_swift_async_count=");
++    const char *swiftcc_field = strstr(record, "translated_swiftcc_count=");
++    char newline = 0;
++    if (!async_field || sscanf(async_field, "translated_swift_async_count=%u%c", &swift_async_count, &newline) != 2 || newline != '\n' ||
++        !swiftcc_field || sscanf(swiftcc_field, "translated_swiftcc_count=%u%c", &swiftcc_count, &newline) != 2 || newline != '\n') {
++        if (why && whyn) snprintf(why, whyn, "provider metadata lacks calling-convention coverage");
++        return false;
++    }
++    if (swift_async_count || swiftcc_count) {
++        if (why && whyn) snprintf(why, whyn, "translated Swift ABI is not enabled (async=%u, swiftcc=%u)", swift_async_count, swiftcc_count);
++        return false;
++    }
++    char output_hash[65], output_record[96], abi_hash[65], abi_record[96];
++    if (!nullmoth_hash_file(dylib, output_hash, why, whyn) ||
++        snprintf(output_record, sizeof output_record, "provider_sha256=%s\n", output_hash) >= (int)sizeof output_record ||
++        !strstr(record, output_record) || !nullmoth_hash_file(abi, abi_hash, why, whyn) ||
++        snprintf(abi_record, sizeof abi_record, "abi_sha256=%s\n", abi_hash) >= (int)sizeof abi_record ||
++        !strstr(record, abi_record)) return false;
++    return snprintf(out, outn, "%s", dylib) < (int)outn &&
++           snprintf(abi_out, abi_outn, "%s", abi) < (int)abi_outn;
++}
++
++static bool nullmoth_candidate(const char *path)
++{
++    /* Provider caches are keyed by the exact source SHA-256 and are created
++     * only by prepare-nullmoth-provider.sh after it confirms an ARM-only
++     * Mach-O dylib. Do not hard-code a framework allowlist here: any failed
++     * dylib dependency can use a matching prepared provider. */
++    return path && path[0] == '/' && strrchr(path, '/') != NULL;
++}
++
++typedef struct nullmoth_loaded_provider {
++    void *handle;
++    char path[PATH_MAX];
++    struct nullmoth_loaded_provider *next;
++} nullmoth_loaded_provider;
++
++static pthread_mutex_t nullmoth_provider_lock = PTHREAD_MUTEX_INITIALIZER;
++static nullmoth_loaded_provider *nullmoth_providers;
++
++static bool nullmoth_remember_provider(void *handle, const char *path)
++{
++    if (!handle || !path || !*path) return false;
++    pthread_mutex_lock(&nullmoth_provider_lock);
++    for (nullmoth_loaded_provider *p = nullmoth_providers; p; p = p->next) {
++        if (p->handle == handle) { pthread_mutex_unlock(&nullmoth_provider_lock); return true; }
++    }
++    nullmoth_loaded_provider *entry = calloc(1, sizeof *entry);
++    if (entry && snprintf(entry->path, sizeof entry->path, "%s", path) < (int)sizeof entry->path) {
++        entry->handle = handle;
++        entry->next = nullmoth_providers;
++        nullmoth_providers = entry;
++    } else {
++        free(entry);
++        entry = NULL;
++    }
++    pthread_mutex_unlock(&nullmoth_provider_lock);
++    return entry != NULL;
++}
++
++static bool nullmoth_provider_symbol(void *handle, const char *symbol, void **address)
++{
++    char path[PATH_MAX] = "";
++    pthread_mutex_lock(&nullmoth_provider_lock);
++    for (nullmoth_loaded_provider *p = nullmoth_providers; p; p = p->next) {
++        if (p->handle == handle) { snprintf(path, sizeof path, "%s", p->path); break; }
++    }
++    pthread_mutex_unlock(&nullmoth_provider_lock);
++    return path[0] && hao_nullmoth_export(path, symbol, address);
++}
++
++static void *load_nullmoth_provider(const char *candidate, char *why, size_t whyn)
++{
++    const char *enabled = getenv("HAO_NULLMOTH_ENABLE_PROVIDERS");
++    if (!enabled || strcmp(enabled, "1")) {
++        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider disabled for %s (HAO_NULLMOTH_ENABLE_PROVIDERS=%s)\n",
++                                     candidate ? candidate : "<null>", enabled ? enabled : "<unset>");
++        return NULL;
++    }
++    char provider[PATH_MAX], abi[PATH_MAX];
++    if (!nullmoth_candidate(candidate)) {
++        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider skipped non-path dependency %s\n", candidate ? candidate : "<null>");
++        return NULL;
++    }
++    if (!nullmoth_provider_path(candidate, provider, sizeof provider, abi, sizeof abi, why, whyn)) {
++        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider unavailable for %s: %s\n",
++                                     candidate ? candidate : "<null>", why && *why ? why : "no matching ready cache entry");
++        return NULL;
++    }
++    static pthread_mutex_t abi_lock = PTHREAD_MUTEX_INITIALIZER;
++    static void *abi_handle;
++    pthread_mutex_lock(&abi_lock);
++    if (!abi_handle) abi_handle = runtime_dlopen(abi, RTLD_LAZY | RTLD_GLOBAL);
++    bool abi_ready = abi_handle != NULL;
++    pthread_mutex_unlock(&abi_lock);
++    if (!abi_ready) {
++        if (hao_verbose) fprintf(stderr, "hao: NullMoth ABI bridge failed: %s\n", dlerror());
++        return NULL;
++    }
++    void *handle = runtime_dlopen(provider, RTLD_LAZY | RTLD_GLOBAL);
++    if (handle && !nullmoth_remember_provider(handle, provider)) {
++        if (hao_verbose) fprintf(stderr, "hao: NullMoth provider could not be indexed: %s\n", provider);
++        return NULL;
++    }
++    if (handle) fprintf(stderr, "hao: NullMoth provider loaded %s for %s\n", provider, candidate);
++    else if (hao_verbose) fprintf(stderr, "hao: NullMoth provider rejected for %s: %s\n", candidate, dlerror());
++    return handle;
++}
++
+ static bool try_candidate(const char *cand, bool os, void *c)
+ {
+     struct try_ctx *x = c;
+@@ -4655,6 +4848,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
+         const char *original = hao_companion_original(cand);
+         if (!original && realpath(cand, real)) original = hao_companion_original(real);
+         if (original) {
++            const char *prefer_provider = getenv("HAO_NULLMOTH_PREFER_PROVIDER");
++            if (prefer_provider && !strcmp(prefer_provider, "1")) {
++                char provider_why[256] = "";
++                x->handle = load_nullmoth_provider(original, provider_why, sizeof provider_why);
++                if (x->handle) {
++                    if (hao_verbose) fprintf(stderr, "hao: selected NullMoth provider for companion %s\n", original);
++                    return true;
++                }
++                if (hao_verbose > 1 && provider_why[0])
++                    fprintf(stderr, "hao: companion provider unavailable for %s: %s\n", original, provider_why);
++            }
+             x->guest = load_guest_canonical(x->loader, original);
+             x->refused_companion = !x->guest;
+             if (!x->guest && x->tried && x->tn) snprintf(x->tried, x->tn, "%s", last_load_err);
+@@ -4675,9 +4879,24 @@ static bool try_candidate(const char *cand, bool os, void *c)
+     }
+     bool app = guest_app_library(cand);
+     if (app) {
++        /* Explicit isolated verification switch: lets a small test app prove
++         * that a prepared xlat2 provider binds and executes before the normal
++         * guest loader is allowed to hide a broken provider path. The Xcode
++         * launcher never sets this; production retains Hao's JIT-first policy. */
++        const char *prefer_provider = getenv("HAO_NULLMOTH_PREFER_PROVIDER");
++        if (prefer_provider && !strcmp(prefer_provider, "1")) {
++            char provider_why[256] = "";
++            x->handle = load_nullmoth_provider(cand, provider_why, sizeof provider_why);
++            if (x->handle) return true;
++            if (hao_verbose > 1 && provider_why[0])
++                fprintf(stderr, "hao: preferred NullMoth provider unavailable for %s: %s\n", cand, provider_why);
++        }
+         last_load_err[0] = 0;
+         x->guest = load_guest_file(x->loader, cand, false);
+         if (x->guest) return true;
++        char provider_why[256] = "";
++        x->handle = load_nullmoth_provider(cand, provider_why, sizeof provider_why);
++        if (x->handle) return true;
+         goto failed;   /* never bypass guest signature/library validation with a native fallback */
+     }
+     hao_image *gl = guest_libcxx(x->loader, cand, os);
+@@ -4721,6 +4940,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
+         return true;
+     }
+     if (h) { x->handle = h; return true; }
++    /* NullMoth's xlat2 output is a self-loading universal Mach-O dylib, not
++     * HAOAOT2 data.  If a matching provider has been prepared for this exact
++     * ARM image, load its native x86_64 slice as the dependency.  A missing,
++     * stale, malformed, or rejected provider is deliberately non-fatal: the
++     * ordinary guest/JIT loader below remains authoritative. */
++    char provider_why[256] = "";
++    h = load_nullmoth_provider(cand, provider_why, sizeof provider_why);
++    if (h) { x->handle = h; return true; }
++    if (provider_why[0] && hao_verbose > 1) {
++        fprintf(stderr, "hao: NullMoth provider skipped for %s: %s\n", cand, provider_why);
++    }
+     if (hao_verbose > 1) fprintf(stderr, "hao: native dlopen %s: %s\n", cand, dlerror());
+     last_load_err[0] = 0;
+     hao_image *g = load_guest_file(x->loader, cand, os);
+@@ -5100,6 +5330,10 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
+     const char *nname = p ? v->native : name;
+     char *alt = NULL;
+     if (!p) p = native_dlsym(h, sym, flat);
++    if (!p && nullmoth_provider_symbol(h, name, &p)) {
++        nname = name;
++        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth export-trie bind %s from provider handle\n", name);
++    }
+     if (!p && (p = native_bool_spelling(h, name, flat, &alt))) nname = alt;
+     if (!p) return false;
+     if (hao_ffi_native(name, p, addr)) {
+@@ -5216,6 +5450,7 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
              goto out;
          } else if (interposed(name, &a, true) || native_sym(h == MISSING_DEP ? RTLD_DEFAULT : h, name, true, &a) ||
                     missing_swift_symbol(img, ordinal, h, name, &a)) goto out;
@@ -496,6 +924,26 @@ index 24c5276..e6d3a83 100644
  #define SAFE_OPEN (O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_CLOFORK | O_NONBLOCK)
  
  static bool protected_node(int fd, bool directory, dev_t device)
+diff --git a/src/swiftvalue.c b/src/swiftvalue.c
+index 0a5a753..72d1efc 100644
+--- a/src/swiftvalue.c
++++ b/src/swiftvalue.c
+@@ -483,6 +483,15 @@ static bool report_listed(const void *type, const void *walked, const void *valu
+  * Use the diagnostic writer directly so repeated verbose lines bypass stdio. */
+ static void report_skipped_patches(const void *type, const char *why, unsigned count)
+ {
++    static unsigned report_count;
++    unsigned report_index = __atomic_fetch_add(&report_count, 1, __ATOMIC_RELAXED);
++    if (report_index >= 256) {
++        if (report_index == 256) {
++            static const char capped[] = "hao: Swift value report-only: further records suppressed\n";
++            hao_diag_write(capped, sizeof capped - 1);
++        }
++        return;
++    }
+     char line[1024] = "hao: Swift value report-only: skipped_patches=";
+     size_t len = strlen(line);
+     len += hao_diag_fmt_u64(line + len,count,10);
 diff --git a/src/swiftvalue/Common.c b/src/swiftvalue/Common.c
 index 55da75b..ef2f7ad 100644
 --- a/src/swiftvalue/Common.c
@@ -512,9 +960,10 @@ index 55da75b..ef2f7ad 100644
      const char *name = relative(record + 4);
      if (!name) return NULL;
 diff --git a/tools/hao-embed b/tools/hao-embed
+index 5f682f7..829eabb 100755
 --- a/tools/hao-embed
 +++ b/tools/hao-embed
-@@ -9,8 +9,8 @@
+@@ -9,8 +9,8 @@ the kernel selects it, so the process keeps the program's path, name and
  code identity; the stub runs the file's own arm64e slice through libhao.
  The original slices are copied byte for byte (tools/hao_fat.py).
  
@@ -525,11 +974,10 @@ diff --git a/tools/hao-embed b/tools/hao-embed
    hao-embed [--stub PATH] [--translate] --stubs DIR --root ROOT [--cryptex NAME=DIR]... [--x86-cache DIR]
              [--list FILE | --scan] [--require REL]... [--require-embedded] [PROGRAM...]
    hao-embed --scan ROOT                                       list arm64-only programs
-@@ -27,6 +27,17 @@
- from the arm slice hao runs (arm64e first). Its manifest entry says
+@@ -28,6 +28,17 @@ from the arm slice hao runs (arm64e first). Its manifest entry says
  "mode": "translate"; source_sha256 is the original universal file.
  Without --translate, files that already have an x86_64 slice are skipped.
-+
+ 
 +--bundle-runtime RELDIR rewrites the stub's Hao library loads to
 +@loader_path/RELDIR and places libhao.dylib and libhao_identity.dylib there
 +beside a concrete output. This supports a user-owned app bundle without
@@ -540,10 +988,11 @@ diff --git a/tools/hao-embed b/tools/hao-embed
 +native framework can otherwise select a newer ARM-only companion dependency.
 +The embedded ARM guest and Xcode's load commands remain unchanged in the guest
 +payload; other executables keep their original dyld environment commands. With --save-skeletons, no runtime files are copied.
- 
++
  --cryptex NAME=DIR: ROOT is the IPSW's system image alone and the cryptex NAME (OS, App) is its own image mounted
  at DIR. Everything under ROOT/System/Volumes/Preboot/Cryptexes/NAME, where the installed system mounts it, is read
-@@ -64,7 +75,7 @@
+ from DIR, and every path recorded is the one a ROOT with the cryptex in place gives (tools/hao_root.py), so the
+@@ -64,7 +75,7 @@ lazy loads, and a fat file the program calls with C++ names (the runtime may
  run it as guest code, src/runtime.c guest_cxx_library). Nor is a file outside
  protected storage (the sealed system volume less its firmlinks, the
  cryptexes; PROTECTED_TREES), or one that dyld would look for first at such a
@@ -552,7 +1001,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
  and what dyld loads at launch runs its initializers before hao sets
  CS_REQUIRE_LV, so a bundle's or /Library's x86_64 library would run unchecked
  in the program's process. hao's binder loads it with the program's image,
-@@ -322,20 +333,25 @@
+@@ -322,20 +333,25 @@ def identity(path):
      for line in (r.stderr + r.stdout).splitlines():
          if line.startswith("Identifier="):
              ident = line.split("=", 1)[1].strip()
@@ -591,7 +1040,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      return ident or os.path.basename(path), ents
  
  
-@@ -539,7 +555,7 @@
+@@ -539,7 +555,7 @@ HAO_LIBS = ("@rpath/libhao.dylib", "@rpath/libhao_identity.dylib")
  HAO_LIB_DIR = "/usr/lib/hao"
  
  
@@ -600,7 +1049,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      """Give the relinked (unsigned) stub at PATH the arm slice ARM's load-time
      identity by tools/stub_identity_gate.py's RULES: the copied commands
      (LC_BUILD_VERSION whole, with its tools; LC_SOURCE_VERSION; the
-@@ -565,7 +581,18 @@
+@@ -565,7 +581,18 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
      if stub_rpaths != list(own_rpaths):
          raise RuntimeError(f"the relinked stub's rpaths {stub_rpaths} are not hao-stub's {list(own_rpaths)}")
      extra = [b for b in of(arm_cmds, LC_RPATH) if identity_rules.lc_str(b) not in stub_rpaths]
@@ -620,7 +1069,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      arm_libsystem = [(cur, compat) for kind, name, cur, compat in dylib_commands(arm) if name == LIBSYSTEM]
      out, inserted = [], False
      last_rpath = max([k for k, (c, _) in enumerate(stub_cmds) if c == LC_RPATH], default=None)
-@@ -585,8 +612,9 @@
+@@ -585,8 +612,9 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
              b = bytearray(b)
              b[16:24] = arm_main[0][16:24]
              b = bytes(b)
@@ -632,7 +1081,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
              name += bytes(-(24 + len(name)) % 8)
              b = struct.pack("<IIIIII", cmd, 24 + len(name), 24, *struct.unpack_from("<III", b, 12)) + name
          elif cmd in (0xC, 0x80000018) and arm_libsystem and identity_rules.lc_str(b) == LIBSYSTEM:
-@@ -626,7 +654,7 @@
+@@ -626,7 +654,7 @@ HOST_X86_CACHES = ("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyl
                     "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld", "/System/Library/dyld")
  ROOT_X86_CACHES = ("System/Library/dyld", "System/Cryptexes/OS/System/Library/dyld",
                     "System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld")
@@ -641,7 +1090,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
  LIBCXX = "/usr/lib/libc++.1.dylib"
  CF_PATH = "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
  
-@@ -666,7 +694,11 @@
+@@ -666,7 +694,11 @@ class X86Libraries:
          self.root = os.path.abspath(root)
          self.tree = hao_root.Root(root, cryptexes)   # paths under ROOT are paths in the tree; tree.host reads them
          self.cache_dir = cache_dir
@@ -654,7 +1103,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
          self.ids = self.cache.ids()
          self.uuid = self.cache.uuid
          self._disk = {}
-@@ -1079,7 +1111,8 @@
+@@ -1079,7 +1111,8 @@ def fill_skeleton(sections, key, out):
      return out
  
  
@@ -664,7 +1113,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      """hao-stub linked again with the program's carried sections (unsigned),
      from BUILD/front/stub.o at that object's own deployment target, with the
      rpaths STUB (the Makefile's hao-stub) was linked with; LINKS (native_deps)
-@@ -1125,7 +1158,11 @@
+@@ -1125,7 +1158,11 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
      if uuid_of is not None:
          set_uuid(out, stub_uuid(uuid_of, open(out, "rb").read()))
      if arm is not None:
@@ -677,7 +1126,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      return out
  
  
-@@ -1165,10 +1202,24 @@
+@@ -1165,10 +1202,24 @@ INFO_SECTION = ("__TEXT", "__info_plist")
  
  
  def bundle_contents(path):
@@ -703,7 +1152,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      return None
  
  
-@@ -1292,7 +1343,8 @@
+@@ -1292,7 +1343,8 @@ def mapped_main_payload(arm):
      return mapped
  
  
@@ -713,7 +1162,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      """Sign a copy of the stub as SRC's identity; returns (path, identifier,
      entitlement keys, bound, deps, constraints) with bound from bound_data (the
      slots set), deps (links, skipped) from native_deps and constraints
-@@ -1328,14 +1380,22 @@
+@@ -1328,14 +1380,22 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
          if arm_app_member:
              links = [link for link in links if link[1] in x86.ids and link[1].startswith("/")]
          stub = relink_stub(sections, work, os.path.dirname(os.path.abspath(stub)), stub, host_test,
@@ -738,7 +1187,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      entfile = os.path.join(work, "ents.plist")
      with open(entfile, "wb") as f:
          plistlib.dump(ents, f)
-@@ -1401,9 +1461,9 @@
+@@ -1401,9 +1461,9 @@ def x86_cache_dir(a):
      cands = [a.x86_cache] if a.x86_cache else \
          [tree.file(os.path.join(a.root, d)) for d in ROOT_X86_CACHES] if a.stubs else list(HOST_X86_CACHES)
      for d in cands:
@@ -750,7 +1199,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
               ("" if a.x86_cache else " (give --x86-cache DIR: the release's RosettaOS or OS cryptex dyld directory)"))
  
  
-@@ -1499,6 +1559,8 @@
+@@ -1499,6 +1559,8 @@ def main():
      ap.add_argument("--host-test", action="store_true",
                      help="keep only public entitlements and add an rpath to the stub's build directory "
                           "(for running on an AMFI-enforcing development host)")
@@ -759,7 +1208,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      ap.add_argument("--self-contained", action="store_true",
                      help="map the signed main program in a read-only, non-executable segment of its local stub")
      ap.add_argument("--arm-app-member", metavar="INSTALLED_EXECUTABLE",
-@@ -1506,6 +1568,8 @@
+@@ -1506,6 +1568,8 @@ def main():
                           "and bind the native launcher to its canonical installed member path")
      ap.add_argument("--translate", action="store_true",
                      help="also give universal programs the stub, in place of their own x86_64 slices")
@@ -768,7 +1217,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      if len(sys.argv) == 3 and sys.argv[1] == "--scan":
          print("\n".join(scan(hao_root.Root(sys.argv[2]))))
          return 0
-@@ -1536,6 +1600,10 @@
+@@ -1536,6 +1600,10 @@ def main():
                      help="fill the skeletons in DIR from each program instead of running ld")
      ap.add_argument("programs", nargs="*")
      a = ap.parse_args()
@@ -779,7 +1228,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
      try:
          SKELETONS["save"], SKELETONS["use"] = OutDir(a.save_skeletons) if a.save_skeletons else None, a.skeletons
      except (OSError, RuntimeError) as e:
-@@ -1619,7 +1687,8 @@
+@@ -1619,7 +1687,8 @@ def main():
                  rel = tree.relpath(p) if a.root else None
                  may_drop = set().union(*(drop_ok.get(k, set()) for k in {p, real, rel}))
                  stub, ident, keys, bound, (links, skipped), (carried, dropped) = signed_stub(
@@ -789,7 +1238,7 @@ diff --git a/tools/hao-embed b/tools/hao-embed
                  stub_bytes = open(stub, "rb").read()
                  merged = hao_fat.combine(data, stub_bytes, drop_x86_64=translate)
                  if a.stubs:
-@@ -1660,6 +1729,12 @@
+@@ -1660,6 +1729,12 @@ def main():
                          dst = os.path.join(a.out, os.path.basename(p))
                      else:
                          dst = a.out

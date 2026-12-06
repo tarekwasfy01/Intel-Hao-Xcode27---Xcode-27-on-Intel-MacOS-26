@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/installer-python.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 manifest=${1:-"$root/releases/prebuilt-tahoe.json"}
@@ -12,18 +13,18 @@ embedded=${3:-}
     exit 69
 }
 
-read -r url sha256 filename < <(/usr/bin/python3 - "$manifest" <<'PY'
+read -r sha256 filename url < <(installer_python - "$manifest" "$embedded" <<'PY'
 import json, sys
 import re
 m=json.load(open(sys.argv[1]))
-if m.get('status') != 'released':
-    raise SystemExit('prebuilt manifest is not marked released')
+if m.get('status') not in ('alpha', 'released'):
+    raise SystemExit('prebuilt manifest is not marked alpha or released')
 a=m.get('artifact', {})
 url, digest, name = a.get('url'), a.get('sha256'), a.get('filename')
-if (not url or not re.fullmatch(r'[0-9a-fA-F]{64}', digest or '') or
+if ((not url and not sys.argv[2]) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest or '') or
     not re.fullmatch(r'[A-Za-z0-9_.-]+', name or '')):
     raise SystemExit('manifest has incomplete or malformed artifact metadata')
-print(url, digest, name)
+print(digest, name, url or '')
 PY
 )
 
@@ -39,9 +40,9 @@ if [[ -n "$embedded" ]]; then
 else
     part="$archive.part"
     if [[ -f "$archive" ]] && printf '%s  %s\n' "$sha256" "$archive" | /usr/bin/shasum -a 256 --check --status; then
-        echo "Reusing verified Hao archive: $archive"
+        echo "Reusing verified Hao archive: $archive" >&2
     else
-        echo "Incomplete Hao transfers resume from the existing .part file."
+        echo "Incomplete Hao transfers resume from the existing .part file." >&2
         /usr/bin/curl --fail --location --retry 3 --continue-at - --output "$part" "$url"
         mv -f "$part" "$archive"
     fi
@@ -51,7 +52,7 @@ printf '%s  %s\n' "$sha256" "$archive" | /usr/bin/shasum -a 256 --check --status
     echo "The downloaded archive is retained for diagnosis; remove $archive to force a fresh transfer." >&2
     exit 65
 }
-if ! /usr/bin/python3 - "$archive" <<'PY'
+if ! installer_python - "$archive" <<'PY'
 import pathlib, sys, tarfile
 with tarfile.open(sys.argv[1], 'r:gz') as archive:
     for member in archive.getmembers():
@@ -68,21 +69,54 @@ fi
 payload_is_valid() {
     [[ -x "$dest/bin/hao" && -f "$dest/bin/hao-stub" && -f "$dest/lib/libhao.dylib" &&
        -f "$dest/lib/libhao_identity.dylib" && -f "$dest/tools/hao-embed" &&
+       -x "$dest/tools/hao-aot-use" && -f "$dest/tools/hao_fat.py" && -f "$dest/tools/hao_root.py" &&
        -d "$dest/skeletons" && -f "$dest/manifest.json" ]] || return 1
-    /usr/bin/python3 - "$dest/manifest.json" "$manifest" <<'PY'
-import json, sys
+    installer_python - "$dest/manifest.json" "$manifest" <<'PY'
+import hashlib, json, os, re, sys
 actual, expected = (json.load(open(path)) for path in sys.argv[1:])
 for group, keys in {
     'target': ('macos_version', 'macos_build'),
     'xcode': ('version', 'build'),
     'cache': ('uuid',),
+    'hao': ('base_commit', 'patch_sha256'),
 }.items():
     if any(actual.get(group, {}).get(key) != expected.get(group, {}).get(key) for key in keys):
         raise SystemExit(1)
+
+# The old identity-only check accepted a directory with a valid manifest and
+# an almost-empty skeleton directory. Verify the archive's complete inventory
+# before it can be reused for a destructive in-place Xcode embed.
+inventory = actual.get('files_sha256')
+if not isinstance(inventory, dict) or not inventory:
+    raise SystemExit('Hao archive manifest has no file-integrity inventory')
+expected_inventory = expected.get('files_sha256')
+if expected_inventory and inventory != expected_inventory:
+    raise SystemExit('Hao archive file inventory does not match the installer release manifest')
+for rel, wanted in inventory.items():
+    if (not isinstance(rel, str) or rel.startswith('/') or '..' in rel.split('/') or
+            not re.fullmatch(r'[0-9a-fA-F]{64}', wanted or '')):
+        raise SystemExit(f'invalid Hao archive inventory entry: {rel!r}')
+    path = os.path.join(os.path.dirname(sys.argv[1]), rel)
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise SystemExit(f'Hao archive file is missing or not regular: {rel}')
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    if digest.hexdigest().lower() != wanted.lower():
+        raise SystemExit(f'Hao archive file hash mismatch: {rel}')
+
+skeleton_dir = os.path.join(os.path.dirname(sys.argv[1]), 'skeletons')
+keys = {name[:-5] for name in os.listdir(skeleton_dir) if name.endswith('.skel')}
+metadata = {name[:-5] for name in os.listdir(skeleton_dir) if name.endswith('.json')}
+if not keys or keys != metadata:
+    raise SystemExit(f'Hao skeleton inventory is empty or unpaired: {len(keys)} binaries, {len(metadata)} metadata files')
+if any(f'skeletons/{key}.skel' not in inventory or f'skeletons/{key}.json' not in inventory for key in keys):
+    raise SystemExit('Hao skeleton directory contains files missing from the archive manifest')
 PY
 }
 if payload_is_valid; then
-    echo "Validated Hao payload already extracted; reusing it."
+    echo "Validated Hao payload already extracted; reusing it." >&2
 else
     staging="$dest/.extracting"
     rm -rf "$staging"

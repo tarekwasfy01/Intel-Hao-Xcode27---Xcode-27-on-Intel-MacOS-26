@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "syftVersion": "1.46.0",
+  "goVersion": "go1.27.4",
+  "environment": {
+    "LC_ALL": "C",
+    "TZ": "UTC",
+    "SOURCE_DATE_EPOCH": 0
+  },
+  "platforms": [
+    "linux/amd64",
+    "linux/arm64",
+    "darwin/amd64",
+    "darwin/arm64",
+    "windows/amd64",
+    "windows/arm64"
+  ],
+  "buildMetadata": {
+    "semanticVersion": "0.0.0-baseline",
+    "gitSHA": "baseline",
+    "cgoEnabled": "0",
+    "flags": [
+      "-trimpath",
+      "-buildvcs=false"
+    ],
+    "flavors": [
+      "full",
+      "runtime",
+      "runtime-cloudflared"
+    ]
+  },
+  "cloudflaredManifestSHA256": "04073cfbf4d2603f0054f80a4bef0aa5c07ca059fbe013ee4cbb35667a215164",
+  "baselineScope": "canonical six-platform staged payload union",
+  "documents": {
+    "tunnel-client.spdx.json": {
+      "sha256": "e45a5ffa6235d6de9c56bc097e976c9c9c8154247878d0e7a302e6988c07a1f0"
+    },
+    "tunnel-client-runtime.spdx.json": {
+      "sha256": "e50fe7ecdff8158ea4eaa29dfb49f2dd35cdcf38f484e3b37a8151c47b01588a"
+    },
+    "tunnel-client-runtime-cloudflared.spdx.json": {
+      "sha256": "2ef48529b6ef312e3af98c0e10bc5ac7ad6f5de9eb63b584a5969c6d74e15072"
+    }
+  }
+}

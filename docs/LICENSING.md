@@ -2,9 +2,34 @@
 
 ## This repository
 
-Original installer, launcher and documentation code is MIT-licensed. Hao
-remains an upstream MIT project; this repository carries only a patch and
-includes Hao's license notice.
+Original installer, launcher and documentation code is MIT-licensed. The
+complete Hao source with the Tahoe changes applied is vendored under
+`third_party/hao-runtime/` at the commit in `patches/hao-runtime/BASE_COMMIT`.
+Hao is MIT-licensed; its upstream `LICENSE`, `NOTICE.md`, and attribution are
+preserved beside the source. The original Tahoe integration diff is retained
+at `patches/hao-runtime/xcode27-tahoe.patch` for provenance. The vendored
+snapshot is not Apple software and does not include Apple SDKs or binaries.
+
+## Local Workspace MCP
+
+The upstream Go source snapshot under
+`third_party/local-workspace-mcp-upstream/` is MIT-licensed. Its `LICENSE`,
+third-party notices, and retrieval commit metadata are retained. The app
+builds the Darwin MCP sidecar from that source plus a small local macOS entry
+point and read-only dispatcher restriction. Windows executable and tunnel
+payloads are not included. See
+[`MCP-PORT.md`](MCP-PORT.md) for the local port boundary.
+
+## OpenAI tunnel-client
+
+The upstream OpenAI tunnel-client source snapshot under
+`third_party/openai-tunnel-client/` is licensed under Apache-2.0. Its `LICENSE`,
+`NOTICE`, documentation, and retrieval commit metadata are retained. The app
+build compiles `cmd/client` for Darwin x86_64 and includes it as a helper; no
+OpenAI account credentials are bundled. Users create/select a tunnel and
+restricted Runtime API key in their OpenAI Platform account. The installer
+stores the runtime key in macOS Keychain and does not use admin tunnel CRUD
+APIs. See [`MCP-SETUP.md`](MCP-SETUP.md) for permissions and configuration.
 
 ## Apple software
 
@@ -25,6 +50,29 @@ Apple's restore image. Neither Apple software nor Apple cache files may be
 bundled or redistributed by this project. Keep the upstream [xcodes MIT
 license](https://github.com/XcodesOrg/xcodes/blob/main/LICENSE) and the
 `ipsw` MIT license available to users.
+
+## NullMoth translator
+
+This preview includes NullMoth ARM 2.7.0 source and its x86_64 LLVM tools under
+`third_party/nullmoth`, copied into the installer app. The upstream project
+describes ARM app translation as experimental; this integration is separately
+experimental and limited to the Simulator host-tool experiment. NullMoth is
+under PolyForm Noncommercial License 1.0.0; the bundled `LICENSE`, `NOTICE`,
+and LLVM license files are authoritative. Redistribution or use is limited by
+those license terms; this preview must not be used for a commercial purpose
+without separate permission. The optional translator uses Python and native
+Apple tools from Xcode or Command Line Tools. Installer builds can bundle
+portable Python. Hao AOT has a separate cache format.
+
+## Rebar and Maclator research
+
+Rebar and Maclator were inspected as comparison projects, but their code and
+binaries are not included in the installer or vendored source bundle. No
+source was copied into Hao. Rebar's local source copy had an MIT license;
+verify the current upstream license and notices before any future code reuse.
+Check Maclator's current repository license before copying code or artifacts.
+Research notes and the limits of the comparison are in
+[`UPSTREAM-RESEARCH.md`](UPSTREAM-RESEARCH.md).
 
 ## Contributions and logs
 

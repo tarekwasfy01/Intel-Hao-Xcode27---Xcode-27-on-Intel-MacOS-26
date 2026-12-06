@@ -1,0 +1,128 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# -lt 7 || $# -gt 9 ]]; then
+    echo "Usage: $0 Xcode.app prebuilt-Hao launcher.app destination.app support-directory home-directory trust-unavailable [diagnostic-log] [license-consent]" >&2
+    exit 64
+fi
+
+xcode=$1
+prebuilt=$2
+launcher=$3
+destination=$4
+support=$5
+user_home=$6
+trust_unavailable=${7:-NO}
+diagnostic_log=${8:-}
+license_consent=${9:-NO}
+payload="$(cd "$(dirname "$0")/.." && pwd)"
+
+export HOME="$user_home"
+export INTEL_HAO_SUPPORT_DIR="$support"
+export PYTHONDONTWRITEBYTECODE=1
+# The privileged phase runs through Authorization Services, whose sanitized
+# environment does not inherit the Launcher's PATH. Select the bundled Python
+# here so helper subprocesses inside embed-xcode.sh (including its python3
+# workers) resolve to the signed installer runtime instead of a missing or
+# mismatched system interpreter.
+source "$payload/scripts/installer-python.sh"
+if [[ -n "$diagnostic_log" ]]; then
+    /bin/mkdir -p "$(/usr/bin/dirname "$diagnostic_log")"
+    /usr/bin/touch "$diagnostic_log"
+    /bin/chmod 644 "$diagnostic_log"
+    exec > >(/usr/bin/tee -a "$diagnostic_log") 2>&1
+fi
+
+# Keep every mutation of /Applications and the protected Xcode bundle in one
+# Authorization Services request. The private work directory is removed even
+# if Hao embedding or launcher deployment fails partway through.
+runtime="$xcode/Contents/MacOS/HaoRuntime"
+embedded_marker="$support/embedded-xcode-path"
+expected_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
+embedded_ok=NO
+if [[ -d "$runtime" && -f "$embedded_marker" ]]; then
+    marker_path=$(sed -n '1p' "$embedded_marker")
+    marker_build=$(sed -n '2p' "$embedded_marker")
+    archs=$(/usr/bin/lipo -archs "$xcode/Contents/MacOS/Xcode" 2>/dev/null || true)
+    if [[ "$marker_path" == "$xcode" && "$marker_build" == "$expected_build" &&
+          -f "$runtime/libhao.dylib" && -f "$runtime/libhao_identity.dylib" &&
+          "$archs" == *x86_64* ]]; then
+        embedded_ok=YES
+    fi
+fi
+if [[ -d "$runtime" && "$embedded_ok" != YES ]]; then
+    echo "[privileged] Found an incomplete or unrecorded HaoRuntime in $xcode. Refusing to treat it as a completed embed. Resume must restore Xcode from the cached Apple XIP first." >&2
+    exit 73
+fi
+
+if [[ "$embedded_ok" != YES ]]; then
+    tmp=$(/usr/bin/mktemp -d /private/var/tmp/intel-hao-xcode27-embed.XXXXXX)
+    /bin/chmod 700 "$tmp"
+    trap '/bin/rm -rf "$tmp"' EXIT
+    TMPDIR="$tmp" INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE="$trust_unavailable" \
+        /bin/bash "$payload/scripts/embed-xcode.sh" "$xcode" "$prebuilt"
+    /bin/rm -rf "$tmp"
+    trap - EXIT
+    echo "[privileged] Hao embedding completed."
+else
+    echo "[privileged] A completed Hao embed for this exact Xcode build is recorded; keeping the existing runtime."
+fi
+
+/bin/mkdir -p "$support/disabled-platforms"
+/bin/bash "$payload/scripts/disable-unsupported-platforms.sh" \
+    "$xcode" "$support/disabled-platforms"
+
+launcher_stage=$(/usr/bin/mktemp -d "$(dirname "$destination")/.intel-hao-launcher.XXXXXX")
+trap '/bin/rm -rf "$launcher_stage"' EXIT
+/usr/bin/ditto "$launcher" "$launcher_stage/new.app"
+/usr/bin/codesign --verify --strict "$launcher_stage/new.app"
+if [[ -e "$destination" ]]; then
+    launcher_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$destination/Contents/Info.plist")
+    [[ "$launcher_id" == com.intelhaoxcode.xcode27-launcher ]] || {
+        echo "[privileged] The destination belongs to a different application: $destination" >&2
+        exit 65
+    }
+    /bin/mv "$destination" "$launcher_stage/previous.app"
+fi
+if ! /bin/mv "$launcher_stage/new.app" "$destination"; then
+    if [[ -d "$launcher_stage/previous.app" ]]; then
+        if ! /bin/mv "$launcher_stage/previous.app" "$destination"; then
+            trap - EXIT
+            echo "[privileged] Previous launcher retained at: $launcher_stage/previous.app" >&2
+        fi
+    fi
+    exit 73
+fi
+/bin/bash "$payload/scripts/cleanup-obsolete-launchers.sh" "$destination"
+/usr/bin/codesign --verify --strict "$destination"
+if ! /usr/bin/chflags hidden "$xcode"; then
+    echo "[privileged] The launcher was installed. Finder could not hide the original Xcode bundle." >&2
+fi
+
+if [[ "$license_consent" == YES ]]; then
+    echo "[Xcode license] Saving your acceptance with the embedded Xcode 27 xcodebuild."
+    if installer_python - "$xcode/Contents/Developer" <<'PY'
+import os
+import subprocess
+import sys
+
+developer = sys.argv[1]
+command = [os.path.join(developer, "usr/bin/xcodebuild"), "-license", "accept"]
+try:
+    result = subprocess.run(
+        command, env={**os.environ, "DEVELOPER_DIR": developer},
+        stdin=subprocess.DEVNULL, timeout=120,
+    )
+except (OSError, subprocess.TimeoutExpired) as exc:
+    print(f"[Xcode license] {exc}", file=sys.stderr)
+    raise SystemExit(1)
+raise SystemExit(result.returncode)
+PY
+    then
+        echo "[Xcode license] Xcode saved your acceptance."
+    else
+        echo "[Xcode license] Xcode could not save your acceptance. The agreement may still appear at startup." >&2
+    fi
+fi
+
+echo "[privileged] Xcode platform handling and launcher installation completed."

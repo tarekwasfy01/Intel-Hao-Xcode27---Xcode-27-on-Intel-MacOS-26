@@ -3,6 +3,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
+app_version=${INSTALLER_VERSION:-0.2.0-alpha1}
+bundle_identifier=${INSTALLER_BUNDLE_ID:-com.intelhaoxcode.installer}
+app_sign_identity=${APP_SIGN_IDENTITY:-}
 if [[ "$app" != /* ]]; then app="$root/$app"; fi
 mkdir -p "$(dirname "$app")"
 app_parent=$(cd "$(dirname "$app")" && pwd -P)
@@ -15,18 +18,20 @@ app="$app_parent/$(basename "$app")"
 contents="$app/Contents"
 resources="$contents/Resources"
 
-release_status=$(/usr/bin/python3 - "$root/releases/prebuilt-tahoe.json" <<'PY'
+release_manifest=${INSTALLER_HAO_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
+release_status=$(/usr/bin/python3 - "$release_manifest" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1])).get('status', ''))
 PY
 )
 archive=${HAO_PREBUILT_ARCHIVE:-}
-if [[ "$release_status" == "released" ]]; then
+external_hao=${INSTALLER_EXTERNAL_HAO:-NO}
+if [[ "$release_status" == "released" || "$release_status" == "alpha" ]]; then
     [[ -f "$archive" ]] || {
         echo "HAO_PREBUILT_ARCHIVE must point to the matching released Hao archive." >&2
         exit 69
     }
-    expected=$(/usr/bin/python3 - "$root/releases/prebuilt-tahoe.json" <<'PY'
+    expected=$(/usr/bin/python3 - "$release_manifest" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))['artifact']['sha256'])
 PY
@@ -34,7 +39,7 @@ PY
     actual=$(/usr/bin/shasum -a 256 "$archive" | /usr/bin/awk '{print $1}')
     [[ "$actual" == "$expected" ]] || { echo "Hao archive checksum does not match the release manifest." >&2; exit 65; }
 elif [[ -n "$archive" ]]; then
-    echo "Refusing to bundle an Hao archive while the release manifest is not released." >&2
+    echo "Refusing to bundle a Hao archive unless the manifest is alpha or released." >&2
     exit 65
 fi
 
@@ -43,10 +48,176 @@ mkdir -p "$contents/MacOS" "$resources/InstallerPayload"
 mkdir -p "$root/.work/swift-module-cache"
 swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.work/swift-module-cache" \
     -framework SwiftUI -framework AppKit \
-    "$root/installer/InstallerApp.swift" -o "$contents/MacOS/Intel-Hao-Xcode27-Installer"
-ditto "$root/scripts" "$resources/InstallerPayload/scripts"
+    "$root/installer/InstallerApp.swift" "$root/installer/XcodeDownloadProgress.swift" \
+    -o "$contents/MacOS/Intel-Hao-Xcode27-Installer"
+icon_work="$root/.work/installer-icon"
+mkdir -p "$icon_work"
+swiftc -O -module-cache-path "$root/.work/swift-module-cache" -framework AppKit \
+    "$root/installer/InstallerIcon.swift" -o "$icon_work/render-icon"
+"$icon_work/render-icon" "$resources/InstallerLogo.png"
+iconset="$icon_work/Intel-Hao-Xcode27.iconset"
+rm -rf "$iconset"
+mkdir -p "$iconset"
+for spec in '16:16x16' '32:16x16@2x' '32:32x32' '64:32x32@2x' '128:128x128' '256:128x128@2x' '256:256x256' '512:256x256@2x' '512:512x512' '1024:512x512@2x'; do
+    pixels=${spec%%:*}; name=${spec#*:}
+    sips -s format png -z "$pixels" "$pixels" "$resources/InstallerLogo.png" --out "$iconset/icon_${name}.png" >/dev/null
+done
+/usr/bin/python3 - "$iconset" "$resources/AppIcon.icns" <<'PY'
+import pathlib, struct, sys
+root, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+entries = [(b'icp4', 'icon_16x16.png'), (b'icp5', 'icon_32x32.png'),
+           (b'icp6', 'icon_32x32@2x.png'), (b'ic07', 'icon_128x128.png'),
+           (b'ic08', 'icon_256x256.png'), (b'ic09', 'icon_512x512.png'),
+           (b'ic10', 'icon_512x512@2x.png')]
+chunks = []
+for kind, name in entries:
+    data = (root / name).read_bytes()
+    chunks.append(struct.pack('>4sI', kind, len(data) + 8) + data)
+payload = b''.join(chunks)
+output.write_bytes(struct.pack('>4sI', b'icns', len(payload) + 8) + payload)
+PY
+# Keep the shipped installer payload intentionally small and scoped to the
+# Xcode-only alpha. In particular, do not package the local simulator repair
+# scripts or the project-build wrapper as if they were supported features.
+payload_scripts=(
+    check-host.sh
+    cleanup-obsolete-launchers.sh
+    disable-unsupported-platforms.sh
+    download-xcode.sh
+    xcodes-native-download.py
+    installer-python.sh
+    embed-xcode.sh
+    embed-xcode-image-set.py
+    fetch-guest-cache.sh
+    fetch-prebuilt-hao.sh
+    fetch-xcodes-cli.sh
+    find-xcode.sh
+    install.sh
+    install-root-phase.sh
+    launch-xcode.sh
+    prepare-hao-guest-root.sh
+    validate-guest-cache.sh
+    build-launcher.sh
+    aot-xcode.sh
+    create-support-report.sh
+    self-update.sh
+    translate-full.sh
+    prepare-nullmoth-provider.sh
+    list-xcode-universal-tools.sh
+    restore-unsupported-platforms.sh
+    unhide-xcode.sh
+)
+mkdir -p "$resources/InstallerPayload/scripts/pkg"
+for script in "${payload_scripts[@]}"; do
+    [[ -f "$root/scripts/$script" ]] || { echo "Missing installer payload script: $script" >&2; exit 69; }
+    cp "$root/scripts/$script" "$resources/InstallerPayload/scripts/$script"
+done
+python_archive=${INSTALLER_PYTHON_ARCHIVE:-}
+if [[ -n "$python_archive" ]]; then
+    expected_python_sha=67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607
+    printf '%s  %s\n' "$expected_python_sha" "$python_archive" | /usr/bin/shasum -a 256 --check --status || {
+        echo "The portable Intel Python archive does not match the pinned SHA-256." >&2
+        exit 65
+    }
+    python_runtime="$resources/InstallerPayload/runtime"
+    mkdir -p "$python_runtime"
+    /usr/bin/tar -xzf "$python_archive" -C "$python_runtime"
+    [[ -x "$python_runtime/python/bin/python3" ]] || { echo "Portable Python is missing its interpreter." >&2; exit 69; }
+fi
+nullmoth="$root/third_party/nullmoth"
+if [[ -d "$nullmoth" ]]; then
+    mkdir -p "$resources/InstallerPayload/upstream/nullmoth"
+    ditto "$nullmoth" "$resources/InstallerPayload/upstream/nullmoth" \
+        --norsrc --noextattr --noqtn
+    find "$resources/InstallerPayload/upstream/nullmoth" -type d -name __pycache__ -prune -exec rm -rf {} +
+else
+    echo "Bundled NullMoth source payload is missing: $nullmoth" >&2
+    exit 69
+fi
+mkdir -p "$resources/InstallerPayload/src"
+cp "$root/src/nullmoth-abi-compat.c" "$resources/InstallerPayload/src/nullmoth-abi-compat.c"
+hao_source=${HAO_SOURCE_DIR:-"$root/third_party/hao-runtime"}
+for file in nullmoth_exports.c nullmoth_exports.h; do
+    [[ -f "$hao_source/src/$file" ]] || {
+        echo "Build the patched Hao source first: missing $hao_source/src/$file" >&2
+        exit 69
+    }
+    cp "$hao_source/src/$file" "$resources/InstallerPayload/src/$file"
+done
+cp "$root/scripts/nullmoth-provider-smoke.c" "$resources/InstallerPayload/scripts/"
+cp "$root/scripts/pkg/postinstall" "$resources/InstallerPayload/scripts/pkg/postinstall"
+# Compile the tiny native x86_64 launcher at release-build time. End users
+# should not need Xcode command-line tools merely to install the launcher.
+clang -arch x86_64 -mmacosx-version-min=26.0 -O2 -Wall -Wextra -Werror \
+    -o "$resources/InstallerPayload/Launch" "$root/src/launcher.c"
+chmod 0755 "$resources/InstallerPayload/Launch"
 ditto "$root/releases" "$resources/InstallerPayload/releases"
+cp "$release_manifest" "$resources/InstallerPayload/releases/prebuilt-tahoe.json"
 ditto "$root/docs" "$resources/InstallerPayload/docs"
+upstream_mcp="$root/third_party/local-workspace-mcp-upstream"
+if [[ -d "$upstream_mcp" ]]; then
+    /usr/bin/python3 - "$upstream_mcp" "$resources/InstallerPayload/upstream/Local-Workspace-MCP-Turbo" <<'PY'
+import pathlib, shutil, sys
+source, destination = map(pathlib.Path, sys.argv[1:])
+excluded = {".git", "embedded/tunnel-client.exe", "embedded/app.ico", "rsrc_windows_amd64.syso", "config.json"}
+for path in source.rglob("*"):
+    rel = path.relative_to(source)
+    rel_text = rel.as_posix()
+    if any(part == ".git" for part in rel.parts) or rel_text in excluded or path.suffix.lower() in {".exe", ".syso"}:
+        continue
+    target = destination / rel
+    if path.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+    elif path.is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+PY
+    command -v go >/dev/null 2>&1 || { echo "Go is required on the maintainer build machine to build the bundled local MCP sidecar." >&2; exit 69; }
+    mcp_cache="$root/.work/go-build-cache"
+    mkdir -p "$mcp_cache" "$resources/InstallerPayload/bin"
+    (
+        cd "$upstream_mcp"
+        GOCACHE="$mcp_cache" GOPROXY=off GOOS=darwin GOARCH=amd64 \
+            go build -trimpath -ldflags='-s -w' \
+            -o "$resources/InstallerPayload/bin/local-workspace-mcp" .
+    )
+    chmod 0755 "$resources/InstallerPayload/bin/local-workspace-mcp"
+fi
+upstream_tunnel="$root/third_party/openai-tunnel-client"
+if [[ -d "$upstream_tunnel" ]]; then
+    /usr/bin/python3 - "$upstream_tunnel" "$resources/InstallerPayload/upstream/OpenAI-Tunnel-Client" <<'PY'
+import pathlib, shutil, sys
+source, destination = map(pathlib.Path, sys.argv[1:])
+excluded_names = {".git", "node_modules", "vendor", "dist", "build", "coverage"}
+excluded_suffixes = {".exe", ".dll", ".dylib", ".so", ".a", ".o", ".out", ".test", ".tgz", ".zip"}
+for path in source.rglob("*"):
+    rel = path.relative_to(source)
+    if any(part in excluded_names for part in rel.parts):
+        continue
+    if path.is_file() and (path.suffix.lower() in excluded_suffixes or path.name.endswith(".syso")):
+        continue
+    target = destination / rel
+    if path.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+    elif path.is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+PY
+    command -v go >/dev/null 2>&1 || { echo "Go is required on the maintainer build machine to build the bundled OpenAI tunnel client." >&2; exit 69; }
+    tunnel_cache="$root/.work/go-tunnel-build-cache"
+    tunnel_modules=${INSTALLER_GO_MODULE_CACHE:-"${GOMODCACHE:-$HOME/go/pkg/mod}"}
+    tunnel_commit=$(awk '/^- Retrieved commit:/ {gsub(/`/, "", $4); print $4; exit}' "$upstream_tunnel/UPSTREAM.md")
+    [[ "$tunnel_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Pinned OpenAI tunnel-client commit is missing from UPSTREAM.md." >&2; exit 65; }
+    mkdir -p "$tunnel_cache" "$resources/InstallerPayload/bin"
+    (
+        cd "$upstream_tunnel"
+        GOCACHE="$tunnel_cache" GOMODCACHE="$tunnel_modules" GOPROXY="${GOPROXY:-https://proxy.golang.org}" \
+            GOOS=darwin GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X github.com/openai/tunnel-client/pkg/version.GitSHA=$tunnel_commit" \
+            -o "$resources/InstallerPayload/bin/openai-tunnel-client" ./cmd/client
+    )
+    chmod 0755 "$resources/InstallerPayload/bin/openai-tunnel-client"
+fi
 if [[ -d "$root/third_party/licenses" ]]; then
     ditto "$root/third_party/licenses" "$resources/InstallerPayload/licenses"
 fi
@@ -57,8 +228,10 @@ if [[ -d "$tool_dir" ]]; then
         if [[ -x "$tool_dir/$tool" ]]; then cp "$tool_dir/$tool" "$resources/InstallerPayload/tools/$tool"; fi
     done
 fi
-if [[ "$release_status" == "released" ]]; then
-    cp "$archive" "$resources/InstallerPayload/prebuilt-hao.tar.gz"
+if [[ "$release_status" == "released" || "$release_status" == "alpha" ]]; then
+    if [[ "$external_hao" != "YES" ]]; then
+        cp "$archive" "$resources/InstallerPayload/prebuilt-hao.tar.gz"
+    fi
     for tool in xcodes ipsw; do
         [[ -x "$resources/InstallerPayload/tools/$tool" ]] || {
             echo "Release installer must bundle the pinned $tool helper in installer/tools/." >&2
@@ -73,27 +246,79 @@ PY
         [[ "$actual" == "$expected" ]] || { echo "$tool checksum does not match releases/tools-lock.json." >&2; exit 65; }
     done
 fi
-cat > "$contents/Info.plist" <<'PLIST'
+cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Intel-Hao-Xcode27-Installer</string>
-<key>CFBundleIdentifier</key><string>com.intelhaoxcode.installer</string>
+<key>CFBundleIdentifier</key><string>$bundle_identifier</string>
 <key>CFBundleName</key><string>Intel-Hao-Xcode27 Installer</string>
 <key>CFBundleDisplayName</key><string>Intel-Hao-Xcode27 Installer</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>$app_version</string>
+<key>CFBundleShortVersionString</key><string>$app_version</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>$bundle_identifier.mcp</string>
+<key>CFBundleURLSchemes</key><array><string>intelhao</string></array>
+</dict></array>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSArchitecturePriority</key><array><string>x86_64</string></array>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>Terminal is opened for interactive Apple and macOS authorization prompts.</string>
 </dict></plist>
 PLIST
 printf 'APPL????' > "$contents/PkgInfo"
 plutil -lint "$contents/Info.plist" >/dev/null
-if [[ -n "${APP_SIGN_IDENTITY:-}" ]]; then
-    codesign --force --options runtime --timestamp --sign "$APP_SIGN_IDENTITY" "$app"
+if [[ -n "$app_sign_identity" ]]; then
+    case "$app_sign_identity" in
+        "Developer ID Application:"*) ;;
+        *) echo "APP_SIGN_IDENTITY must be an Apple Developer ID Application identity for direct distribution." >&2; exit 64 ;;
+    esac
+    security find-identity -v -p codesigning | grep -Fq "$app_sign_identity" || {
+        echo "The requested Developer ID Application identity is not available in the keychain." >&2
+        exit 69
+    }
+    payload="$resources/InstallerPayload"
+    nullmoth_bundle="$payload/upstream/nullmoth"
+    for binary in "$payload/Launch" "$payload/bin/local-workspace-mcp" "$payload/bin/openai-tunnel-client" \
+        "$payload/tools/xcodes" "$payload/tools/ipsw" "$nullmoth_bundle/bin/nm-arm-cpuid" \
+        "$nullmoth_bundle"/llvm/bin/{llc,llvm-as,opt} "$nullmoth_bundle/llvm/lib/libLLVM.dylib" \
+        "$nullmoth_bundle"/lib/arm2x86{,-g1037}/vendor/libc++.1.0.dylib; do
+        [[ -f "$binary" ]] || continue
+        codesign --force --options runtime --timestamp --sign "$app_sign_identity" "$binary"
+        codesign --verify --strict "$binary"
+    done
+    # Upstream inputs were verified above. Record the signed copies' hashes
+    # in the app before sealing its resources.
+    /usr/bin/python3 - "$payload" <<'PY'
+import hashlib, json, pathlib, sys
+
+payload = pathlib.Path(sys.argv[1])
+lock = payload / "releases/tools-lock.json"
+tools = json.loads(lock.read_text())
+for name in ("ipsw", "xcodes"):
+    executable = payload / "tools" / name
+    if executable.is_file():
+        tools[name]["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+lock.write_text(json.dumps(tools, indent=2) + "\n")
+
+nullmoth = payload / "upstream/nullmoth"
+checksums = nullmoth / "SHA256SUMS"
+members = [line.split(maxsplit=1)[1] for line in checksums.read_text().splitlines() if line]
+checksums.write_text("".join(
+    f"{hashlib.sha256((nullmoth / name).read_bytes()).hexdigest()}  {name}\n"
+    for name in members
+))
+PY
+    if [[ -n "$python_archive" ]]; then
+        export app_sign_identity
+        /usr/bin/find "$python_runtime/python" -type f \( -name '*.dylib' -o -name '*.so' -o -path '*/bin/python3.12' \) -print0 |
+            /usr/bin/xargs -0 -P 4 -n 1 /bin/bash -c '
+                /usr/bin/codesign --force --options runtime --timestamp --sign "$app_sign_identity" "$1" &&
+                /usr/bin/codesign --verify --strict "$1"
+            ' sign-python
+    fi
+    codesign --force --options runtime --timestamp --sign "$app_sign_identity" "$app"
 else
     codesign --force --sign - "$app"
 fi

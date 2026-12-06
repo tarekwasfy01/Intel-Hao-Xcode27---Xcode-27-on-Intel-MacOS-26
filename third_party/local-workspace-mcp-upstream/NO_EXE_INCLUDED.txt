@@ -1,0 +1,5 @@
+No LocalWorkspaceMCP application EXE is included in this SOURCE archive.
+
+The user-supplied, known-working tunnel-client.exe IS included intentionally so
+Build-OneFile.bat can embed the exact tunnel client that was already verified on
+the target Windows x64 machine.

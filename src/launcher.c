@@ -77,7 +77,7 @@ int main(int argc, char **argv)
 {
     char target_file[PATH_MAX], target[PATH_MAX], target_executable[PATH_MAX];
     char target_developer_dir[PATH_MAX], icon[PATH_MAX];
-    char log_dir[PATH_MAX], log_path[PATH_MAX], guest_file[PATH_MAX], guest_root_file[PATH_MAX];
+    char log_dir[PATH_MAX], log_path[PATH_MAX], guest_file[PATH_MAX], guest_root_file[PATH_MAX], nullmoth_cache[PATH_MAX];
     char guest_path[PATH_MAX], guest_root[PATH_MAX];
     guest_file[0] = guest_root_file[0] = guest_path[0] = guest_root[0] = '\0';
     const char *home = getenv("HOME");
@@ -94,6 +94,7 @@ int main(int argc, char **argv)
         snprintf(icon, sizeof icon, "%s/Contents/Resources/Xcode.icns", target) >= (int)sizeof icon ||
         (!log_override && snprintf(log_dir, sizeof log_dir, "%s/Library/Logs/Intel-Hao-Xcode27", home) >= (int)sizeof log_dir) ||
         (!log_override && snprintf(log_path, sizeof log_path, "%s/launcher.log", log_dir) >= (int)sizeof log_path) ||
+        snprintf(nullmoth_cache, sizeof nullmoth_cache, "%s/Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache", home) >= (int)sizeof nullmoth_cache ||
         (log_override && strlcpy(log_path, log_override, sizeof log_path) >= sizeof log_path)) {
         dprintf(STDERR_FILENO, "launcher: configured path is too long\n");
         return 78;
@@ -114,6 +115,10 @@ int main(int argc, char **argv)
     if (setenv("HAO_CRASH_TRACE", "1", 1) != 0 ||
         (!getenv("HAO_VERBOSE") && setenv("HAO_VERBOSE", "0", 1) != 0) ||
         setenv("HAO_DIAG_TIME", "1", 1) != 0 ||
+        setenv("HAO_AOT_USE", "1", 1) != 0 ||
+        setenv("HAO_NULLMOTH_CACHE", nullmoth_cache, 1) != 0 ||
+        setenv("HAO_NULLMOTH_ENABLE_PROVIDERS", "1", 1) != 0 ||
+        setenv("HAO_NULLMOTH_PREFER_PROVIDER", "1", 1) != 0 ||
         setenv("HAO_GUI_ICON", icon, 1) != 0 ||
         setenv("DEVELOPER_DIR", target_developer_dir, 1) != 0 ||
         setenv("MallocNanoZone", "0", 1) != 0) {

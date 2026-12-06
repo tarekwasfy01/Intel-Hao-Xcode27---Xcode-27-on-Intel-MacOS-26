@@ -1,0 +1,51 @@
+name: Process Xcode support reports
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: xcode-report-index
+  cancel-in-progress: false
+
+jobs:
+  store-report:
+    if: startsWith(github.event.issue.title, '[Xcode Report]') && (github.event_name == 'issues' || contains(github.event.comment.body, 'INTEL_HAO_REPORT_COMPLETE'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Store report and refresh matrices
+        id: report
+        env:
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/process-github-report.py "$GITHUB_EVENT_PATH"
+
+      - name: Commit report and matrices
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/incoming reports/ERROR-MATRIX.md reports/INFO-MATRIX.md
+          if git diff --cached --quiet; then
+            echo "No report content was stored."
+          else
+            git commit -m "docs: index Xcode support report #${{ github.event.issue.number }}"
+            git push
+          fi
+
+      - name: Confirm report handling
+        if: steps.report.outputs.stored == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --repo "$GH_REPO" --body 'The diagnostic report was processed. The public error and environment matrices are in `reports/ERROR-MATRIX.md` and `reports/INFO-MATRIX.md`.'

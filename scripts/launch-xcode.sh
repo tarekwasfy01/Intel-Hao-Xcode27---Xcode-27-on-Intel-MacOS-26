@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/installer-python.sh"
 
 app=${LAUNCHER_APP_PATH:-'/Applications/Xcode 27 via Hao.app'}
 [[ -d "$app" ]] || { echo "Hao launcher not found: $app" >&2; exit 2; }
@@ -25,7 +26,7 @@ mkdir -p "$work"
 mkdir -p "${HOME:?HOME is not set}/Library/Logs/Intel-Hao-Xcode27"
 plist="$work/$label.plist"
 
-/usr/bin/python3 - "$plist" "$label" "$launcher" "$@" <<'PY'
+installer_python - "$plist" "$label" "$launcher" "$@" <<'PY'
 import plistlib, sys
 path, label, executable, *args = sys.argv[1:]
 data = {
@@ -36,13 +37,15 @@ data = {
     'StandardOutPath': __import__('os').path.expanduser('~/Library/Logs/Intel-Hao-Xcode27/launchd-start.log'),
     'StandardErrorPath': __import__('os').path.expanduser('~/Library/Logs/Intel-Hao-Xcode27/launchd-start.log'),
 }
+data['EnvironmentVariables'] = {
+    'HAO_NULLMOTH_CACHE': __import__('os').path.expanduser('~/Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache'),
+    'HAO_NULLMOTH_ENABLE_PROVIDERS': '1',
+    'HAO_NULLMOTH_PREFER_PROVIDER': '1',
+}
 if __import__('os').environ.get('INTEL_HAO_DIAGNOSTICS') == 'YES':
     # Opt-in, low-volume diagnostics. Targeted runtime tracing is capped in
     # libhao; the launcher writes output to launcher.log.
-    data['EnvironmentVariables'] = {
-        'HAO_VERBOSE': '1',
-        'HAO_BRIDGE_STATS': '1',
-    }
+    data['EnvironmentVariables'].update({'HAO_VERBOSE': '1', 'HAO_BRIDGE_STATS': '1'})
 with open(path, 'wb') as f:
     plistlib.dump(data, f)
 PY

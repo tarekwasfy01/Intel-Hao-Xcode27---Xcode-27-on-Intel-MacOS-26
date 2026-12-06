@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Embed one scanned Xcode image set without processing hard links twice.
+
+hao-embed --in-place keeps the source inode, so embedding one hard-linked path
+also changes every alias. The caller supplies the path list produced by
+hao-embed --scan or list-xcode-universal-tools.sh.
+"""
+import argparse
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("embed")
+    parser.add_argument("stub")
+    parser.add_argument("skeletons")
+    parser.add_argument("runtime")
+    parser.add_argument("listfile")
+    parser.add_argument("--translate", action="store_true")
+    args = parser.parse_args()
+
+    groups = {}
+    with open(args.listfile, encoding="utf-8") as stream:
+        for raw in stream:
+            path = raw.rstrip("\n")
+            if not path:
+                continue
+            path = os.path.abspath(path)
+            if os.path.islink(path) or not os.path.isfile(path):
+                raise SystemExit(f"Refusing a missing or symbolic-link Xcode image: {path}")
+            stat = os.stat(path)
+            rel = os.path.relpath(args.runtime, os.path.dirname(path))
+            group = groups.setdefault((stat.st_dev, stat.st_ino), {})
+            group[path] = rel
+
+    tasks = []
+    split_count = 0
+    for aliases in groups.values():
+        relpaths = set(aliases.values())
+        if len(relpaths) == 1:
+            # One in-place call changes every hard link to this inode.
+            tasks.append((next(iter(aliases.items())),))
+            continue
+
+        # A single inode cannot contain two different @loader_path runtime
+        # paths. Split these aliases before any embedding so each executable
+        # gets a stub with the path that is valid from its own directory.
+        for path, rel in aliases.items():
+            directory = os.path.dirname(path)
+            fd, temporary = tempfile.mkstemp(prefix=".hao-image-", dir=directory)
+            os.close(fd)
+            try:
+                shutil.copy2(path, temporary, follow_symlinks=False)
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            tasks.append(((path, rel),))
+            split_count += 1
+
+    def embed_one(task):
+        (path, rel), = task
+        command = [sys.executable, args.embed, "--in-place", "--stub", args.stub,
+                   "--bundle-runtime", rel, "--skeletons", args.skeletons]
+        if args.translate:
+            command[2:2] = ["--translate", "--keep-library-validation"]
+        result = subprocess.run(command + [path], capture_output=True, text=True)
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+            raise RuntimeError(f"{path}: {detail}")
+        return result.stdout.strip()
+
+    jobs = max(1, int(os.environ.get("INTEL_HAO_EMBED_JOBS", "12")))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for output in pool.map(embed_one, tasks):
+            if output:
+                print(output, file=sys.stderr)
+    if split_count:
+        print(f"Split {split_count} hard-linked images with different Hao runtime paths.", file=sys.stderr)
+    print(len(tasks))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"Xcode image embedding failed: {exc}", file=sys.stderr)
+        raise SystemExit(1)

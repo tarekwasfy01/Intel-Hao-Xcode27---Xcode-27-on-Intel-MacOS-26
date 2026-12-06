@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/installer-python.sh"
 
 dest=${1:-"${HOME:?HOME is not set}/Library/Application Support/Intel-Hao-Xcode27/toolchain"}
 version=2.2.1
@@ -25,7 +26,7 @@ actual_binary_sha256=""
 if [[ -x "$binary" ]]; then actual_binary_sha256=$(/usr/bin/shasum -a 256 "$binary" | /usr/bin/awk '{print $1}'); fi
 if [[ "$actual_binary_sha256" != "$expected_binary_sha256" ]]; then
 tmp_binary="$binary.part"
-/usr/bin/python3 - "$archive" "$tmp_binary" <<'PY'
+installer_python - "$archive" "$tmp_binary" <<'PY'
 import pathlib, stat, sys, zipfile
 archive, output = sys.argv[1:]
 matches=[]

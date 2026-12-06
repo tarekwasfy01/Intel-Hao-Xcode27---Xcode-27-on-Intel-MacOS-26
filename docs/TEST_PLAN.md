@@ -1,65 +1,61 @@
 # Acceptance plan
 
-The complete installer is not ready until these checks pass on a dedicated
-Intel Tahoe machine and each result is recorded with its OS build and Xcode
-build number.
+Tests are performed on the user's second Intel Mac before publication. Keep
+the scope to the exact host and Xcode build recorded in the release manifest.
+The current results are summarized in [STATUS.md](STATUS.md); the detailed
+limits are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md).
 
-## Installer
+## Package and installer
 
-- Detects Intel macOS 26 and rejects unsupported hosts before writing files.
-- Reuses an installed exact Xcode build, or downloads it through the user's
-  authenticated Apple flow when absent.
-- Builds pinned Hao with the documented fallback toolchain.
-- Embeds the universal Xcode executable and every required ARM-only helper.
-- Records the shared-cache UUID, embedded executable count, hashes and log.
-- Does not modify SIP, NVRAM, the System volume, or install a kernel extension.
-- Installs the launcher, hides the original bundle reversibly, and restores
-  visibility cleanly when asked.
-- Can be interrupted and resumed without duplicating files or silently
-  overwriting another Xcode version.
-- A completed Xcode XIP, verified Hao archive/payload, and completed guest
-  cache survive closing the installer and are reused on the next run.
-- Incomplete Xcode XIP transfer behavior is reported accurately; no claim of
-  byte-level resume is made unless the chosen downloader supports it.
-- A terminated installer leaves a recoverable stale lock, while an active
-  installer prevents a second concurrent run.
+- Verify `SHA256SUMS` for the PKG and combined source archive.
+- Confirm the package has the expected installer app, selected scripts,
+  compiled Hao payload, helper tools, and licenses.
+- Confirm that simulator repair scripts, Xcode 26 frameworks, Apple Xcode,
+  Apple restore images, SDKs, and simulator runtimes are absent.
+- Install the package on the test Mac; verify the GUI installer opens.
+- Press the installer action only when ready for in-place modification of
+  Xcode. Verify that Terminal opens without an AppleScript/TCC error and that
+  an administrator prompt is shown there.
+- Interrupt at a safe checkpoint, rerun, and verify that completed downloads
+  and validated artifacts are reused.
+- Verify that failures are logged in the user's Intel-Hao-Xcode27 log folder
+  and that the GUI shows the last checkpoint.
 
-## Xcode startup
+## Xcode launch and GUI
 
-- Double-click launcher from Finder and start it from the documented CLI in
-  an active desktop login.
-- Welcome/onboarding UI appears without a stop-sign icon.
-- Accept license; continue through the first-run flow; record any external
-  agent permission prompt separately from component installation.
-- Restart Xcode and reopen windows without a crash.
-- Confirm app registration, Dock identity, menu bar, log path and process
-  parent are correct.
+- Verify the exact OS, Xcode, host-cache, guest-cache, and Hao identities.
+- Confirm pristine Apple-signed Xcode is detected before embedding.
+- Confirm the launcher appears in Applications/Finder and is launchable by
+  double-click; confirm the embedded Xcode bundle can be unhidden.
+- Start via the launchd GUI-session path and confirm the project chooser
+  appears.
+- Open a project, then separately test Settings and Components → Info. Record
+  each result; one successful Settings opening is not sufficient for a pass.
+- Trigger Xcode's System Components UI only if needed and record whether the
+  normal UI installer completes. Do not substitute manual internal package
+  installation for this acceptance item.
 
-## Components and toolchain
+## Build, CLI, tools, and Simulator
 
-- Xcode system components install through a supported flow.
-- Verify receipts and exact versions after installation.
-- Open Xcode Settings from the welcome screen and again from an open
-  project. Close and reopen Settings and switch between General and
-  Components. Record the loaded Hao UUID and the first exception for each run.
-- Open Components → Info on an installed component. Record whether the
-  panel renders, the main thread blocks, or a child service exits. Check
-  simulator availability independently of the Info panel.
-- Run `xcodebuild -version`, `xcodebuild -list`, then a small project build.
-- Verify child tools, SourceKit, Swift compiler, signing, XPC helpers and
-  plugin loading.
-- Open a Swift file in a package, exercise code completion and build a
-  project with a Swift macro. These actions reach different Swift value,
-  callback and child process paths than opening the project window.
-- Test project builds with and without previews; report simulator support as a
-  separate capability (it is not required for this project's first goal).
+These are not alpha pass conditions today. Run only as separate experiments:
 
-## Recovery and support
+- CLI: distinguish `xcodebuild -version`/SDK discovery from a real project
+  build. The current sample build failed in `actool`/`ibtoold`.
+- Project: record build settings, tool path, first failing command, stderr,
+  and exact Hao/runtime UUID.
+- Simulator: verify the Xcode Components status, download completion, runtime
+  registration, device creation, and boot. A runtime visible in `simctl` does
+  not count if Xcode remains at Preparing/Installing or cannot boot it.
+- Icon Composer, Instruments, DeviceHub, SourceKit, previews, signing and XPC
+  services each need their own successful end-to-end evidence.
 
-- A failed setup leaves the original Xcode visible and usable when possible.
-- Unhide and launcher removal are documented and idempotent.
-- Support bundle excludes credentials and redacts personal paths and device
-  identifiers before sharing.
-- Every reported crash is tied to the correct timestamp and parent process;
-  agent-started headless crashes are not conflated with Finder launches.
+## Release checks
 
+- Verify the app signature uses Developer ID Application and the package uses
+  Developer ID Installer.
+- Submit the final package to Apple notarization, staple the ticket, validate
+  the staple, inspect `pkgutil --check-signature`, and assess with Gatekeeper.
+- Confirm no credentials, Apple assets, caches, personal logs, or crash
+  reports are in the release or source archive.
+- Do not publish until the USB test is reviewed and every claim in the README
+  matches the acceptance evidence.

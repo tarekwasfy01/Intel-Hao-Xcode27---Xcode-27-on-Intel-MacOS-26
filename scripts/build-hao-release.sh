@@ -5,37 +5,21 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 xcode=${XCODE_APP_PATH:-}
 [[ -d "$xcode" ]] || { echo "Set XCODE_APP_PATH to the exact Xcode app for this release." >&2; exit 64; }
-source_repo=${HAO_SOURCE_REPO:-https://github.com/lythka/hao-runtime.git}
+vendored_source="${HAO_SOURCE_DIR:-"$root/third_party/hao-runtime"}"
 base_commit=$(tr -d '\r\n' < "$root/patches/hao-runtime/BASE_COMMIT")
-patch="$root/patches/hao-runtime/xcode27-tahoe.patch"
-work=${HAO_BUILD_WORKDIR:-"$root/.work/hao-runtime-release"}
 out=${HAO_RELEASE_STAGE:-"$root/dist/prebuilt-tahoe"}
 jobs=${JOBS:-$(/usr/sbin/sysctl -n hw.ncpu)}
 
-if [[ -e "$out" ]]; then
-    echo "Release stage already exists; choose a fresh HAO_RELEASE_STAGE: $out" >&2
-    exit 73
-fi
-if ! git -C "$work" rev-parse --git-dir >/dev/null 2>&1; then
-    if [[ -e "$work" ]] && [[ -n "$(ls -A "$work")" ]]; then
-        echo "Build workdir exists but is not a Git checkout: $work" >&2
-        exit 73
-    fi
-    mkdir -p "$(dirname "$work")"
-    git clone --filter=blob:none --no-checkout "$source_repo" "$work"
-    git -C "$work" fetch --depth 1 origin "$base_commit"
-    git -C "$work" checkout --detach "$base_commit"
-fi
-actual=$(git -C "$work" rev-parse HEAD)
-[[ "$actual" == "$base_commit" ]] || { echo "Wrong Hao source commit: $actual" >&2; exit 65; }
-if git -C "$work" apply --reverse --check "$patch" >/dev/null 2>&1; then
-    echo "Hao patch already applied."
-elif git -C "$work" apply --check "$patch" >/dev/null 2>&1; then
-    git -C "$work" apply "$patch"
-else
-    echo "Pinned Hao source does not accept the checked-in patch." >&2
-    exit 65
-fi
+[[ -f "$vendored_source/Makefile" && -f "$vendored_source/src/nullmoth_exports.c" ]] || {
+    echo "Missing integrated Hao source: $vendored_source" >&2
+    exit 69
+}
+[[ ! -e "$out" ]] || { echo "Choose a fresh HAO_RELEASE_STAGE: $out" >&2; exit 73; }
+mkdir -p "$root/.work"
+work=$(mktemp -d "$root/.work/hao-source-build.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+/usr/bin/rsync -a --exclude=.git --exclude=/build --exclude=.DS_Store --exclude=__pycache__ \
+    "$vendored_source/" "$work/"
 
 make -C "$work" -j"$jobs" B=build/xcode27-tahoe MACOS_MIN=26.0 \
     ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1 QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1 \
@@ -49,6 +33,8 @@ cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/lib/libhao_identity.d
 cp "$work/build/xcode27-tahoe/libhao.dylib" "$out/bin/libhao.dylib"
 cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/bin/libhao_identity.dylib"
 cp "$work/tools/hao-embed" "$out/tools/hao-embed"
+cp "$work/tools/hao-aot-use" "$out/tools/hao-aot-use"
+chmod 755 "$out/tools/hao-aot-use"
 for module in hao_macho.py hao_fat.py hao_root.py hao_codesig.py stub_identity_gate.py; do
     cp "$work/tools/$module" "$out/tools/$module"
 done
@@ -89,14 +75,15 @@ PY
 
 main="$xcode/Contents/MacOS/Xcode"
 tmp_main="$out/tmp/Xcode-main.tmp"
-trap 'rm -f "$tmp_main"' EXIT
 python3 "$out/tools/hao-embed" --translate --out "$tmp_main" --stub "$out/bin/hao-stub" \
     --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
 rm -f "$tmp_main"
 python3 "$out/tools/hao-embed" --scan "$xcode" > "$out/tmp/programs.absolute.txt"
-python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp" "$out/tmp/programs.absolute.txt" "$xcode" <<'PY'
+"$root/scripts/list-xcode-universal-tools.sh" "$xcode" >> "$out/tmp/programs.absolute.txt"
+python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp" "$out/tmp/programs.absolute.txt" "$xcode" "$root/scripts/list-xcode-universal-tools.sh" <<'PY'
 import os, subprocess, sys
-embed, stub, skeletons, tempdir, listfile, xcode = sys.argv[1:]
+embed, stub, skeletons, tempdir, listfile, xcode, universal_script = sys.argv[1:]
+universal = set(subprocess.check_output([universal_script, xcode], text=True).splitlines())
 with open(listfile) as f:
     for raw in f:
         program=raw.rstrip('\n')
@@ -104,14 +91,17 @@ with open(listfile) as f:
         if not os.path.isabs(program): program=os.path.join(xcode,program)
         rel=os.path.relpath(os.path.join(xcode,'Contents/MacOS/HaoRuntime'),os.path.dirname(os.path.abspath(program)))
         output=os.path.join(tempdir,'program.tmp')
-        subprocess.run(['python3',embed,'--out',output,'--stub',stub,'--bundle-runtime',rel,
+        translate = ['--translate'] if program in universal else []
+        subprocess.run(['python3',embed,*translate,'--out',output,'--stub',stub,'--bundle-runtime',rel,
                         '--save-skeletons',skeletons,program],check=True)
         os.unlink(output)
 PY
-python3 - "$out" "$os_version" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" "$base_commit" "$root" <<'PY'
+python3 - "$out" "$os_version" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" "$base_commit" "$root" "${HAO_LOCAL_ALPHA:-NO}" <<'PY'
 import hashlib,json,os,sys
-out, osver, osbuild, xv, xb, cache, commit, root = sys.argv[1:]
+out, osver, osbuild, xv, xb, cache, commit, root, local_alpha = sys.argv[1:]
 patch=os.path.join(root,'patches/hao-runtime/xcode27-tahoe.patch')
+with open(os.path.join(root,'releases/prebuilt-tahoe.json')) as handle:
+    guest_cache=json.load(handle)['guest_cache']
 def sha(path):
     h=hashlib.sha256()
     with open(path,'rb') as f:
@@ -123,8 +113,8 @@ for base, dirs, names in os.walk(out):
     for name in names:
         p=os.path.join(base,name)
         files[os.path.relpath(p,out)]=sha(p)
-m={'schema_version':1,'status':'staged','target':{'architecture':'x86_64','macos_version':osver,'macos_build':osbuild},
-   'xcode':{'version':xv,'build':xb},'cache':{'uuid':cache},
+m={'schema_version':1,'status':'alpha' if local_alpha == 'YES' else 'staged','target':{'architecture':'x86_64','macos_version':osver,'macos_build':osbuild},
+   'xcode':{'version':xv,'build':xb},'cache':{'uuid':cache},'guest_cache':guest_cache,
    'hao':{'repository':'https://github.com/lythka/hao-runtime.git','base_commit':commit,
           'patch':'patches/hao-runtime/xcode27-tahoe.patch','patch_sha256':sha(patch)},
    'artifact':{'filename':None,'url':None,'sha256':None},'files_sha256':files,
@@ -133,10 +123,27 @@ with open(os.path.join(out,'manifest.json'),'w') as f: json.dump(m,f,indent=2,so
 PY
 
 rm -rf "$out/tmp"
-archive="$root/dist/Intel-Hao-Xcode27-Hao-${os_build}-Xcode-${xcode_build}.tar.gz"
+archive=${HAO_RELEASE_ARCHIVE:-"$root/dist/Intel-Hao-Xcode27-Hao-${os_build}-Xcode-${xcode_build}.tar.gz"}
 mkdir -p "$root/dist"
 tar -czf "$archive" -C "$out" .
 /usr/bin/shasum -a 256 "$archive" > "$archive.sha256"
+python3 - "$out/manifest.json" "$archive" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+manifest_path, archive = map(pathlib.Path, sys.argv[1:])
+manifest = json.loads(manifest_path.read_text())
+digest = hashlib.sha256()
+with archive.open("rb") as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+manifest["artifact"] = {"filename": archive.name, "url": None, "sha256": digest.hexdigest()}
+archive.with_name(archive.name + ".manifest.json").write_text(
+    json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+)
+PY
 echo "Staged prebuilt Hao release: $archive"
 echo "Cache UUID: $cache_uuid; Xcode $xcode_version ($xcode_build); macOS $os_version ($os_build)"
 echo "The artifact is not publishable until the matching install and Continue tests pass."

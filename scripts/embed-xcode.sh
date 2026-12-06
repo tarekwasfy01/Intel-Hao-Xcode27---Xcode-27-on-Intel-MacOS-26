@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/installer-python.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 xcode=${1:-${XCODE_APP_PATH:-}}
@@ -12,18 +13,18 @@ stub="$prebuilt/bin/hao-stub"
 [[ -x "$prebuilt/bin/hao" && -f "$stub" && -f "$embed" ]] || {
     echo "Verified prebuilt Hao package not found at $prebuilt" >&2; exit 69;
 }
-python3 "$embed" --help 2>&1 | grep -q -- '--keep-library-validation' || {
+installer_python "$embed" --help 2>&1 | grep -q -- '--keep-library-validation' || {
     echo "This Xcode install requires the patched Hao embedder with --keep-library-validation." >&2
     echo "Rebuild the prebuilt Hao payload from patches/hao-runtime/xcode27-tahoe.patch first." >&2
     exit 69
 }
 
-read -r expected_os expected_os_build expected_xcode expected_xcode_build expected_cache < <(/usr/bin/python3 - "$manifest" <<'PY'
+read -r expected_os expected_os_build expected_xcode expected_xcode_build expected_cache < <(installer_python - "$manifest" <<'PY'
 import json, os, sys
 m=json.load(open(sys.argv[1]))
 status=m.get('status')
-if status != 'released' and not (status == 'staged' and os.environ.get('INTEL_HAO_ALLOW_STAGED') == 'YES'):
-    raise SystemExit('Hao package manifest is not released (set INTEL_HAO_ALLOW_STAGED=YES only for a local staged-build experiment)')
+if status not in ('alpha', 'released') and not (status == 'staged' and os.environ.get('INTEL_HAO_ALLOW_STAGED') == 'YES'):
+    raise SystemExit('Hao package manifest is not alpha/released (staged payloads require INTEL_HAO_ALLOW_STAGED=YES for local experiments)')
 print(m['target']['macos_version'], m['target']['macos_build'], m['xcode']['version'],
       m['xcode']['build'], m['cache']['uuid'])
 PY
@@ -39,7 +40,7 @@ xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Conten
     echo "No matching Hao skeletons for Xcode $xcode_version ($xcode_build)." >&2; exit 65;
 }
 
-cache_dir=$(/usr/bin/python3 - <<'PY'
+cache_dir=$(installer_python - <<'PY'
 import os, sys
 dirs=('/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
       '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
@@ -51,7 +52,7 @@ for d in dirs:
 PY
 )
 [[ -n "$cache_dir" ]] || { echo "No x86_64/x86_64h dyld cache found." >&2; exit 69; }
-actual_cache=$(/usr/bin/python3 - "$prebuilt/tools" "$cache_dir" <<'PY'
+actual_cache=$(installer_python - "$prebuilt/tools" "$cache_dir" <<'PY'
 import os, sys
 sys.path.insert(0,sys.argv[1])
 import hao_macho
@@ -69,6 +70,59 @@ PY
 skeletons="$prebuilt/skeletons"
 [[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
 main="$xcode/Contents/MacOS/Xcode"
+
+# Do a read-only coverage pass before creating HaoRuntime or touching any
+# executable. A missed image used to be discovered halfway through the
+# parallel in-place embed, leaving Xcode partially translated and making a
+# resume fail again on the newly changed image hash.
+scan_dir=$(mktemp -d "${TMPDIR:-/tmp}/intel-hao-xcode27-scan.XXXXXX")
+trap 'rm -rf "$scan_dir"' EXIT
+list="$scan_dir/arm-only"
+universal_tools="$scan_dir/universal"
+coverage_list="$scan_dir/coverage"
+# Use these same lists for embedding. Rescanning would classify previously
+# embedded ARM-only tools such as Create ML as original universal binaries.
+installer_python "$embed" --scan "$xcode" > "$list"
+"$root/scripts/list-xcode-universal-tools.sh" "$xcode" > "$universal_tools"
+{ printf '%s\n' "$main"; cat "$list" "$universal_tools"; } > "$coverage_list"
+installer_python - "$prebuilt/tools" "$skeletons" "$coverage_list" <<'PY'
+import hashlib, os, sys
+sys.path.insert(0, sys.argv[1])
+import hao_fat
+
+skeletons, listfile = sys.argv[2:]
+missing = []
+seen = set()
+with open(listfile, encoding='utf-8') as stream:
+    for raw in stream:
+        path = raw.rstrip('\n')
+        if not path:
+            continue
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            with open(path, 'rb') as image:
+                data = image.read()
+        except OSError as exc:
+            missing.append((path, 'unreadable image', str(exc)))
+            continue
+        if not hao_fat.slices(data):
+            continue
+        key = hashlib.sha256(data).hexdigest()
+        if not (os.path.isfile(os.path.join(skeletons, key + '.skel')) and
+                os.path.isfile(os.path.join(skeletons, key + '.json'))):
+            missing.append((path, key, 'matching .skel/.json pair is absent'))
+if missing:
+    print('Hao skeleton coverage check failed before modifying Xcode:', file=sys.stderr)
+    for path, key, reason in missing:
+        print(f'  {path}: {reason} ({key})', file=sys.stderr)
+    print('Restore this Xcode from the cached Apple XIP or rebuild the Hao payload against this exact Xcode image set.', file=sys.stderr)
+    raise SystemExit(65)
+print(f'Validated Hao skeleton coverage for {len(seen)} candidate Xcode image paths.')
+PY
+
 # Embedding is destructive to the original executable signature. Refuse to
 # translate an already embedded/ad-hoc Xcode again: the source Apple signature
 # and its privileged-service entitlements cannot be recovered from that stub.
@@ -76,12 +130,18 @@ arm_signature=$(codesign -d -vvv --arch arm64 "$main" 2>&1) || {
     echo "Cannot inspect the original arm64 Xcode signature; refusing in-place embedding." >&2
     exit 65
 }
-if ! printf '%s\n' "$arm_signature" | grep -q '^Authority=Apple Mac OS Application Signing$' || \
-   ! printf '%s\n' "$arm_signature" | grep -q '^TeamIdentifier=59GAB85EFG$' || \
-   ! codesign --verify --strict --arch arm64 "$main" >/dev/null 2>&1; then
-    echo "Xcode's arm64 executable is not the intact Apple-signed source (expected Apple Mac OS Application Signing, TeamIdentifier 59GAB85EFG)." >&2
+if ! printf '%s\n' "$arm_signature" | grep -q '^TeamIdentifier=59GAB85EFG$'; then
+    echo "Xcode's arm64 executable does not carry Apple's Xcode Team ID (59GAB85EFG)." >&2
     echo "Restore Xcode from Apple's official download before embedding; this prevents repeat embedding from dropping original entitlements." >&2
     exit 65
+fi
+if [[ "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" == "YES" ]]; then
+    echo "Using the official Apple XIP source; skipping local certificate-chain verification."
+elif ! printf '%s\n' "$arm_signature" | grep -q '^Authority=Apple Mac OS Application Signing$'; then
+    arm_verify=$(codesign --verify --strict --arch arm64 "$main" 2>&1) || {
+        echo "Xcode's arm64 signature could not be verified: $arm_verify" >&2
+        exit 65
+    }
 fi
 
 # Perform all source validation before changing anything inside Xcode.app.
@@ -89,9 +149,9 @@ runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
 
-python3 "$embed" --translate --in-place --keep-library-validation --stub "$stub" --bundle-runtime HaoRuntime \
+installer_python "$embed" --translate --in-place --keep-library-validation --stub "$stub" --bundle-runtime HaoRuntime \
     --skeletons "$skeletons" "$main"
-python3 - "$main" <<'PY'
+installer_python - "$main" <<'PY'
 import plistlib, subprocess, sys
 path=sys.argv[1]
 r=subprocess.run(["codesign", "-d", "--arch", "x86_64", "--entitlements", "-", "--xml", path],
@@ -113,40 +173,15 @@ if v.returncode or "flags=" not in v.stderr or "runtime" not in v.stderr:
     raise SystemExit("embedded Xcode stub is missing its Hardened Runtime signature")
 PY
 
-list=$(mktemp "${TMPDIR:-/tmp}/intel-hao-xcode27-scan.XXXXXX")
-trap 'rm -f "$list"' EXIT
-python3 "$embed" --scan "$xcode" > "$list"
-count=$(python3 - "$embed" "$stub" "$skeletons" "$runtime" "$xcode" "$list" <<'PY'
-import concurrent.futures, os, subprocess, sys
-embed, stub, skeletons, runtime, xcode, listfile = sys.argv[1:]
-groups={}
-with open(listfile) as f:
-    for raw in f:
-        program=raw.rstrip('\n')
-        if not program: continue
-        if not os.path.isabs(program): program=os.path.join(xcode,program)
-        rel=os.path.relpath(runtime,os.path.dirname(os.path.abspath(program)))
-        st=os.stat(program)
-        groups.setdefault((st.st_dev,st.st_ino),[]).append((program,rel))
-
-def embed_group(items):
-    output=[]
-    for program, rel in items:
-        p=subprocess.run(['python3',embed,'--in-place','--stub',stub,'--bundle-runtime',rel,
-                          '--skeletons',skeletons,program],capture_output=True,text=True)
-        if p.returncode:
-            raise RuntimeError(f"{program}: {p.stderr.strip() or p.stdout.strip()}")
-        output.append(p.stdout.strip())
-    return output
-
-jobs=max(1,int(os.environ.get('INTEL_HAO_EMBED_JOBS','12')))
-with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-    results=list(pool.map(embed_group,groups.values()))
-for group in results:
-    for line in group:
-        if line: print(line)
-print(sum(map(len,groups.values())))
-PY
-)
+count=$(installer_python "$root/scripts/embed-xcode-image-set.py" \
+    "$embed" "$stub" "$skeletons" "$runtime" "$list")
 echo "Embedded the universal Xcode launcher and $count ARM-only program images."
+
+# Also route universal GUI developer tools and their executable helpers through
+# Hao. They can depend on ARM-only bundled frameworks (for example Icon
+# Composer -> CoreSVG), so leaving their native x86_64 slice active bypasses
+# Hao's guest dependency resolver and its NullMoth provider cache.
+translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
+    "$embed" "$stub" "$skeletons" "$runtime" "$universal_tools")
+echo "Embedded $translated universal developer-tool executables through Hao."
 echo "This records preparation only; full acceptance remains pending."

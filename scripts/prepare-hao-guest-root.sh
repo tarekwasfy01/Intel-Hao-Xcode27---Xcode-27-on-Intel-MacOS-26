@@ -8,7 +8,7 @@ src=${1:?usage: $0 MACLATOR_SYSROOT [OUTPUT_ROOT]}
 out=${2:-"${HOME}/Library/Application Support/Intel-Hao-Xcode27/guest-root"}
 main=$(find "$src" -type f -name 'dyld_shared_cache_arm64e' -print -quit)
 [[ -r "$main" ]] || { echo "No dyld_shared_cache_arm64e found in $src" >&2; exit 64; }
-src=$(dirname "$main")
+src=$(cd "$(dirname "$main")" && pwd -P)
 dest="$out/System/Cryptexes/OS/System/Library/dyld"
 mkdir -p "$dest"
 for f in "$src"/dyld_shared_cache_arm64e*; do
