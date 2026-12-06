@@ -6,7 +6,7 @@ An experimental installer for running **Xcode 27.2 (27B52)** through Hao on
 
 ## Download the latest signed installer:
 
-[https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/v0.2.0-alpha15/Intel-Hao-Xcode27-Installer-0.2.0-alpha15-DeveloperID.app.zip](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/v0.2.0-alpha15/Intel-Hao-Xcode27-Installer-0.2.0-alpha15-DeveloperID.pkg)
+https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/v0.2.0-alpha15/Intel-Hao-Xcode27-Installer-0.2.0-alpha15-DeveloperID.pkg
 
 ## Info
 
