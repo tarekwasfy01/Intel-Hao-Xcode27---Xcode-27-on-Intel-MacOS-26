@@ -1,0 +1,63 @@
+{
+ "name": "Cyberpunk 2077 (Steam, macOS)",
+ "bundle_ids": [
+  "com.cdprojektred.cyberpunk.steam"
+ ],
+ "translator": "arm2x86-g1037",
+ "match": {
+  "Contents/MacOS/Cyberpunk2077": "2a6ba5c2847759f7ed896b6bed7b36fe5a7990f75fe9f779383a62adb19d5a15",
+  "Contents/Frameworks/libBink2MacArm64.dylib": "fdc4b9cf72ae6b6c70b22361e33712a76f750c7e4231be238cae0cecf279c9cf",
+  "Contents/Frameworks/libGameServicesSteam.dylib": "56b89d01e9e3138fcb6036de7886e33bf758e22e834b1a2948a28c3f35ac4f5d",
+  "Contents/Frameworks/libREDGalaxy64.dylib": "5f565f36d1979de843885fff90901e01e4a5de77dbaf62327e3113c7d8685ea2",
+  "Contents/Frameworks/libsteam_api.dylib": "46d00ce19e951c1b6e95d8df4b63625ec3a03f927664fb993a7fa0396fd6b200"
+ },
+ "runtime_overrides": [
+  "identity.c",
+  "identity_gen.h"
+ ],
+ "env": {
+  "ARM2X86_HOT_LIST": "@recipe/hot.txt",
+  "ARM2X86_TIMEOUT_SCALE": "6"
+ },
+ "optmemo": "optmemo",
+ "relink": {
+  "export_dynamic": true,
+  "identifier": "com.cdprojektred.cyberpunk.steam"
+ },
+ "patches": [
+  {
+   "kind": "x86_zero_store_nop",
+   "function": "_fn_100037210",
+   "movabs_imm": "0x1074bf9d0",
+   "why": "registry clear kept from the qualified game build"
+  },
+  {
+   "kind": "arm64_word",
+   "address": "0x100037220",
+   "before": "3f0000f9",
+   "after": "1f2003d5",
+   "why": "the same store in the arm64 slice, so the interpreter fallback agrees"
+  }
+ ],
+ "layout": {
+  "container": "Cyberpunk 2077",
+  "link_siblings": true
+ },
+ "disk_gb": 40,
+ "note": "Launch the translated copy while Steam is running and signed in (it starts outside Steam, so add it to Steam as a non-Steam game or open it directly). The game data stays in the Steam folder; the copy reaches it through links.",
+ "runtime_dylib": {
+  "source": "game_runtime.m",
+  "name": "libnmarm-game.dylib",
+  "frameworks": [
+   "Foundation",
+   "AVFAudio"
+  ],
+  "why": "audio-thread stack restore, dlopen of the translated platform library, driver method cache: the three game-side libraries the qualified run injected",
+  "defines": {
+   "NM_STEAM_APPID": "1091500"
+  }
+ },
+ "mapped_dylibs": [
+  "libGameServicesSteam.dylib"
+ ]
+}

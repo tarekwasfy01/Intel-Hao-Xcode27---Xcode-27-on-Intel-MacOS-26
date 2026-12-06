@@ -1,0 +1,18 @@
+NullMoth ARM (nm-arm) - third-party components
+
+The licence texts below ship in the package's licenses/ folder and are installed to
+/Library/NullMoth/arm/licenses.
+
+llvm/        opt, llc, llvm-as and libLLVM from LLVM 22.1.8 (https://llvm.org), built for x86_64
+             with the X86 target only, unmodified. Apache License v2.0 with LLVM Exceptions
+             (licenses/LLVM-LICENSE.txt).
+
+lib/arm2x86/vendor/libc++.1.0.dylib
+             libc++ built for arm64 from the LLVM 22.1.8 sources. It is translated together with
+             each C++ program so that the program keeps its own standard-library data layout.
+             Apache License v2.0 with LLVM Exceptions (licenses/LLVM-LICENSE.txt).
+
+At translate time the package uses Apple's Xcode Command Line Tools already installed on the
+Mac (clang, ld, lipo, otool, dyld_info, llvm-objdump, codesign); none of them ship in this package.
+
+The rest of the package is NullMoth's own work, under the licence in LICENSE.

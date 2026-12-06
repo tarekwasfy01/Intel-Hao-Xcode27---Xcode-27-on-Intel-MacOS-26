@@ -1,0 +1,120 @@
+#!/bin/bash
+# nm-arm-cpu: choose the x86-64 code level for translated apps from the CPU's own feature flags (CPUID as the
+# kernel reports it through sysctl), never from the processor name. Prints one JSON object on stdout:
+#   {"vendor":..,"model":..,"features":[..],"target":"x86-64-v3"|"x86-64-v2"|null,"mattr":"+aes,+pclmul"|null,
+#    "source":"sysctl"|"sysctl+cpuid","ok":true|false,"why":"..","note":".."}
+# Exit 0 when a target was chosen, 1 when this Mac is refused.
+#
+# The gate:
+#   x86-64-v3 (+aes,+pclmul)  needs AVX AVX2 BMI1 BMI2 FMA F16C MOVBE LZCNT XSAVE AES PCLMUL
+#   x86-64-v2 (+aes,+pclmul)  needs SSE4.2 POPCNT AES PCLMUL
+#   otherwise refused. AES and PCLMUL are required at every level: the translator lowers the arm64 crypto
+#   instructions (AESE/AESD/PMULL) to them, and the code generator is always run with +aes,+pclmul.
+#
+# Only instruction-set flags decide, never the vendor or the name, so Intel and AMD are treated alike. On AMD the
+# kernel may spell LZCNT as ABM. When any of the three sysctl feature keys is missing or empty (patched kernels on
+# non-Apple hardware), that key is read from CPUID directly by nm-arm-cpuid instead.
+#
+# What the system REPORTS is the truth: a hypervisor or kernel that hides a feature makes code using it fault, so
+# hidden features count as absent. When that looks like the reason for a lower level (a hypervisor flag is set, or
+# the processor name says it should have them), the answer says so ("note" when a level was still chosen, "why"
+# when refused).
+#
+# Testing: NM_ARM_SYSCTL_DIR=<dir> reads <dir>/<sysctl name> files instead of calling sysctl, and <dir>/cpuid
+# instead of running nm-arm-cpuid.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+rd() {   # rd <sysctl name> -> value or empty
+  if [ -n "${NM_ARM_SYSCTL_DIR:-}" ]; then
+    [ -f "$NM_ARM_SYSCTL_DIR/$1" ] && cat "$NM_ARM_SYSCTL_DIR/$1"
+  else
+    /usr/sbin/sysctl -n "$1" 2>/dev/null
+  fi
+}
+
+jstr() {  # JSON string escape (the inputs are sysctl text: no control characters beyond tab/newline)
+  local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\n'/ }
+  printf '"%s"' "$s"
+}
+
+vendor=$(rd machdep.cpu.vendor)
+model=$(rd machdep.cpu.brand_string)
+arm64=$(rd hw.optional.arm64)
+f1=$(rd machdep.cpu.features); f7=$(rd machdep.cpu.leaf7_features); fx=$(rd machdep.cpu.extfeatures)
+source=sysctl
+if [ "$arm64" != "1" ] && { [ -z "${f1// /}" ] || [ -z "${f7// /}" ] || [ -z "${fx// /}" ]; }; then
+  if [ -n "${NM_ARM_SYSCTL_DIR:-}" ]; then
+    cid=$([ -f "$NM_ARM_SYSCTL_DIR/cpuid" ] && cat "$NM_ARM_SYSCTL_DIR/cpuid")
+  else
+    cid=$([ -x "$HERE/nm-arm-cpuid" ] && "$HERE/nm-arm-cpuid" 2>/dev/null)
+  fi
+  if [ -n "$cid" ]; then
+    c1=$(printf '%s\n' "$cid" | /usr/bin/sed -n 's/^features: *//p')
+    c7=$(printf '%s\n' "$cid" | /usr/bin/sed -n 's/^leaf7: *//p')
+    cx=$(printf '%s\n' "$cid" | /usr/bin/sed -n 's/^ext: *//p')
+    [ -z "${f1// /}" ] && { f1=$c1; source=sysctl+cpuid; }
+    [ -z "${f7// /}" ] && { f7=$c7; source=sysctl+cpuid; }
+    [ -z "${fx// /}" ] && { fx=$cx; source=sysctl+cpuid; }
+  fi
+fi
+feat="$f1 $f7 $fx"
+
+# Normalise the kernel's spellings to the names used by the gate.
+have=" "
+for f in $feat; do
+  case $f in
+    AVX1.0) f=AVX ;;
+    PCLMULQDQ) f=PCLMUL ;;
+    ABM) f=LZCNT ;;
+  esac
+  case " $have " in *" $f "*) ;; *) have="$have$f " ;; esac
+done
+has() { case "$have" in *" $1 "*) return 0 ;; esac; return 1; }
+
+V3="AVX AVX2 BMI1 BMI2 FMA F16C MOVBE LZCNT XSAVE AES PCLMUL"
+V2="SSE4.2 POPCNT AES PCLMUL"
+missing() { local m=""; for x in "$@"; do has "$x" || m="$m $x"; done; echo "${m# }"; }
+
+target=null; mattr=null; ok=false; why=""; note=""
+masked=""
+if has VMM; then
+  masked=vm
+else
+  case "$model" in *Ryzen*|*EPYC*|*Threadripper*) masked=name ;; esac
+fi
+hint() {  # hint <missing list>
+  [ -n "$masked" ] || return 0
+  printf 'This system reports a processor without %s; if it runs in a virtual machine, enable CPU passthrough (host CPU model) so the real features are visible.' "$1"
+}
+if [ "$arm64" = "1" ]; then
+  why="This Mac has an Apple processor: arm64 apps already run natively, nothing to translate."
+elif [ -z "${feat// /}" ]; then
+  why="Could not read this Mac's processor features (sysctl machdep.cpu.*), so no code level can be chosen safely."
+else
+  m3=$(missing $V3); m2=$(missing $V2)
+  if [ -z "$m3" ]; then
+    target='"x86-64-v3"'; mattr='"+aes,+pclmul"'; ok=true
+  elif [ -z "$m2" ]; then
+    target='"x86-64-v2"'; mattr='"+aes,+pclmul"'; ok=true
+    note=$(hint "$m3")
+  else
+    case " $m2 " in
+      *" AES "*|*" PCLMUL "*)
+        why="This Mac's processor lacks AES instructions that translated apps need (missing: $m2); the 2.7 driver itself is unaffected." ;;
+      *)
+        why="This Mac's processor lacks instructions that translated apps need (missing: $m2); the 2.7 driver itself is unaffected." ;;
+    esac
+    h=$(hint "$m2"); [ -n "$h" ] && why="$why $h"
+  fi
+fi
+
+# Report the gate-relevant features in a fixed order (what the decision was made from), not the whole CPUID dump.
+list=""
+for x in SSE4.2 POPCNT AES PCLMUL AVX AVX2 BMI1 BMI2 FMA F16C MOVBE LZCNT XSAVE; do
+  has "$x" && list="$list${list:+,}\"$x\""
+done
+[ -n "$why" ] && whyj=$(jstr "$why") || whyj='""'
+printf '{"vendor":%s,"model":%s,"features":[%s],"source":"%s","target":%s,"mattr":%s,"ok":%s,"why":%s,"note":%s}\n' \
+  "$(jstr "$vendor")" "$(jstr "$model")" "$list" "$source" "$target" "$mattr" "$ok" "$whyj" "$(jstr "$note")"
+[ "$ok" = true ]

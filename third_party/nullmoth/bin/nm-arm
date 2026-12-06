@@ -1,0 +1,111 @@
+#!/bin/bash
+# nm-arm: run arm64-only Mac apps on an Intel Mac by translating them ahead of time.
+#
+#   nm-arm check                              one JSON object: CPU, chosen target, prerequisites, ok, why
+#   nm-arm translate <App.app> [--jobs N]     JSON progress lines; result in ~/Applications/NullMoth ARM/
+#   nm-arm list                               one JSON object: the translated apps this user has
+#   nm-arm remove <App>                       deletes only a translated copy nm-arm made (by manifest)
+#   nm-arm logs                               prints the log directory
+#   nm-arm version                            prints the package version
+#
+# `check` is answered by this script alone so that it works before the Xcode Command Line Tools exist
+# (it must never trigger their install prompt). Everything else runs nm_arm.py under the Command Line
+# Tools' python3.
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  t=$(readlink "$self"); case $t in /*) self=$t ;; *) self=$(dirname "$self")/$t ;; esac
+done
+ROOT=$(cd "$(dirname "$self")/.." && pwd)
+VERSION=$(cat "$ROOT/VERSION" 2>/dev/null || echo unknown)
+
+jstr() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\n'/ }; printf '"%s"' "$s"; }
+
+# The developer directory, without ever running a tool that could pop up the install dialog.
+devdir() {
+  local d
+  d=$(/usr/bin/xcode-select -p 2>/dev/null) || return 1
+  [ -n "$d" ] && [ -d "$d" ] || return 1
+  printf '%s' "$d"
+}
+
+# A python3 >= 3.9 from the developer directory (Command Line Tools or Xcode).
+find_python() {
+  local d p v
+  d=$(devdir) || return 1
+  for p in "$d/usr/bin/python3" "$d/Library/Frameworks/Python3.framework/Versions/Current/bin/python3"; do
+    [ -x "$p" ] || continue
+    v=$("$p" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]) if sys.version_info >= (3, 9) else sys.exit(1)' 2>/dev/null) || continue
+    PY=$p; PYVER=$v; return 0
+  done
+  return 1
+}
+
+cmd_check() {
+  local cpu cpu_ok=false dev="" clt=false py=false pyp="" pyv="" llvm=false llvmv="" tools_missing="" why="" ok=false t
+  cpu=$("$ROOT/bin/nm-arm-cpu") && cpu_ok=true
+  if dev=$(devdir); then
+    clt=true
+    if find_python; then py=true; pyp=$PY; pyv=$PYVER; fi
+    for t in clang lipo otool dyld_info llvm-objdump c++filt codesign_allocate; do
+      /usr/bin/xcrun -f "$t" >/dev/null 2>&1 || tools_missing="$tools_missing $t"
+    done
+  else
+    tools_missing=" clang lipo otool dyld_info llvm-objdump c++filt codesign_allocate"
+  fi
+  if llvmv=$("$ROOT/llvm/bin/llc" --version 2>/dev/null | /usr/bin/awk '/LLVM version/ {print $3; exit}') && [ -n "$llvmv" ]; then
+    llvm=true
+  fi
+  tools_missing=${tools_missing# }
+  # The first unmet requirement, in the order a user can act on it.
+  if [ "$cpu_ok" != true ]; then
+    why=$(printf '%s' "$cpu" | /usr/bin/sed -n 's/.*"why":"\(.*\)","note":.*/\1/p')
+  elif [ "$clt" != true ]; then
+    why="The Xcode Command Line Tools are not installed. Install them (xcode-select --install), then check again."
+  elif [ "$py" != true ]; then
+    why="The Command Line Tools at $dev have no usable python3 (3.9 or newer). Reinstall them (xcode-select --install)."
+  elif [ -n "$tools_missing" ]; then
+    why="The Command Line Tools at $dev are missing: $tools_missing. Update them (Software Update, or xcode-select --install)."
+  elif [ "$llvm" != true ]; then
+    why="The translator's code generator in $ROOT/llvm does not run. Reinstall the NullMoth ARM package."
+  else
+    ok=true
+  fi
+  # Re-shape the CPU object: {vendor, model, features} under "cpu"; target and mattr at the top level.
+  local vendor model features target mattr
+  vendor=$(printf '%s' "$cpu" | /usr/bin/sed -n 's/.*"vendor":\("[^"]*"\).*/\1/p')
+  model=$(printf '%s' "$cpu" | /usr/bin/sed -n 's/.*"model":\("[^"]*"\).*/\1/p')
+  features=$(printf '%s' "$cpu" | /usr/bin/sed -n 's/.*"features":\(\[[^]]*\]\).*/\1/p')
+  target=$(printf '%s' "$cpu" | /usr/bin/sed -nE 's/.*"target":(null|"[^"]*").*/\1/p')
+  mattr=$(printf '%s' "$cpu" | /usr/bin/sed -nE 's/.*"mattr":(null|"[^"]*").*/\1/p')
+  local source note
+  source=$(printf '%s' "$cpu" | /usr/bin/sed -nE 's/.*"source":("[^"]*").*/\1/p')
+  note=$(printf '%s' "$cpu" | /usr/bin/sed -nE 's/.*"note":("[^"]*")}$/\1/p')
+  printf '{"version":%s,"cpu":{"vendor":%s,"model":%s,"features":%s,"source":%s},"target":%s,"mattr":%s,"note":%s,' \
+    "$(jstr "$VERSION")" "${vendor:-\"\"}" "${model:-\"\"}" "${features:-[]}" "${source:-\"\"}" "${target:-null}" "${mattr:-null}" "${note:-\"\"}"
+  printf '"prerequisites":{"xcode_clt":{"present":%s,"path":%s},"python3":{"usable":%s,"path":%s,"version":%s},' \
+    "$clt" "$(jstr "$dev")" "$py" "$(jstr "$pyp")" "$(jstr "$pyv")"
+  printf '"tools":{"missing":[%s]},"llvm":{"usable":%s,"version":%s}},"ok":%s,"why":%s}\n' \
+    "$(for t in $tools_missing; do printf '"%s",' "$t"; done | /usr/bin/sed 's/,$//')" \
+    "$llvm" "$(jstr "$llvmv")" "$ok" "$(jstr "$why")"
+  [ "$ok" = true ]
+}
+
+case "${1:-}" in
+  check) cmd_check ;;
+  version|--version) echo "$VERSION" ;;
+  translate|list|remove|logs)
+    if ! find_python; then
+      if [ "$1" = translate ]; then
+        printf '{"stage":"error","pct":0,"msg":%s}\n' \
+          "$(jstr "The Xcode Command Line Tools (with python3 3.9 or newer) are required. Install them with xcode-select --install.")"
+      else
+        echo "nm-arm: the Xcode Command Line Tools (python3 3.9 or newer) are required: xcode-select --install" >&2
+      fi
+      exit 4
+    fi
+    exec "$PY" -I -X "pycache_prefix=$HOME/Library/Caches/NullMoth/arm/pycache" "$ROOT/lib/nm_arm.py" --root "$ROOT" --python "$PY" "$@" ;;
+  ""|-h|--help|help) /usr/bin/sed -n '2,10p' "$0" | /usr/bin/sed 's/^# \{0,1\}//'; [ -n "${1:-}" ] ;;
+  *) echo "nm-arm: unknown command '$1' (try: nm-arm help)" >&2; exit 2 ;;
+esac
