@@ -3,7 +3,7 @@
 An experimental installer for running **Xcode 27.2 (27B52)** through Hao on
 **Intel macOS Tahoe 26.7.4 (25G424)**.
 
-[Download the latest signed installer](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/latest).
+[Download the latest signed installer]([https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/latest](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/v0.2.0-alpha15/Intel-Hao-Xcode27-Installer-0.2.0-alpha15-DeveloperID.app.zip)).
 Install the PKG, open **Intel-Hao-Xcode27 Installer**, then choose
 **Install & Resume**. Review Apple's Xcode and SDK Agreement when prompted.
 After setup, open **Xcode 27 via Hao** from Applications.
