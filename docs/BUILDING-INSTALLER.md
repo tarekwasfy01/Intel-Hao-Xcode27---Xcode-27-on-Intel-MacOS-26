@@ -26,7 +26,7 @@ The build produces these layers:
    during this step. `build-hao-release.sh` builds directly from the integrated
    Hao tree and produces skeletons for the main application, ARM-only tools,
    and any original universal tools found in `Xcode/Contents/Applications`.
-5. The app embeds `third_party/nullmoth` as an optional translation payload,
+5. The app embeds `source/nullmoth` as an optional translation payload,
    plus `prepare-nullmoth-provider.sh` for building hash-bound runtime dylib
    providers that Hao prefers for app-domain guest libraries and can consume
    after a native dependency load fails.
@@ -102,7 +102,7 @@ printf '%s  %s\n' "$HAO_SHA256" "$HAO_ARCHIVE" | shasum -a 256 --check
 
 To build a fresh local Hao payload instead, use an untouched copy of the
 pinned Xcode release on the matching Intel Tahoe host. The source at
-`third_party/hao-runtime` already includes the project changes. Each build
+`source/hao-runtime` already includes the project changes. Each build
 uses a temporary source copy, so it does not depend on prior build files.
 
 ```sh
@@ -220,7 +220,7 @@ Start from a branch and keep the fix at the layer that owns the failure:
 | --- | --- |
 | Installer window, tunnel setup, Keychain behavior | `installer/InstallerApp.swift` |
 | Install/resume sequence, authorization, checkpoint recovery | `scripts/install.sh` and the specific script it invokes |
-| Hao import, JIT, AppKit, or Swift runtime fault | integrated source in `third_party/hao-runtime/` |
+| Hao import, JIT, AppKit, or Swift runtime fault | integrated source in `source/hao-runtime/` |
 | Wrong host/Xcode/cache accepted | `releases/prebuilt-tahoe.json` and validators; preserve strict identity checks |
 | MCP protocol, selected-root boundary, tool filtering | `third_party/local-workspace-mcp-upstream/` |
 | OpenAI tunnel-client setup | `third_party/openai-tunnel-client/` and the tunnel methods in `installer/InstallerApp.swift` |

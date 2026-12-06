@@ -5,7 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 xcode=${XCODE_APP_PATH:-}
 [[ -d "$xcode" ]] || { echo "Set XCODE_APP_PATH to the exact Xcode app for this release." >&2; exit 64; }
-vendored_source="${HAO_SOURCE_DIR:-"$root/third_party/hao-runtime"}"
+vendored_source="${HAO_SOURCE_DIR:-"$root/source/hao-runtime"}"
 base_commit=$(tr -d '\r\n' < "$root/patches/hao-runtime/BASE_COMMIT")
 out=${HAO_RELEASE_STAGE:-"$root/dist/prebuilt-tahoe"}
 jobs=${JOBS:-$(/usr/sbin/sysctl -n hw.ncpu)}

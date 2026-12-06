@@ -206,7 +206,7 @@ machine before making any system-state claim.
 - **Observed:** All 17 shell scripts packaged in Preview 18 passed `bash -n`,
   as did the PKG postinstall script. The package payload contains the pinned
   `ipsw` and `xcodes` helpers; source and package checksum checks passed.
-- **Observed:** The mixed source archive contains `third_party/hao-runtime`,
+- **Observed:** The mixed source archive contains `source/hao-runtime`,
   including its license/notice and source tree. The handoff README now renders
   the version from the actual package name. The handoff builder derives the
   version from an explicit package argument or selects the newest local PKG,

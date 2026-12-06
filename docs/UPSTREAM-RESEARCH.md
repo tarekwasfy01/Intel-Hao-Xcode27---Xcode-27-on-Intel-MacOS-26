@@ -9,7 +9,7 @@ into Hao or that Xcode 27 on macOS 26 will work.
 
 Upstream: [lythka/hao-runtime](https://github.com/lythka/hao-runtime), pinned
 here at `f3abab48c2a6022c2bd1a24aede6ba42fdb7076e`. The pristine source lives
-in `third_party/hao-runtime/`; `patches/hao-runtime/xcode27-tahoe.patch` holds
+in `source/hao-runtime/`; `patches/hao-runtime/xcode27-tahoe.patch` holds
 our separate target-specific changes.
 
 The upstream describes an ARM64/ARM64e-on-Intel runtime with a Mach-O loader,
@@ -69,13 +69,13 @@ alpha; review its current license before incorporating code or artifacts.
 ## NullMoth / LLVM translator experiments
 
 The bundled source and prebuilt x86_64 LLVM tools are under
-`third_party/nullmoth` and are copied into the installer app as
+`source/nullmoth` and are copied into the installer app as
 `InstallerPayload/upstream/nullmoth`. This is a separate NullMoth translator,
 not part of Hao's cache/runtime. Its license is PolyForm Noncommercial 1.0.0;
 the bundle is suitable only where those terms permit the intended use.
 
 This repository now carries a small local source adaptation in
-`third_party/nullmoth/lib/arm2x86/interp/host_facts.c`: `a64_is_rf_callee` is
+`source/nullmoth/lib/arm2x86/interp/host_facts.c`: `a64_is_rf_callee` is
 strong and image-local instead of weak-coalesced. Separate translated dylibs
 have distinct return-fallthrough tables; routing this predicate through one
 process-global weak symbol could consult the wrong provider. This local delta

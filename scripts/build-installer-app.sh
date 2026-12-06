@@ -124,7 +124,7 @@ if [[ -n "$python_archive" ]]; then
     /usr/bin/tar -xzf "$python_archive" -C "$python_runtime"
     [[ -x "$python_runtime/python/bin/python3" ]] || { echo "Portable Python is missing its interpreter." >&2; exit 69; }
 fi
-nullmoth="$root/third_party/nullmoth"
+nullmoth="$root/source/nullmoth"
 if [[ -d "$nullmoth" ]]; then
     mkdir -p "$resources/InstallerPayload/upstream/nullmoth"
     ditto "$nullmoth" "$resources/InstallerPayload/upstream/nullmoth" \
@@ -136,7 +136,7 @@ else
 fi
 mkdir -p "$resources/InstallerPayload/src"
 cp "$root/src/nullmoth-abi-compat.c" "$resources/InstallerPayload/src/nullmoth-abi-compat.c"
-hao_source=${HAO_SOURCE_DIR:-"$root/third_party/hao-runtime"}
+hao_source=${HAO_SOURCE_DIR:-"$root/source/hao-runtime"}
 for file in nullmoth_exports.c nullmoth_exports.h; do
     [[ -f "$hao_source/src/$file" ]] || {
         echo "Build the patched Hao source first: missing $hao_source/src/$file" >&2

@@ -21,13 +21,16 @@ experimental. See the [status matrix](docs/STATUS.md).
 
 ## One repository
 
+See [Source and licenses](SOURCE.md) for direct links to the used source
+trees, their build entry points, original license texts, and notices.
+
 | Directory | Source and entry point |
 | --- | --- |
 | [installer/](installer/) | Swift installer UI, progress display, authorization, and release updates |
 | [scripts/](scripts/) | Installer phases, Hao payload builder, launch, translation, and packaging |
 | [src/](src/) | Intel launcher and NullMoth ABI compatibility code |
-| [third_party/hao-runtime/](third_party/hao-runtime/) | Complete Hao tree with our Tahoe changes already applied, including the NullMoth provider bridge |
-| [third_party/nullmoth/](third_party/nullmoth/) | Editable NullMoth ARM 2.7.0 translator and interpreter sources used by this installer, plus locally pinned LLVM tools |
+| [source/hao-runtime/](source/hao-runtime/) | Complete Hao tree with our Tahoe changes already applied, including the NullMoth provider bridge |
+| [source/nullmoth/](source/nullmoth/) | Editable NullMoth ARM 2.7.0 translator and interpreter sources used by this installer, plus locally pinned LLVM tools |
 | [third_party/](third_party/) | Source and licenses for the optional Workspace MCP and tunnel helpers |
 | [releases/](releases/) | Exact build identities, release URLs, and checksums for downloadable dependencies |
 
@@ -49,6 +52,6 @@ tool dependencies, and generated builds are kept outside the source tree.
 - [Installer flow and recovery](docs/INSTALLER-FLOW.md)
 - [Technical guide and diagnosis](docs/TECHNICAL-GUIDE.md)
 - [Hao integration](docs/HAO-INTEGRATION.md)
-- [NullMoth integration and source provenance](third_party/nullmoth/UPSTREAM.md)
+- [NullMoth integration and source provenance](source/nullmoth/UPSTREAM.md)
 - [Licenses and distribution terms](docs/LICENSING.md)
 - [Contributing](CONTRIBUTING.md)

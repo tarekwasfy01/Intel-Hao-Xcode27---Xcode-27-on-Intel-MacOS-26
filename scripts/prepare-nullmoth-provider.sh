@@ -14,7 +14,7 @@ source="$(installer_python -c 'import os,sys; print(os.path.realpath(sys.argv[1]
 payload=${INTEL_HAO_NULLMOTH_PAYLOAD:-}
 if [[ -z "$payload" ]]; then
     if [[ -d "$root/upstream/nullmoth" ]]; then payload="$root/upstream/nullmoth"
-    elif [[ -d "$root/third_party/nullmoth" ]]; then payload="$root/third_party/nullmoth"
+    elif [[ -d "$root/source/nullmoth" ]]; then payload="$root/source/nullmoth"
     else payload="$root/nullmoth"; fi
 fi
 translator="$payload/lib/arm2x86/xlat2.py"
@@ -222,7 +222,7 @@ open(sys.argv[2], 'w').write(''.join(name + '\n' for name in names))
 PY
 export_source="$root/src"
 if [[ ! -f "$export_source/nullmoth_exports.c" ]]; then
-    export_source="${HAO_SOURCE_DIR:-"$root/third_party/hao-runtime"}/src"
+    export_source="${HAO_SOURCE_DIR:-"$root/source/hao-runtime"}/src"
 fi
 "$clang" -arch x86_64 -isysroot "$sdk" -mmacosx-version-min=26.0 \
     -I"$export_source" "$export_source/nullmoth_exports.c" \

@@ -4,7 +4,7 @@
 
 Original installer, launcher and documentation code is MIT-licensed. The
 complete Hao source with the Tahoe changes applied is vendored under
-`third_party/hao-runtime/` at the commit in `patches/hao-runtime/BASE_COMMIT`.
+`source/hao-runtime/` at the commit in `patches/hao-runtime/BASE_COMMIT`.
 Hao is MIT-licensed; its upstream `LICENSE`, `NOTICE.md`, and attribution are
 preserved beside the source. The original Tahoe integration diff is retained
 at `patches/hao-runtime/xcode27-tahoe.patch` for provenance. The vendored
@@ -54,7 +54,7 @@ license](https://github.com/XcodesOrg/xcodes/blob/main/LICENSE) and the
 ## NullMoth translator
 
 This preview includes NullMoth ARM 2.7.0 source and its x86_64 LLVM tools under
-`third_party/nullmoth`, copied into the installer app. The upstream project
+`source/nullmoth`, copied into the installer app. The upstream project
 describes ARM app translation as experimental; this integration is separately
 experimental and limited to the Simulator host-tool experiment. NullMoth is
 under PolyForm Noncommercial License 1.0.0; the bundled `LICENSE`, `NOTICE`,

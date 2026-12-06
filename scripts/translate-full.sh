@@ -10,8 +10,8 @@ if [[ -n "${INTEL_HAO_NULLMOTH_PAYLOAD:-}" ]]; then
     payload=$INTEL_HAO_NULLMOTH_PAYLOAD
 elif [[ -d "$root/upstream/nullmoth" ]]; then
     payload="$root/upstream/nullmoth"
-elif [[ -d "$root/third_party/nullmoth" ]]; then
-    payload="$root/third_party/nullmoth"
+elif [[ -d "$root/source/nullmoth" ]]; then
+    payload="$root/source/nullmoth"
 else
     payload="$root/nullmoth"
 fi

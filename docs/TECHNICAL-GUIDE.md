@@ -64,7 +64,7 @@ Embedding changes the bundle and its original Apple signature state; keep the
 Apple XIP available as the restoration source. The installer does not create
 a second full Xcode bundle backup.
 
-The complete Hao tree under `third_party/hao-runtime/` includes the
+The complete Hao tree under `source/hao-runtime/` includes the
 project-specific changes and keeps the upstream `LICENSE` and `NOTICE.md`.
 The original patch records the delta used for the pinned payload. Maintain
 runtime changes directly in the integrated tree. The installer uses a

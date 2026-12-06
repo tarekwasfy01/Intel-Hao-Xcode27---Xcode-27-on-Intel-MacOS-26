@@ -8,7 +8,7 @@ in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md#2-what-the-runtime-does) and its
 
 ## Source and provenance
 
-The complete source used by the Hao build is in `third_party/hao-runtime/`.
+The complete source used by the Hao build is in `source/hao-runtime/`.
 It starts from upstream commit `f3abab48c2a6022c2bd1a24aede6ba42fdb7076e`
 and includes the Xcode/Tahoe changes in place. The original integration diff
 remains at `patches/hao-runtime/xcode27-tahoe.patch` to identify the published
