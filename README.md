@@ -1,6 +1,6 @@
 # Intel-Hao-Xcode27
 
-# Building and compiling iOS and MacOS Builds is Working!
+# Building and Compiling iOS and MacOS Builds is Working!
 
 An experimental, source-available project for launching **Xcode 27.2 (27B52)** on an **Intel Mac running macOS Tahoe 26.7.4 (25G424)** with the Hao ARM compatibility runtime. The current evidence supports a narrow prototype, not a general Xcode-on-Intel port.
 
