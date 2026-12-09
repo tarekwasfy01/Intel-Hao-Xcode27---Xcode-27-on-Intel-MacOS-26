@@ -62,7 +62,7 @@ class ReleaseTests(unittest.TestCase):
         self.save()
 
     def aot_file(self, identity, code, version=r.AOT_VERSION, kind=1, hash_type=2, code_id=bytes.fromhex('c0' * 20) + bytes(12), cpu=0x3):
-        """An AOT cache of the fixture guest: format v8, bound to a (made up) SHA-256 cdhash, translated for aes,pclmul."""
+        """An AOT cache of the fixture guest: format v10, bound to a (made up) SHA-256 cdhash, translated for aes,pclmul."""
         return r.AOT.pack(b'HAOAOT2\0', version, r.AOT.size, bytes.fromhex('2' * 32), bytes.fromhex('1' * 32), 4096,
                           identity['guest_id'], 0, 0, len(code), r.AOT.size + len(code), r.hao_ifunit.hash64(code),
                           kind, hash_type, code_id, cpu) + code
@@ -235,8 +235,75 @@ class ReleaseTests(unittest.TestCase):
         self.rebind_aot(kind=2, hash_type=0, code_id=bytes.fromhex('ab' * 32))
         with self.assertRaisesRegex(r.Invalid, 'not bound to a signed guest'): r.validate(self.bundle)
 
+    def add_mapped(self):
+        # Bounded envelope fixture; executable/signature admission is tested by
+        # the native mapped-aot suite, not this offline inventory test.
+        identity = r.macho(self.guest, r.hao_fat.CPU_ARM64)
+        code = bytes(17)
+        h = list(r.AOT.unpack(self.aot_file(identity, code)[:r.AOT.size]))
+        h[7] = 1; h[10] += 8
+        legacy = r.AOT.pack(*h) + struct.pack('<II', 0, 16) + code
+        self.add(self.aot_name, legacy)
+        self.packages['aot']['guests'][self.aot_name]['header'] = r.aot_identity(self.generated / self.aot_name)
+        data = bytearray(8192 + 32)
+        struct.pack_into('<8I', data, 0, 0xfeedfacf, 0x01000007, 3, 8, 4, 232, 0, 0)
+        struct.pack_into('<4I', data, 248, 0x1d, 16, 8192, 32)
+        lo = 8192 - r.AOT.size - 8 - 16
+        struct.pack_into('<8s4I6Q', data, 512, b'HAOMAP9\0', 9, 72, 1, 1, 4096, 4104, lo, len(legacy), 8192, 1)
+        # Signature starts on the page after text, even for one instruction byte.
+        data.extend(bytes(4096))
+        struct.pack_into('<4I', data, 248, 0x1d, 16, 12288, 32)
+        data[lo:lo + len(legacy)] = legacy
+        mapped, pin = r.mapped_companions(self.aot_name)
+        self.add(mapped, data); self.add(pin, hashlib.sha256(data).digest())
+        self.save()
+        return mapped, pin
+
+    def test_mapped_pair_materialized(self):
+        mapped, pin = self.add_mapped()
+        self.assertEqual(self.preflight()['aot_caches'], 1)
+        r.materialize(self.bundle, self.base / 'staged', self.generated)
+        self.assertEqual((self.base / 'staged' / pin).read_bytes().hex(), r.sha(self.generated / mapped))
+
+    def test_mapped_orphan_rejected(self):
+        mapped, pin = self.add_mapped()
+        del self.packages['aot']['files'][pin]; self.save()
+        with self.assertRaisesRegex(r.Invalid, 'incomplete mapped AOT pair'): self.preflight()
+
+    def test_mapped_bad_pin_rejected(self):
+        mapped, pin = self.add_mapped()
+        self.add(pin, bytes(32)); self.save()
+        with self.assertRaisesRegex(r.Invalid, 'mapped AOT digest mismatch'): self.preflight()
+
+    def test_mapped_wrong_identity_rejected_even_with_new_pin(self):
+        mapped, pin = self.add_mapped()
+        data = bytearray((self.generated / mapped).read_bytes())
+        lo = struct.unpack_from('<Q', data, 552)[0]
+        data[lo + 32:lo + 48] = bytes(16)
+        self.add(mapped, data); self.add(pin, hashlib.sha256(data).digest()); self.save()
+        with self.assertRaisesRegex(r.Invalid, 'mapped AOT identity mismatch'): self.preflight()
+
+    def test_mapped_out_of_bounds_rejected(self):
+        mapped, pin = self.add_mapped()
+        data = bytearray((self.generated / mapped).read_bytes())
+        struct.pack_into('<Q', data, 552, 2**64 - 8)
+        self.add(mapped, data); self.add(pin, hashlib.sha256(data).digest()); self.save()
+        with self.assertRaisesRegex(r.Invalid, 'mapped AOT extents'): self.preflight()
+
+    def test_retired_metadata_companion_rejected(self):
+        # Prebuilt Swift metadata ships only in the cache family's guest region: a UUID.swmd
+        # companion is no payload file any more.
+        name = self.aot_name[:-4] + '.swmd'
+        with self.assertRaisesRegex(r.Invalid, 'unrecognized payload file'): r.role_for(name)
+        data = b'HAOSWMD\0' + bytes(120)
+        (self.generated / name).parent.mkdir(parents=True, exist_ok=True); (self.generated / name).write_bytes(data)
+        self.packages['aot']['files'][name] = dict(sha256=hashlib.sha256(data).hexdigest(), size=len(data), mode=0o644,
+                                                   delivery='generate-locally')
+        self.save()
+        with self.assertRaises(r.Invalid): self.preflight()
+
     def test_old_aot_versions_rejected(self):
-        for version in (5, 6, 7):
+        for version in (5, 6, 7, 8, 9):
             self.packages['aot']['format_version'] = r.AOT_VERSION
             self.add(self.aot_name, self.aot_file(r.macho(self.guest, r.hao_fat.CPU_ARM64), bytes(16), version=version)); self.save()
             with self.assertRaisesRegex(r.Invalid, 'unsupported AOT format'): self.preflight()

@@ -125,6 +125,7 @@ static uint64_t facts_generation(void)
     uint64_t g = (epoch / 2 + hao_image_generation() + __atomic_load_n(&defs_ready, __ATOMIC_ACQUIRE)) & FACTS_GEN_MASK;
     return g ? g : 1;
 }
+uint64_t walk_memo_generation(void) { return facts_generation(); }
 /* An image's install name (LC_ID_DYLIB) and LC_UUID; NULL for one without both. */
 static const char *header_identity(const struct mach_header *header, uint64_t uuid[2])
 {
@@ -256,7 +257,7 @@ static unsigned char *unhex(const char *t, size_t *n)
     return out;
 }
 
-static void load_fixture_from(const char *path);
+static __attribute__((noinline, cold)) void load_fixture_from(const char *path);
 static void load_fixture(void)
 {
     if (__atomic_load_n(&fixture_loaded, __ATOMIC_ACQUIRE)) return;
@@ -584,10 +585,7 @@ int walk_fact_key(const char *s, uint64_t n, char *out, uint64_t cap)
 
 static bool peek(uint64_t address, void *out, size_t size)
 {
-    mach_vm_size_t got = 0;
-    return address >= 4096 && address <= UINT64_MAX - size &&
-        mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS &&
-        got == size;
+    return address >= 4096 && address <= UINT64_MAX - size && hao_read_guarded(address, out, size);
 }
 static bool guest_addr(uint64_t a) { return hao_image_for_addr(a) != NULL; }
 /* An address in a native image dyld loaded: not the heap, not a guest image. */
@@ -912,9 +910,16 @@ static char verdict_of(const char *t)
     return !strcmp(t, "SAME") ? WALK_FACT_SAME : !strcmp(t, "DYNAMIC") ? WALK_FACT_DYNAMIC :
            !strcmp(t, "CONVERT") ? WALK_FACT_CONVERT : WALK_FACT_REFUSE;
 }
-static void load_guest_fixture(void)
+/* Out of line, as fact_find below: fact_lookup runs for every node of every value walk, and their
+ * line and key buffers inlined made its frame ~10 KB, a stack probe (___chkstk_darwin) per call. */
+static __attribute__((noinline, cold)) void load_guest_fixture_slow(void);
+static inline void load_guest_fixture(void)
 {
     if (__atomic_load_n(&guest_fixture_loaded, __ATOMIC_ACQUIRE)) return;
+    load_guest_fixture_slow();
+}
+static void load_guest_fixture_slow(void)
+{
     hao_crit_enter(); pthread_mutex_lock(&lock);
     const char *path = hao_opt.swift_guest_facts;
     if (!guest_fixture_loaded && hao_test_switches && path[0]) {
@@ -1290,7 +1295,7 @@ static bool in_cache_data(uint64_t t)
 }
 /* TYPE met with answer ROW; KEY its table key when the caller has it. Once
  * per metadata: a lock-free check, then the claim under the table's lock. */
-static void key_met(const void *type, const char *key, int row)
+static __attribute__((noinline)) void key_met(const void *type, const char *key, int row)
 {
     uint64_t t = (uint64_t)(uintptr_t)type;
     if (!t || hao_gmap_get1(&keys_seen, t)) return;
@@ -1338,6 +1343,13 @@ static void key_met(const void *type, const char *key, int row)
     funlockfile(f);
     hao_crit_leave();
 }
+/* Keep the disabled path outside key_met's diagnostic scratch frame. These
+ * counters describe the walk; they never decide its answer. */
+static void key_note(const void *type, const char *key, int row)
+{
+    if (hao_opt.stats || hao_opt.swift_keys) key_met(type, key, row);
+}
+
 void walk_keys_counts(uint64_t rows[WALK_KEY_NROWS], uint64_t where[3], uint64_t *dropped)
 {
     for (unsigned k = 0; k < WALK_KEY_NROWS; ++k) rows[k] = __atomic_load_n(&key_rows[k], __ATOMIC_RELAXED);
@@ -1349,7 +1361,7 @@ const char *walk_key_row_name(int row) { return row >= 0 && row < WALK_KEY_NROWS
 #define FACT_NONE (UINT64_C(1) << 63)
 /* TYPE's answer (fact_lookup's found word); *KEEP whether by_type_gen may keep it for the current
  * generation: not when GUESTS false left a guest row unlooked for. */
-static uint64_t fact_find(const void *type, bool guests, bool *keep)
+static __attribute__((noinline)) uint64_t fact_find(const void *type, bool guests, bool *keep)
 {
     *keep = false;
     uint64_t n, vwt = 0;
@@ -1364,7 +1376,7 @@ static uint64_t fact_find(const void *type, bool guests, bool *keep)
     if (named) {
         for (unsigned i = 0; i < nftypes; ++i)
             if (!strcmp(ftypes[i].key, key) && !fixture_applies(i)) {
-                key_met(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE;
+                key_note(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE;
             }
         for (unsigned i = 0; i < nftypes; ++i)
             if (!strcmp(ftypes[i].key, key) && fixture_applies(i)) { found = (UINT64_C(1) << 32) + i + 1; break; }
@@ -1373,12 +1385,12 @@ static uint64_t fact_find(const void *type, bool guests, bool *keep)
         if (pk >= 0 && (mid < 0 || ptypes[pk].override)) {
             int a = defs_applies(pk, &v);
             if (a == 1) found = (UINT64_C(4) << 32) + (uint64_t)pk + 1;
-            else if (mid < 0 && a == 0) { key_met(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE; }
+            else if (mid < 0 && a == 0) { key_note(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE; }
             else if (mid < 0) met = WALK_KEY_LAYOUT;
         }
         if (found >> 63 && mid >= 0) {
             /* The row describes this type only while its live layout is the row's. */
-            if (!row_applies(mid, type)) { key_met(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE; }
+            if (!row_applies(mid, type)) { key_note(type, key, WALK_KEY_OTHER_IMAGE); *keep = true; return FACT_NONE; }
             if (v.size == types[mid].size && v.stride == types[mid].stride && v.flags == types[mid].flags &&
                 v.extra == types[mid].x86_xi) found = (uint64_t)mid + 1;
             else met = WALK_KEY_LAYOUT;
@@ -1392,7 +1404,7 @@ static uint64_t fact_find(const void *type, bool guests, bool *keep)
         found = UINT64_C(1) << 63;
         met = WALK_KEY_IDENTITY;
     }
-    if (found >> 63 && !guests) { key_met(type, named ? key : NULL, met); return FACT_NONE; }
+    if (found >> 63 && !guests) { key_note(type, named ? key : NULL, met); return FACT_NONE; }
     if (found >> 63 && readable) {   /* a guest type's row, by identity; one whose fields are not the row's refuses */
         guest_proof proof = {{0}, 0, 0, 0};
         long row = guest_identity(type, &proof);
@@ -1405,7 +1417,7 @@ static uint64_t fact_find(const void *type, bool guests, bool *keep)
             met = WALK_KEY_GUEST_OPTIONAL;
         }
     }
-    key_met(type, named ? key : NULL, met);
+    key_note(type, named ? key : NULL, met);
     /* Rows of the generated table, a fixture or a definitions file: kept for good (rechecked against
      * their images at each use). Missing and guest-dependent answers: kept per generation (by_type_gen). */
     *keep = readable;
@@ -1425,9 +1437,42 @@ static uint64_t fact_find(const void *type, bool guests, bool *keep)
  * node of every value at every guest call of a native witness, and finding
  * one reads the type's metadata with Mach calls (peek), its mangled name and,
  * for guest types, their identity and every field's. */
+/* fact_lookup's answers, kept per (metadata, facts generation, guests): a walk asks for every node it
+ * visits, often several times, and each ask was two or three map lookups and an applicability check. Only
+ * an answer whose parts are themselves kept is kept (fact_lookup_find's KEEP). */
+static hao_gmap fact_answers = HAO_GMAP_INIT(6, 2, 8, 18);   /* (metadata, gen << 1 | guests) -> {ok, walk_fact} */
+_Static_assert(sizeof(walk_fact) <= 24, "a walk_fact fits three words");
+static int fact_lookup_find(const void *type, walk_fact *out, bool guests, bool *keep);
 static int fact_lookup(const void *type, walk_fact *out, bool guests)
 {
     if (!type) return 0;
+    uint64_t gen = facts_generation(), key[2] = {(uint64_t)(uintptr_t)type, gen << 1 | (guests ? 1 : 0)};
+    const uint64_t *m = gen ? hao_gmap_get(&fact_answers, key) : NULL;
+    if (m) {
+        if (!__atomic_load_n(&m[2], __ATOMIC_ACQUIRE)) return 0;
+        memcpy(out, &m[3], sizeof *out);
+        return 1;
+    }
+    bool keep = true;
+    walk_fact f;
+    int ok = fact_lookup_find(type, &f, guests, &keep);
+    if (ok) *out = f;
+    if (keep && gen && gen == facts_generation()) {
+        hao_crit_enter(); pthread_mutex_lock(&lock);
+        bool fresh = false;
+        uint64_t *slot = hao_gmap_claim(&fact_answers, key, &fresh);
+        if (slot && fresh) {
+            memset(&slot[3], 0, 24);
+            if (ok) memcpy(&slot[3], &f, sizeof f);
+            __atomic_store_n(&slot[2], ok ? 1 : 0, __ATOMIC_RELEASE);
+            hao_gmap_publish(&fact_answers, slot, key);
+        }
+        pthread_mutex_unlock(&lock); hao_crit_leave();
+    }
+    return ok;
+}
+static int fact_lookup_find(const void *type, walk_fact *out, bool guests, bool *keep_answer)
+{
     load_fixture();
     load_guest_fixture();
     const uint64_t *e = hao_gmap_get1(&by_type, (uint64_t)(uintptr_t)type);
@@ -1444,6 +1489,7 @@ static int fact_lookup(const void *type, walk_fact *out, bool guests)
         else {
             bool keep;
             found = fact_find(type, guests, &keep);
+            if (!keep) *keep_answer = false;
             if (keep && gen) {
                 hao_crit_enter(); pthread_mutex_lock(&lock);
                 if (gen == facts_generation()) {   /* nothing changed meanwhile */

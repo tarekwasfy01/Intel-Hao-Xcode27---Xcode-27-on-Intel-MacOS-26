@@ -1,41 +1,42 @@
 diff --git a/Makefile b/Makefile
-index 5207bcd..2f86035 100644
+index bb92ef6..466f621 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -43,6 +43,23 @@ endif
+@@ -43,6 +43,24 @@ endif
  ifdef SURVEY
  REPRO     += -DHAO_SURVEY_BUILD
  endif
-+# This build uses a local Apple arm64e sysroot. Permit only HAO_GUEST_ROOT
-+# when the main image requires library validation; each guest image still
-+# passes hao's page-hash and signer checks.
++# This Xcode/Tahoe build uses a local Apple arm64e sysroot. Permit only
++# HAO_GUEST_ROOT when the launcher requires library validation; each guest
++# image still passes Hao's page-hash and signer checks.
 +ifdef ALLOW_SIGNED_GUEST_ROOT_WITH_LV
 +REPRO     += -DHAO_ALLOW_SIGNED_GUEST_ROOT_WITH_LV
 +endif
-+# The Xcode/Tahoe build may encounter guest-created Swift storage whose active
-+# enum representation cannot be certified. Retain that storage instead of
-+# calling a native destroy witness on bytes with an unknown guest layout.
++# Keep unknown Swift storage alive rather than calling a native destroy
++# witness on guest bytes whose enum layout cannot be established.
 +ifdef QUARANTINE_UNCERTIFIED_SWIFT_STORAGE
 +REPRO     += -DHAO_QUARANTINE_UNCERTIFIED_SWIFT_STORAGE
 +endif
-+# Settings callbacks can create more Optional nil witnesses than the upstream
-+# per-thread ring holds. Keep a larger ring only in the Xcode/Tahoe build.
++# Xcode Settings can generate a large Optional-nil witness burst.
 +ifdef XCODE27_SETTINGS_NIL_RING
 +REPRO     += -DHAO_XCODE27_SETTINGS_NIL_RING
 +endif
- WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
- CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
- OSO       := -Wl,-oso_prefix,$(CURDIR)/
-@@ -54,7 +71,7 @@ CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c
-         src/native_callback.c
++ifdef XCODE27_IBTOOL_COMPAT
++REPRO     += -DHAO_XCODE27_IBTOOL_COMPAT
++endif
+ # Measurement-only value-walk census; enable HAO_METADATA_COUNT to collect
+ # and post org.hao.metadata.snapshot to report. Never a release build.
+ ifdef VALUE_PROFILE
+@@ -59,7 +77,7 @@ CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c
+         src/native_callback.c src/swmd.c src/swmd_provider.c src/swmd_graph.c
  CORE_O := $(patsubst src/%.c,$(B)/%.o,$(CORE))
  
 -RT := src/ffi_bridge.c src/spawn_pref.c src/companions.c src/bridge.c src/macho.c src/code.c src/libval.c src/dsc.c src/commpage.c src/runtime.c src/interpose.c src/varsniff.c src/vafmt.c src/syscall.c src/signals.c src/objc.c src/regvar.c src/abi.c src/blocks.c src/fnslots.c src/swiftmeta.c src/swiftobjects.c src/callbacks.c src/gss.c src/cxxstr.c src/thunks.c src/libm.c src/vecsig.c src/swift.c src/swiftcc.c src/jit.c src/trust.c src/idlist.c src/guest_sig.c src/main.c src/unwind.c
 +RT := src/ffi_bridge.c src/spawn_pref.c src/companions.c src/bridge.c src/macho.c src/nullmoth_exports.c src/code.c src/libval.c src/dsc.c src/commpage.c src/runtime.c src/interpose.c src/varsniff.c src/vafmt.c src/syscall.c src/signals.c src/objc.c src/regvar.c src/abi.c src/blocks.c src/fnslots.c src/swiftmeta.c src/swiftobjects.c src/callbacks.c src/gss.c src/cxxstr.c src/thunks.c src/libm.c src/vecsig.c src/swift.c src/swiftcc.c src/jit.c src/trust.c src/idlist.c src/guest_sig.c src/main.c src/unwind.c
  RT += src/swiftresult.c src/swiftvalue.c src/swiftschema.c src/swiftcall.c
  RT += src/async_contract.c src/valist_builder.c
- RT += src/aot_mapped_vm.c src/ioreg.c src/ids.c src/aot_use.c src/hostcpu.c src/defs.c src/machthread.c src/apilayout.c
-@@ -92,7 +109,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
+ RT += src/metacount.c src/leaf.c src/swmd_runtime.c src/swmd_admit.c src/swmd_ready.c src/swmd_class.c src/swmd_region.c src/swmd_pack.c
+@@ -98,7 +116,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
  # Swift overlays are optional at runtime: do not link this into libhao or the
  # front ends, which also run processes that never use Swift.
  $(B)/libhao_swift_compat.dylib: src/swift_compat.swift $(MIN_STAMP)
@@ -44,12 +45,25 @@ index 5207bcd..2f86035 100644
  	codesign -s - -f $@
  
  # hao code runs in signal handlers on native threads that may hold the malloc
+diff --git a/docs/swift-metadata.md b/docs/swift-metadata.md
+index 3b2254d..35fe70b 100644
+--- a/docs/swift-metadata.md
++++ b/docs/swift-metadata.md
+@@ -161,7 +161,7 @@ to the owner, which makes it canonical as it does a catalog object; a refused
+ one is never offered again and Swift builds the type. No lock is held across a
+ Swift call, dependency requests never wait for a completion, and records on a
+ reference cycle are refused, so the hook cannot make two owners wait for each
+-other. 
++other.
+ A witness or auxiliary record launch could not try, because a generic record its
+ key names was not ready, is decided together with that record, its host. Nobody
+ can ask for a key that holds the host's address before the host is returned, so
 diff --git a/include/hao/runtime.h b/include/hao/runtime.h
-index 15ab2e8..c13a749 100644
+index cd1bf61..0db79a2 100644
 --- a/include/hao/runtime.h
 +++ b/include/hao/runtime.h
-@@ -63,12 +63,17 @@ typedef struct hao_eh_rec {
- #define HAO_JIT_JC_SLOTS 2048   /* a power of two */
+@@ -67,12 +67,17 @@ typedef struct hao_eh_rec {
+ #define HAO_JIT_JC_WORDS (3 * HAO_JIT_JC_SLOTS + HAO_JIT_JC_VICTIMS)
  #define HAO_NCACHE_SLOTS 256    /* a power of two */
  #define HAO_STEP_RING 16        /* a power of two */
 +#ifdef HAO_XCODE27_SETTINGS_NIL_RING
@@ -67,10 +81,10 @@ index 15ab2e8..c13a749 100644
      unsigned swift_objects_building;
      unsigned dlsym_depth;      /* hao_dlsym lookups in progress (a guest malloc zone can re-enter) */
 diff --git a/src/aot_policy.c b/src/aot_policy.c
-index 7894538..94b0080 100644
+index 8814d87..e4ad51e 100644
 --- a/src/aot_policy.c
 +++ b/src/aot_policy.c
-@@ -244,6 +244,13 @@ bool hao_env_switch_allowed(const char *name, int tier)
+@@ -268,6 +268,13 @@ bool hao_env_switch_allowed(const char *name, int tier)
      if (!hao_test_switches && listed(test_switches, name)) return false;
      if (!hao_survey_build && !hao_test_switches && !strcmp(name, "HAO_SWIFT_VALUE_AUDIT")) return false;
      if (tier <= HAO_ENV_OPEN) return true;
@@ -215,7 +229,7 @@ index 7ec06fe..d481717 100644
      if (hao_opt.native_app_libs) {
          hao_opt.native_app_libs = false;
 diff --git a/src/jit.c b/src/jit.c
-index 1a45058..eeb6849 100644
+index c361a23..9e95655 100644
 --- a/src/jit.c
 +++ b/src/jit.c
 @@ -65,7 +65,7 @@ static inline int64_t sext(uint64_t v, int bits) { return (int64_t)(v << (64 - b
@@ -228,10 +242,10 @@ index 1a45058..eeb6849 100644
  typedef struct { uint64_t pc; void *code; } tentry;
  
 diff --git a/src/main.c b/src/main.c
-index 5aa4517..719b297 100644
+index 8e4e72f..3a52c43 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -138,6 +138,7 @@ void hao_guest_image_init(hao_image *img)
+@@ -139,6 +139,7 @@ void hao_guest_image_init(hao_image *img)
      g_progvars.progname = (uint64_t)(uintptr_t)_NSGetProgname();
      uint64_t args[5] = {(uint64_t)g_argc, (uint64_t)(uintptr_t)g_argv, (uint64_t)(uintptr_t)g_envp,
                          (uint64_t)(uintptr_t)g_apple, (uint64_t)(uintptr_t)&g_progvars};
@@ -395,207 +409,8 @@ index 0000000..e4cab9a
 +bool hao_nullmoth_export(const char *image_path, const char *symbol, void **address);
 +
 +#endif
-diff --git a/src/objc.c b/src/objc.c
-index 33cb4e6..2122849 100644
---- a/src/objc.c
-+++ b/src/objc.c
-@@ -52,6 +52,7 @@ typedef struct { uint64_t count; uint64_t list[]; } protocol_list_t;
- #define ML_SMALL 0x80000000u
- #define ML_DIRECT_SELS 0x40000000u
- #define ML_DIRECT_TYPES 0x20000000u
-+#define CLASS_DATA_MASK 0x00007ffffffffff8ull
- 
- /* iterate a method list (big, relative/small, or a shared-cache image's
-  * direct relative format) */
-@@ -470,7 +471,7 @@ static Protocol *dsc_protocol(uint64_t p)
- static uint64_t dsc_class(uint64_t c)
- {
-     if (!c || !hao_dsc_foreign(c)) return c;
--    uint64_t ro = hao_dsc_load_ptr(c + offsetof(class_t, data)) & ~7ull;
-+    uint64_t ro = hao_dsc_load_ptr(c + offsetof(class_t, data)) & CLASS_DATA_MASK;
-     const char *name = ro ? (const char *)(uintptr_t)hao_dsc_load_ptr(ro + offsetof(class_ro_t, name)) : NULL;
-     Class k = name && hao_dsc_foreign((uint64_t)(uintptr_t)name) ? objc_getClass(name) : Nil;
-     HAO_LOG(1, "objc: cache class %#llx (%s) -> %p\n", (unsigned long long)c, name ? name : "?", (void *)k);
-@@ -591,20 +592,32 @@ typedef struct { pending_class *v; size_t n, cap; } pending_list;   /* per image
- 
- #define RO_REALIZED (1u << 31)   /* also RW_REALIZED: class_rw_t's flags (objc4) */
- 
-+static uint64_t objc_cache_ptr(hao_image *img, uint64_t slot)
-+{
-+    return img->dsc ? hao_dsc_load_ptr(slot) : *(const uint64_t *)(uintptr_t)slot;
-+}
-+
- static void prepare_class(hao_image *img, class_t *cls, pending_list *pl, int depth)
- {
-     if (depth > 64 || !set_add(&seen_classes, (uint64_t)(uintptr_t)cls)) return;
--    class_ro_t *ro = (class_ro_t *)(uintptr_t)(cls->data & ~7ull);
-+    uint64_t data = objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->data);
-+    if (img->dsc) data = (data & CLASS_DATA_MASK) | (cls->data & 7ull);
-+    class_ro_t *ro = (class_ro_t *)(uintptr_t)(data & CLASS_DATA_MASK);
-     if (ro && (ro->flags & RO_REALIZED)) goto add;   /* the runtime's own already: only named */
--    if (img->dsc) dsc_set(&cls->superclass, dsc_class(cls->superclass));
-+    if (img->dsc) {
-+        dsc_set(&cls->isa, objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->isa));
-+        dsc_set(&cls->superclass, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&cls->superclass)));
-+    }
-     class_t *super = (class_t *)(uintptr_t)cls->superclass;
-     if (ro && super && is_guest_data(img, (uint64_t)(uintptr_t)super)) prepare_class(img, super, pl, depth + 1);
-     class_t *meta = (class_t *)(uintptr_t)cls->isa;
-     if (img->dsc && meta) {
--        dsc_set(&meta->isa, dsc_class(meta->isa));
--        dsc_set(&meta->superclass, dsc_class(meta->superclass));
-+        dsc_set(&meta->isa, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->isa)));
-+        dsc_set(&meta->superclass, dsc_class(objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->superclass)));
-     }
--    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(meta->data & ~7ull) : NULL;
-+    uint64_t mdata = meta ? objc_cache_ptr(img, (uint64_t)(uintptr_t)&meta->data) : 0;
-+    if (img->dsc && meta) mdata = (mdata & CLASS_DATA_MASK) | (meta->data & 7ull);
-+    class_ro_t *mro = meta ? (class_ro_t *)(uintptr_t)(mdata & CLASS_DATA_MASK) : NULL;
-     const char *why = class_unusable(cls, ro, meta, mro);
-     if (why) { ignore_class(cls, ro, why); return; }
-     if (img->dsc) {
-@@ -654,7 +667,7 @@ static void register_class(class_t *cls, class_ro_t *ro, const struct objc_image
-     /* a superclass the runtime refused while this class was pending */
-     if (cls->superclass && class_ignored(cls->superclass)) { ignore_class(cls, ro, "superclass not registered"); return; }
-     /* realized meanwhile by guest code (see pending_class): only name it */
--    bool realized = !ro || (*(const uint32_t *)(uintptr_t)(cls->data & 0x00007ffffffffff8ull) & RO_REALIZED) != 0;
-+    bool realized = !ro || (*(const uint32_t *)(uintptr_t)(cls->data & CLASS_DATA_MASK) & RO_REALIZED) != 0;
-     Class c;
-     if (realized) {
-         HAO_LOG(2, "objc class %s was realized by guest code first\n", class_getName((Class)cls));
-@@ -1034,7 +1047,10 @@ static void read_image(hao_image *img, bool early)
-     /* 3. classes (superclass first) */
-     a = hao_image_section(img, NULL, "__objc_classlist", &n);
-     pending_list pl = {NULL, 0, 0};
--    for (uint64_t k = 0; k < n / 8; k++) prepare_class(img, *(class_t **)(uintptr_t)(a + 8 * k), &pl, 0);
-+    for (uint64_t k = 0; k < n / 8; k++) {
-+        uint64_t cls = img->dsc ? hao_dsc_load_ptr(a + 8 * k) : *(const uint64_t *)(uintptr_t)(a + 8 * k);
-+        prepare_class(img, (class_t *)(uintptr_t)cls, &pl, 0);
-+    }
-     /* Prepare every still-unrealized class before registration can publish it
-      * or run a Swift metadata initializer. Installing these entries afterwards
-      * invokes libobjc's global owner search/cache flush once per method. Classes
-@@ -1166,7 +1182,7 @@ typedef struct { id receiver; Class super_class; } objc_super_t;
-  * arguments and the SDK's NS_FORMAT_FUNCTION types the slots from the format
-  * (tests/guest/objcva.sh, section nsformat).
-  */
--enum { VA_ARRAY = 1, VA_DICT, VA_FORMAT_ARGS, VA_FORMAT_LAST };
-+enum { VA_ARRAY = 1, VA_DICT, VA_FORMAT_ARGS, VA_FORMAT_LAST, VA_FORMAT_APPEND };
- #define VA_LIST_MAX ((size_t)1 << 24)   /* objects of a nil-terminated list read at most (128 MB of guest stack) */
- /* The SDK's declaring class and method kind are part of each contract.
-  * A selector is shared globally: CalendarFoundation's fixed-argument NSDate
-@@ -1194,6 +1210,9 @@ static const struct { const char *sel; int kind; const char *vsel; const char *o
-     {"dictionaryWithObjectsAndKeys:", VA_DICT, "dictionaryWithObjects:forKeys:count:", "NSDictionary", true},
-     {"initWithObjectsAndKeys:", VA_DICT, "initWithObjects:forKeys:count:", "NSDictionary", false},
-     {"alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:", VA_FORMAT_LAST, NULL, "NSAlert", true},
-+    /* Format the guest arguments before calling native string append. */
-+    {"appendFormat:", VA_FORMAT_APPEND, NULL, "NSMutableString", false},
-+    {"stringByAppendingFormat:", VA_FORMAT_APPEND, NULL, "NSString", false},
- };
- /* va_sels' selectors, registered by msgsend_init before it publishes sel_setarg (release): a reader that loads
-  * sel_setarg with acquire sees the whole table. Filled once, before the first guest objc_msgSend can trap, so no
-@@ -1317,7 +1336,7 @@ static int va_plan(Class cls, SEL sel, IMP imp, SEL *vs, int *nnamed)
-              * bypass a native override. Inherited implementations compare
-              * equal; overrides keep their own dispatch/variadic inference. */
-             Method contract = class_getInstanceMethod(owner, sel);
--            if (!contract || method_getImplementation(contract) != imp) continue;
-+            if (!contract || (va_sels[k].kind != VA_FORMAT_APPEND && method_getImplementation(contract) != imp)) continue;
-             kind = va_sels[k].kind;
-             vsel = va_sels[k].vsel;
-             break;
-@@ -1402,6 +1421,21 @@ static void va_run(hao_cpu *c, id recv, Class cls, SEL sel, IMP imp, int kind, S
-         msg0(pct, "release");
-         return;
-     }
-+    case VA_FORMAT_APPEND: {
-+        hao_fmtfix fx;
-+        id fmt = (id)(uintptr_t)hao_fmt_fix('C', a[named - 1], &fx);
-+        id str = format_string(fmt, nil, va);
-+        hao_fmt_done(&fx);
-+        msg0(str, "autorelease");
-+        if (!strcmp(name, "appendFormat:")) {
-+            ((void (*)(id, SEL, id))objc_msgSend)(recv, sel_registerName("appendString:"), str);
-+            c->x[0] = 0;
-+        } else {
-+            id result = ((id (*)(id, SEL, id))objc_msgSend)(recv, sel_registerName("stringByAppendingString:"), str);
-+            c->x[0] = (uint64_t)(uintptr_t)result;
-+        }
-+        return;
-+    }
-     }
- }
- 
-@@ -1885,9 +1919,43 @@ static int msgsend(hao_thread *t, uint64_t kind)
-     }
-     IMP imp = class_getMethodImplementation(cls, sel);
-     HAO_LOG(3, "msgSend [%s %s]\n", class_getName(cls), sel_getName(sel));
-+    /* Bounded trace for recursive SwiftUI/AppKit layout during Xcode Settings.
-+     * Keep this opt-in at HAO_VERBOSE=1 and cap it so diagnostics stay small. */
-+    const char *diag_cls = class_getName(cls);
-+    const char *diag_sel = sel_getName(sel);
-+    bool settings_class = strstr(diag_cls, "IDESettings") != NULL;
-+    bool window_class = strstr(diag_cls, "NSWindow") != NULL ||
-+                        strstr(diag_cls, "NSView") != NULL ||
-+                        strstr(diag_cls, "NSViewController") != NULL;
-+    bool window_event = !strcmp(diag_sel, "setContentSize:") ||
-+                        !strcmp(diag_sel, "setFrame:display:") ||
-+                        !strcmp(diag_sel, "makeKeyAndOrderFront:") ||
-+                        !strcmp(diag_sel, "orderFront:") ||
-+                        !strcmp(diag_sel, "updateConstraints") ||
-+                        !strcmp(diag_sel, "updateConstraintsForSubtreeIfNeeded") ||
-+                        !strcmp(diag_sel, "layoutIfNeeded") ||
-+                        !strcmp(diag_sel, "viewDidLoad");
-+    bool settings_trace = settings_class || (window_class && window_event);
-+    if (settings_trace) {
-+        static unsigned trace_count;
-+        unsigned n = __atomic_fetch_add(&trace_count, 1, __ATOMIC_RELAXED);
-+        if (n < 512)
-+            HAO_LOG(1, "settings-trace[%u] depth=%u [%s %s] imp=%p guest=%#llx\n",
-+                    n, t->depth, diag_cls, diag_sel, (void *)imp,
-+                    (unsigned long long)hao_guest_of_entry((uint64_t)(uintptr_t)imp));
-+        else if (n == 512)
-+            HAO_LOG(1, "settings-trace: further events suppressed\n");
-+    }
-     c->x[0] = (uint64_t)(uintptr_t)recv;
-     uint64_t g = hao_guest_of_entry((uint64_t)(uintptr_t)imp);
-     if (g) { c->pc = g; return MSG_GUEST; }     /* guest method: stay in translated code */
-+    if ((uintptr_t)recv == t->resizing_appkit_window && t->resizing_appkit_window &&
-+        !strcmp(diag_sel, "_layoutViewTree")) {
-+        HAO_LOG(1, "settings-trace: skipped nested _layoutViewTree during setContentSize: depth=%d\n",
-+                t->depth);
-+        return MSG_NATIVE; /* AppKit's outer resize owns this layout; the method returns void. */
-+    }
-+
-     if (sel == bundle_is_loaded && !kind) {
-         Class bundle = objc_getClass("NSBundle");
-         Class current = cls;
-@@ -1990,13 +2058,24 @@ static int msgsend(hao_thread *t, uint64_t kind)
-         }
-     }
-     /* the signature path converts the result by its encoding, narrow types included */
-+    uintptr_t previous_resize = t->resizing_appkit_window;
-+    bool resizing_window = false;
-+    if (!strcmp(diag_sel, "setContentSize:")) {
-+        Class window = objc_getClass("NSWindow");
-+        for (Class k = cls; window && k; k = class_getSuperclass(k)) {
-+            if (k == window) { resizing_window = true; break; }
-+        }
-+    }
-+    if (resizing_window) t->resizing_appkit_window = (uintptr_t)recv;
-     if (!r->simple && hao_call_native_parsed(c, (uint64_t)(uintptr_t)imp, r->sig, enc)) {
-+        t->resizing_appkit_window = previous_resize;
-         hao_objc_enum_result(c, enum_result);
-         if (fnret) msgsend_fnret(c);
-         return MSG_NATIVE;
-     }
-     uint64_t arg = c->x[2];
-     hao_native_invoke((uint64_t)(uintptr_t)imp, c, 16);
-+    t->resizing_appkit_window = previous_resize;
-     msgsend_result(c, enc);
-     hao_objc_enum_result(c, enum_result);
-     if (fnret) msgsend_fnret(c);
 diff --git a/src/runtime.c b/src/runtime.c
-index 8594f92..f1222a1 100644
+index 01bb5a5..44284a3 100644
 --- a/src/runtime.c
 +++ b/src/runtime.c
 @@ -24,6 +24,7 @@
@@ -614,7 +429,7 @@ index 8594f92..f1222a1 100644
  
  hao_image *hao_main_image;
  static hao_real_dlopen_fn native_open;
-@@ -4550,6 +4552,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
+@@ -4999,6 +5001,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
   * This callback must not load another image, run guest code or call observers. */
  extern intptr_t _dyld_get_image_slide(const struct mach_header *);
  extern void _dyld_register_for_bulk_image_loads(void (*)(unsigned, const struct mach_header **, const char **));
@@ -623,7 +438,7 @@ index 8594f92..f1222a1 100644
  
  static void register_ready_owner(unsigned count, const struct mach_header **headers, const char **paths)
  {
-@@ -4578,7 +4582,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
+@@ -5027,7 +5031,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
      hao_image *im = scope->owner;
      scope->resuming = true;
      void *handle = runtime_dlopen(scope->path, RTLD_LAZY | RTLD_NOLOAD);
@@ -635,7 +450,7 @@ index 8594f92..f1222a1 100644
          scope->pinned = handle;
          im->dep_handle[scope->ordinal - 1] = scope->pinned;
          im->native_ctor_pending = true;
-@@ -4647,6 +4654,192 @@ static void resume_native_constructor(void)
+@@ -5096,6 +5103,192 @@ static void resume_native_constructor(void)
      scope->resuming = false;
  }
  
@@ -828,7 +643,7 @@ index 8594f92..f1222a1 100644
  static bool try_candidate(const char *cand, bool os, void *c)
  {
      struct try_ctx *x = c;
-@@ -4655,6 +4848,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
+@@ -5104,6 +5297,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
          const char *original = hao_companion_original(cand);
          if (!original && realpath(cand, real)) original = hao_companion_original(real);
          if (original) {
@@ -846,7 +661,7 @@ index 8594f92..f1222a1 100644
              x->guest = load_guest_canonical(x->loader, original);
              x->refused_companion = !x->guest;
              if (!x->guest && x->tried && x->tn) snprintf(x->tried, x->tn, "%s", last_load_err);
-@@ -4675,9 +4879,24 @@ static bool try_candidate(const char *cand, bool os, void *c)
+@@ -5124,9 +5328,24 @@ static bool try_candidate(const char *cand, bool os, void *c)
      }
      bool app = guest_app_library(cand);
      if (app) {
@@ -871,7 +686,7 @@ index 8594f92..f1222a1 100644
          goto failed;   /* never bypass guest signature/library validation with a native fallback */
      }
      hao_image *gl = guest_libcxx(x->loader, cand, os);
-@@ -4721,6 +4940,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
+@@ -5170,6 +5389,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
          return true;
      }
      if (h) { x->handle = h; return true; }
@@ -889,7 +704,7 @@ index 8594f92..f1222a1 100644
      if (hao_verbose > 1) fprintf(stderr, "hao: native dlopen %s: %s\n", cand, dlerror());
      last_load_err[0] = 0;
      hao_image *g = load_guest_file(x->loader, cand, os);
-@@ -5100,6 +5330,10 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
+@@ -5549,6 +5779,10 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
      const char *nname = p ? v->native : name;
      char *alt = NULL;
      if (!p) p = native_dlsym(h, sym, flat);
@@ -900,7 +715,7 @@ index 8594f92..f1222a1 100644
      if (!p && (p = native_bool_spelling(h, name, flat, &alt))) nname = alt;
      if (!p) return false;
      if (hao_ffi_native(name, p, addr)) {
-@@ -5216,6 +5450,7 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
+@@ -5665,6 +5899,7 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
              goto out;
          } else if (interposed(name, &a, true) || native_sym(h == MISSING_DEP ? RTLD_DEFAULT : h, name, true, &a) ||
                     missing_swift_symbol(img, ordinal, h, name, &a)) goto out;
@@ -925,10 +740,10 @@ index 24c5276..e6d3a83 100644
  
  static bool protected_node(int fd, bool directory, dev_t device)
 diff --git a/src/swiftvalue.c b/src/swiftvalue.c
-index 0a5a753..72d1efc 100644
+index 99176ac..d86b64d 100644
 --- a/src/swiftvalue.c
 +++ b/src/swiftvalue.c
-@@ -483,6 +483,15 @@ static bool report_listed(const void *type, const void *walked, const void *valu
+@@ -632,6 +632,15 @@ static bool report_listed(const void *type, const void *walked, const void *valu
   * Use the diagnostic writer directly so repeated verbose lines bypass stdio. */
  static void report_skipped_patches(const void *type, const char *why, unsigned count)
  {
@@ -945,10 +760,10 @@ index 0a5a753..72d1efc 100644
      size_t len = strlen(line);
      len += hao_diag_fmt_u64(line + len,count,10);
 diff --git a/src/swiftvalue/Common.c b/src/swiftvalue/Common.c
-index 55da75b..ef2f7ad 100644
+index 4ea85ff..dbdc1e8 100644
 --- a/src/swiftvalue/Common.c
 +++ b/src/swiftvalue/Common.c
-@@ -351,6 +351,10 @@ static bool no_payload_spare_bits_find(const char *desc, const char *type_name,
+@@ -352,6 +352,10 @@ static bool no_payload_spare_bits_find(const char *desc, const char *type_name,
  
  static const void *field_type(const char *record, const char *desc)
  {

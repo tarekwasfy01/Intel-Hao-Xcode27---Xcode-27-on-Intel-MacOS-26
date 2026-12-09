@@ -46,7 +46,9 @@ typedef struct hao_seg {
     bool nc_hit;
     uint64_t async_target;  /* guest continuation of the pending native async tail call */
     bool async_resume;  /* native_step resumes the guest continuation at cpu.pc */
+    uint8_t sync_state;  /* HAO_SYNC_*: whether SIGSEGV or SIGBUS is blocked in this segment (hao_probe_safe) */
 } hao_seg;
+enum { HAO_SYNC_UNKNOWN, HAO_SYNC_OPEN, HAO_SYNC_BLOCKED };
 
 /* An exception whose guest handler the search phase found (unwind.c). */
 typedef struct hao_eh_rec {
@@ -61,6 +63,8 @@ typedef struct hao_eh_rec {
 #define HAO_EH_RECS 8
 
 #define HAO_JIT_JC_SLOTS 2048   /* a power of two */
+#define HAO_JIT_JC_VICTIMS 64
+#define HAO_JIT_JC_WORDS (3 * HAO_JIT_JC_SLOTS + HAO_JIT_JC_VICTIMS)
 #define HAO_NCACHE_SLOTS 256    /* a power of two */
 #define HAO_STEP_RING 16        /* a power of two */
 #ifdef HAO_XCODE27_SETTINGS_NIL_RING
@@ -95,6 +99,8 @@ typedef struct hao_thread {
      * stack: a LIFO in a mapping made at first use (runtime.c
      * cpu_save_push), reset by each segment to its entry count. */
     hao_cpu *cpu_saves;
+    hao_cpu *leaf_cpu;          /* jit.c hao_jit_leaf_run: scratch state for guest leaf functions native code calls */
+    uint32_t leaf_busy;         /* 1 while one runs (a nested one takes the ordinary path) */
     unsigned cpu_saves_n;
     /* where a callback without a signature lets the guest store an indirect result the
      * native caller gave no buffer for (runtime.c callback_plain): made at first use */
@@ -102,6 +108,9 @@ typedef struct hao_thread {
     hao_seg *seg;              /* innermost running segment */
     void *eh_landed;           /* exception that stopped at this segment's native-call guard */
     void *eh_resume;           /* exception to resume natively after the current native step */
+    uint8_t eh_direct;         /* a native call translated code made (hao_native_from_code) left this
+                                * for run_loop, once translated code has exited: 2 an exception landed
+                                * at its guard (hao_eh_landed), 1 eh_resume only */
     hao_eh_rec eh_rec[HAO_EH_RECS];
     /* signals (signals.c): a handler that moves pc resumes at the innermost
      * segment's jmp_buf (seg->jb) */
@@ -125,8 +134,9 @@ typedef struct hao_thread {
     int sync_masked;
     /* jit.c: the thread's jump cache, one slot per low part of a branch
      * target, and one miss record (two words) per slot behind them (zero
-     * until the thread first runs translated code) */
-    uint64_t jit_jc[3 * HAO_JIT_JC_SLOTS];
+     * until the thread first runs translated code), followed by a small
+     * secondary cache of displaced translation-entry pointers. */
+    uint64_t jit_jc[HAO_JIT_JC_WORDS];
     /* runtime.c: the thread's native-target cache (guest branch target -> native target, x1, plan),
      * an entry valid while hao_ncache_gen equals its gen; read and written only by this thread */
     struct { uint64_t pc, gen, target, x1; const struct hao_plan *plan; } ncache[HAO_NCACHE_SLOTS];
@@ -210,6 +220,9 @@ void hao_callback_entry(void);
 #define HAO_GUARD_NATIVE 1     /* around one native call or trap of a segment */
 #define HAO_GUARD_ENTRY  2     /* around a whole segment */
 long hao_eh_guard(void (*fn)(void *), hao_seg *seg, long kind);
+/* bridge_x86_64.S: a NATIVE guard (hao_eh_guard's frame and landing pad) around hao_swift_objects_args(t)
+ * and the C call fn(x0..x5) of c, the result to x0; 1 when it stopped an exception (runtime.c raw_call) */
+long hao_eh_guard_raw(hao_seg *seg, hao_thread *t, hao_cpu *c, uint64_t fn);
 uint64_t hao_eh_guard_pad(void);
 long hao_raw_syscall(long num, const uint64_t args[9], uint64_t *rdx_out, int *err_out);
 
@@ -242,6 +255,12 @@ void hao_run(hao_thread *t, const hao_cpu *outer);   /* outer: the caller's save
 uint64_t hao_call_guest(hao_thread *t, uint64_t fn, const uint64_t *args, int nargs);
 uint64_t hao_trap_address(const char *name, hao_trap_fn fn, uint64_t arg);
 bool hao_is_trap(uint64_t pc);
+/* metacount.c (HAO_METADATA_COUNT): the Swift metadata entry point PC is (-1: none), and one request's answer */
+int hao_metacount_entry(uint64_t pc);
+void hao_metacount_note(int entry, uint64_t result);
+void hao_metacount_prebuilt(uint64_t metadata);
+#define HAO_TRAP_BYTES (65536u * 16)       /* the trap table: HAO_TRAP_BYTES from *hao_trap_base_slot() (0 before it is made) */
+uint8_t *const *hao_trap_base_slot(void);
 void hao_install_fault_handler(void);
 /* trust.c: how far the environment is trusted (hao/aot.h); the switches
  * themselves are read once into hao_opt (hao/opts.h, hao_opts_init). */
@@ -302,6 +321,25 @@ void hao_diag_prefix(FILE *f);            /* "hao[prog:pid]: " */
  * KEY and REASON are names and policy text, never addresses or guest data. */
 void hao_refusal_record(const char *kind, const char *key, const char *reason);
 void hao_refusal_log_init(void);          /* the process ends next: its records wait (2 s at most) to be logged */
+/* Strict canaries (a HAO_TEST_SWITCHES build only, HAO_STRICT=1|/abs/file; runtime.c). A report hao makes and
+ * then continues past also counts as a strict failure: after its own line, once per (KIND, KEY, REASON) in a
+ * process, the line "hao-strict v1 kind=KIND process=\"P\" key=\"K\" reason=\"R\"" among hao's diagnostics
+ * (with a path, also appended to that file with pid= and exe=), and the process then ends with status
+ * HAO_STRICT_EXIT through exit() (an atexit handler: a process that ends through _exit or a signal keeps its
+ * own status, its lines still count). KIND: swift-value (an uncertified Swift value or call map row, reported
+ * and passed as found), unknown-route (the first call of a route inferred from guest code), bridge-check (a
+ * mismatch HAO_BRIDGE_CHECK=1 finds). Async-signal-safe (fixed buffers, atomics, open/write). A build without
+ * HAO_TEST_SWITCHES has none of it: hao_strict_on() is false and the calls are empty. */
+#ifdef HAO_TEST_SWITCHES
+#define HAO_STRICT_EXIT 86
+#define hao_strict_on() (hao_opt.strict[0] != 0)
+void hao_strict_failure(const char *kind, const char *key, const char *reason);
+void hao_strict_init(void);               /* once, after the switch snapshot (trust.c opts_init) */
+#else
+#define hao_strict_on() false
+static inline void hao_strict_failure(const char *kind, const char *key, const char *reason) { (void)kind, (void)key, (void)reason; }
+static inline void hao_strict_init(void) {}
+#endif
 /* hao's diagnostic line: HAO_LOG(level, fmt, ...) writes "hao[prog:pid]: "
  * and the message to HAO_DIAG (stderr, or the console and hao_crash's log)
  * in one write, when level <= hao_verbose: 0 always, 1 under -v, 2 under
@@ -339,9 +377,6 @@ hao_image *hao_load_guest_library(const char *path, char *err, size_t n);
 /* dsc.c: guest images from the arm64e dyld shared cache */
 typedef uint64_t (*hao_dsc_binder)(const char *lib, const char *sym, bool *ok);
 bool hao_dsc_has(const char *path);
-/* Resolve data-only exports from the ARM shared cache when no native host
- * slice exists (never dlopen a second copy of runtime-owned data). */
-bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address);
 /* The cache image at path can run as guest code next to native libraries:
  * an arm64 dylib with no ObjC, Swift or thread-local metadata whose every
  * pointer and ADRP+ADD into another cache image names an export (dsc.c).
@@ -516,6 +551,9 @@ bool hao_probe_safe(const hao_thread *t);
 /* a may be read by hao_probe_read8: not in the main thread's stack reservation below its stack, where
  * xnu turns a protection fault into SIGSEGV with SIG_DFL forced (handle_ux_exception) */
 bool hao_probe_addr_ok(uint64_t a);
+/* a lies in [user_stack - MAXSSIZ, user_stack): the main thread's stack and its guard reservation (known bounds only) */
+bool hao_in_main_stack_window(uint64_t a);
+bool hao_main_stack_live(uint64_t a, uint64_t n);   /* signals.c: in the calling main thread's live frames */
 /* Nonempty, nonoverflowing word spans: aligned, or one unaligned word wholly
  * within one page. Same guarded reader and VM-generation-aware unreadable-page
  * cache as block argument scans; both unaligned endpoints check stack guards. */
@@ -551,11 +589,24 @@ void hao_abort_entry(int sig, siginfo_t *info, void *uctx);
 
 /* jit.c */
 int hao_jit_run_block(hao_thread *t);   /* returns exit reason */
+hao_cpu *hao_jit_leaf_run(hao_thread *th, uint64_t pc, const uint64_t args[6]);   /* jit.c: NULL = not run */
+bool hao_leaf_ok(uint64_t pc);
+void hao_swift_objects_leaf_result(hao_thread *t, uint64_t target, uint64_t x[4]);   /* swiftobjects.c */          /* leaf.c: guest code at PC is a leaf hao_jit_leaf_run may run */
+int hao_native_from_code(hao_cpu *c);   /* runtime.c, for the probe stub (jit.c): 0 = the native call was made */
+int hao_native_fused(hao_cpu *c);       /* runtime.c, for the fused import-call stub (jit.c): 0 made, 1 leave, 2 not a known native target, 3 made, elsewhere */
 void *hao_jit_translate(uint64_t pc);   /* host tests: translate, do not run; NULL: interpreted */
 /* The guest instruction a host pc inside translated code belongs to:
  * false if host_pc is not in a translated block. *flags_in_host: the guest
  * NZCV lives in host RFLAGS there, not in cpu.flags. */
 bool hao_jit_locate(uint64_t host_pc, uint64_t *guest_pc, bool *flags_in_host);
+/* The same, and where each guest register x0..x30, SP (31) is held besides
+ * hao_cpu.x there: xhost[k] is the x86 register number (jit.c's register
+ * cache keeps some in r9-r11 and r13-r15) or -1; registers that share one
+ * hold the same value. A changed register must be written to both before
+ * the code resumes. *at_start: nothing of the guest instruction has run
+ * yet, so it can be restarted from the dispatcher instead. xhost is all -1
+ * when false. */
+bool hao_jit_locate_regs(uint64_t host_pc, uint64_t *guest_pc, bool *flags_in_host, int8_t xhost[32], bool *at_start);
 bool hao_aot_mapped_address(uint64_t addr);   /* mapped AOT text or its metadata (jit.c) */
 bool hao_aot_mapped_text(uint64_t addr);      /* mapped AOT text: translated code outside the arena */
 bool hao_jit_init(void);      /* false: no executable memory (interpreter, no thunks) */
@@ -764,6 +815,7 @@ bool hao_swift_async_param(const char *sym);   /* a Swift function with a parame
 /* "_$s...": a type metadata accessor or a value witness, whose signature the metadata ABI fixes, or a `dynamic`
  * function prologue's runtime call (swiftcc.c) */
 bool hao_swift_fixed_abi(const char *sym);
+bool hao_swift_runtime_raw(const char *sym);   /* swiftcc.c: see hao_plan.raw */
 bool hao_swift_async_param_demangled(const char *d);
 /* NSTextAlignment (arm64 Center 1 Right 2, x86_64 the reverse) in a native Swift function's signature:
  * bits 0-7 argument registers x0-x7, HAO_SWIFT_ENUM_RESULT the result (swiftcc.c) */
@@ -830,6 +882,17 @@ bool hao_swift_objects_interpose(const char *name, uint64_t *addr);
 bool hao_valist_builder_interpose(const char *name, uint64_t *addr);
 extern uint64_t hao_vb_metadata_calls, hao_vb_va_lists, hao_vb_deallocs, hao_vb_destroyed;
 void hao_swift_objects_fork_child(void);
+void hao_leaf_fork_child(void);
+void hao_metacount_fork_child(void);
+struct hao_image;
+void hao_swmd_graph_start(const struct hao_image *main_image);
+/* The guest's swift_getForeignTypeMetadata(request, CANDIDATE) answered ANSWER
+ * in STATE (src/swmd_ready.h). */
+void hao_swmd_foreign_note(uintptr_t candidate, uintptr_t answer, uintptr_t state);
+/* One line on what guest-record first requests decided so far (printed at
+ * exit under HAO_VERBOSE and with each HAO_METADATA_COUNT report); false when
+ * the process has none (no version 3 provider, or nothing deferred). */
+bool hao_swmd_first_requests(char *line, size_t size);
 void hao_swift_objects_stats(void);
 
 #endif

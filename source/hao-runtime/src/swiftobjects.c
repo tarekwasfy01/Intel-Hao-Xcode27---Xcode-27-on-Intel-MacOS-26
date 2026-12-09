@@ -40,7 +40,10 @@ typedef struct recipe {
     uint32_t n;
     uint32_t offsets[MAX_FIELDS];
 } recipe;
-/* Under `lock`, readers too; both grow with use (hao/gmap.h). */
+/* Both grow with use (hao/gmap.h); writers hold `lock`. A recipe entry is never rewritten, so its
+ * readers take no lock. An object entry's size and recipe are rewritten when its address is reused;
+ * prepare reads them without the lock and checks the object's metadata against the recipe it read
+ * before using either (recipes are never freed). */
 static hao_gmap recipes = HAO_GMAP_INIT(2, 1, 8, 13);             /* metadata -> recipe * (4096 at most, as before) */
 static hao_gmap objects = HAO_GMAP_INIT_LOAD(3, 1, 7, 16, 512);   /* object -> size, recipe *: 32768 at most, as before */
 typedef struct { uint64_t object, size; const recipe *fields; } object_info;
@@ -52,6 +55,11 @@ static unsigned object_count;
  * Publish each expansion before its new key; retained maps/fork snapshots
  * may have conservative extra space, never a bound excluding an old key. */
 static uint64_t object_min = UINT64_MAX, object_max;
+/* A filter over the registered addresses (objects never leave the table): bit object_bit(a) is set before a
+ * is published, so a clear bit means a is no registered object. prepare runs for x0-x7 and x20 of every native
+ * call; most are no object, and one load answers them instead of a table lookup. */
+static uint64_t object_bits[1024];
+static inline unsigned object_bit(uint64_t a) { return (unsigned)(((a >> 4) * 0x9E3779B97F4A7C15ull) >> 48); }
 static size_t hash(uint64_t p, size_t mask) { return (size_t)((p >> 4) * 0x9e3779b97f4a7c15ull >> 32) & mask; }
 
 static bool read_memory(const hao_thread *t, uint64_t a, void *p, size_t n)
@@ -94,9 +102,7 @@ static void fields_of(recipe *r, const void *type, uint64_t base, unsigned depth
 
 static const recipe *recipe_for(uint64_t metadata)
 {
-    pthread_mutex_lock(&lock);
-    const uint64_t *e = hao_gmap_get1(&recipes, metadata);
-    pthread_mutex_unlock(&lock);
+    const uint64_t *e = hao_gmap_get1(&recipes, metadata);   /* never rewritten: no lock */
     if (e) return (const recipe *)(uintptr_t)e[1];
     if (hao_current()->swift_objects_building) return NULL;                      /* reflection can run guest accessors */
     hao_current()->swift_objects_building++;
@@ -129,6 +135,8 @@ static void note_object(uint64_t a, uint64_t metadata, uint64_t size)
         p[1] = size;
         p[2] = (uint64_t)(uintptr_t)r;
         if (fresh) {
+            unsigned b = object_bit(a);
+            __atomic_fetch_or(&object_bits[b >> 6], 1ull << (b & 63), __ATOMIC_RELEASE);
             if (a < __atomic_load_n(&object_min, __ATOMIC_RELAXED))
                 __atomic_store_n(&object_min, a, __ATOMIC_RELEASE);
             if (a > __atomic_load_n(&object_max, __ATOMIC_RELAXED))
@@ -197,30 +205,24 @@ static void prepare(hao_thread *t, uint64_t a)
     if (!a || (a & 7) || hao_opt.no_swift_thunks || !__atomic_load_n(&object_count, __ATOMIC_RELAXED)) return;
     if (a < __atomic_load_n(&object_min, __ATOMIC_ACQUIRE) ||
         a > __atomic_load_n(&object_max, __ATOMIC_ACQUIRE)) return;
+    unsigned bit = object_bit(a);
+    if (!(__atomic_load_n(&object_bits[bit >> 6], __ATOMIC_ACQUIRE) >> (bit & 63) & 1)) return;
     if (!t) t = hao_current();
     /* No malloc or reflection while executing a guest signal handler. */
     if (t->swift_objects_building || t->sig_nest) return;
     /* Keys are atomically published and never removed; grown tables remain
-     * mapped. A miss needs no mutable payload. Hits still repeat the lookup
-     * under the lock: native allocation/reentry may have replaced the object
-     * size and recipe at the same address. */
-    if (!hao_gmap_get1(&objects, a)) return;
-    object_info found = {0};
-    pthread_mutex_lock(&lock);
+     * mapped. The size and recipe are read without the lock: a reused
+     * address may have been given another object's meanwhile (or the
+     * reader probes an older copy of the table), and the pair read may mix
+     * the two. The recipe is checked against the object's metadata before
+     * its fields are read, and a recipe's offsets lie inside every object of
+     * its type, so a mixed pair only skips the object or bounds the same
+     * offsets. */
     const uint64_t *p = hao_gmap_get1(&objects, a);
-    if (p) found = (object_info){p[0], p[1], (const recipe *)(uintptr_t)p[2]};
-    pthread_mutex_unlock(&lock);
-    if (!found.object) return;
-    /* The zone lookup asks zones for A's size, and a program may install its
-     * own zone functions (an allocator shim replacing the default zone's).
-     * Those are guest code: their callback boundary prepares its arguments,
-     * A among them, and would query the zone again without end. Inside the
-     * query nothing is prepared, as while reflection runs guest accessors. */
-    t->swift_objects_building++;
-    malloc_zone_t *zone = malloc_zone_from_ptr((const void *)(uintptr_t)a);
-    size_t live_size = zone ? zone->size(zone, (const void *)(uintptr_t)a) : 0;
-    t->swift_objects_building--;
-    if (live_size < found.size) return;
+    if (!p) return;
+    object_info found = {a, __atomic_load_n(&p[1], __ATOMIC_RELAXED),
+                         (const recipe *)(uintptr_t)__atomic_load_n(&p[2], __ATOMIC_RELAXED)};
+    if (!found.fields || found.size < 16) return;
     /* This snapshot belongs only to this invocation. Coalesce metadata and
      * bounded closure-code reads without retaining object contents between
      * calls. Large/sparse recipes and failed snapshots keep the old read path. */
@@ -241,11 +243,29 @@ static void prepare(hao_thread *t, uint64_t a)
     if (captured) metadata = snapshot[0];
     else if (!read_memory(t, a, &metadata, 8)) return;
     if (metadata != found.fields->metadata) return;
+    /* A field is written only while the address is still a live allocation
+     * of the object's size: asked of malloc once, before the first write
+     * (a field already holding its entry, the usual case, needs none). */
+    int live = -1;
     for (uint32_t k = 0; k < found.fields->n; k++) {
         uint64_t offset = found.fields->offsets[k], fn;
         if (offset > found.size - 16) continue;
         if (captured) memcpy(&fn, (const char *)snapshot + offset, sizeof fn);
         else if (!read_memory(t, a + offset, &fn, sizeof fn)) continue;
+        if (!hao_is_guest_function(fn)) continue;
+        if (live < 0) {
+            /* The zone lookup asks zones for A's size, and a program may install
+             * its own zone functions (an allocator shim replacing the default
+             * zone's). Those are guest code: their callback boundary prepares its
+             * arguments, A among them, and would query the zone again without
+             * end. Inside the query nothing is prepared, as while reflection runs
+             * guest accessors. */
+            t->swift_objects_building++;
+            malloc_zone_t *zone = malloc_zone_from_ptr((const void *)(uintptr_t)a);
+            live = zone && zone->size(zone, (const void *)(uintptr_t)a) >= found.size;
+            t->swift_objects_building--;
+        }
+        if (!live) return;
         prepare_field(a + offset, fn);
     }
 }
@@ -256,11 +276,22 @@ void hao_swift_object_prepare(uint64_t a)
     prepare(NULL, a);
 }
 
+/* prepare's rejection of an address that is no registered object, for a caller with the bounds loaded: this
+ * runs for nine registers of every native call */
+static inline bool maybe_object(uint64_t a, uint64_t lo, uint64_t hi)
+{
+    if (!a || (a & 7) || a < lo || a > hi) return false;
+    unsigned bit = object_bit(a);
+    return __atomic_load_n(&object_bits[bit >> 6], __ATOMIC_ACQUIRE) >> (bit & 63) & 1;
+}
+
 void hao_swift_objects_args(hao_thread *t)
 {
     if (!__atomic_load_n(&object_count, __ATOMIC_RELAXED)) return;
-    for (int k = 0; k < 8; k++) prepare(t, t->cpu.x[k]);
-    prepare(t, t->cpu.x[20]);         /* native swiftself is outside the C argument mask */
+    uint64_t lo = __atomic_load_n(&object_min, __ATOMIC_ACQUIRE), hi = __atomic_load_n(&object_max, __ATOMIC_ACQUIRE);
+    for (int k = 0; k < 8; k++)
+        if (maybe_object(t->cpu.x[k], lo, hi)) prepare(t, t->cpu.x[k]);
+    if (maybe_object(t->cpu.x[20], lo, hi)) prepare(t, t->cpu.x[20]);   /* native swiftself is outside the C argument mask */
 }
 
 void hao_swift_objects_result(hao_thread *t, uint64_t target, uint64_t indirect)
@@ -284,6 +315,30 @@ void hao_swift_objects_result(hao_thread *t, uint64_t target, uint64_t indirect)
     hao_swift_objects_args(t);
     uint64_t first;
     if (read_memory(t, indirect, &first, sizeof first)) prepare(t, first);
+}
+
+/* hao_swift_objects_result for a leaf run on another state (jit.c hao_jit_leaf_run): its result registers X */
+void hao_swift_objects_leaf_result(hao_thread *t, uint64_t target, uint64_t x[4])
+{
+    if (__atomic_load_n(&factory_count, __ATOMIC_RELAXED)) {
+        size_t h = hash(target, FACTORY_SLOTS - 1);
+        for (size_t k = 0; k < FACTORY_SLOTS; k++) {
+            uint64_t f = __atomic_load_n(&factories[(h + k) & (FACTORY_SLOTS - 1)], __ATOMIC_ACQUIRE);
+            if (!f) break;
+            if (f == target) {
+                if (hao_is_guest_function(x[0])) {
+                    uint64_t fn = x[0];
+                    x[0] = hao_thunk_for(fn);
+                    if (x[0] != fn) __atomic_fetch_add(&factory_results, 1, __ATOMIC_RELAXED);
+                }
+                break;
+            }
+        }
+    }
+    if (!__atomic_load_n(&object_count, __ATOMIC_RELAXED)) return;
+    uint64_t lo = __atomic_load_n(&object_min, __ATOMIC_ACQUIRE), hi = __atomic_load_n(&object_max, __ATOMIC_ACQUIRE);
+    for (int k = 0; k < 4; k++)
+        if (maybe_object(x[k], lo, hi)) prepare(t, x[k]);
 }
 
 static void note_factory(uint64_t f)

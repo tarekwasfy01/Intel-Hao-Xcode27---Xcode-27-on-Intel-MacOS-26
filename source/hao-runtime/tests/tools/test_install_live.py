@@ -47,10 +47,10 @@ def hao_stub(uuid):
 
 
 def aot_cache(guest, gen):
-    """A v8 AOT cache header for GUEST (hex) made by the libhao whose LC_UUID is GEN (hex), bound to a cdhash."""
+    """A v10 AOT cache header for GUEST (hex) made by the libhao whose LC_UUID is GEN (hex), bound to a cdhash."""
     h = bytearray(144)
     h[:8] = b'HAOAOT2\0'
-    struct.pack_into('<II', h, 8, 8, 144)
+    struct.pack_into('<II', h, 8, 10, 144)
     h[16:32], h[32:48] = bytes.fromhex(guest), bytes.fromhex(gen)
     struct.pack_into('<I', h, 96, 1)
     return bytes(h)
@@ -208,7 +208,7 @@ class InstallLive(unittest.TestCase):
         self.assertEqual(self.changed(), ['usr/lib/hao/aot/%s.aot' % self.aot, 'usr/lib/hao/install.json'], out)
         self.assertIn('1 files written, 0 programs embedded, 0 stubs restubbed, 0 files replaced, 0 AOT caches removed', out)
         rec = self.assert_record_as_fresh(self.p2)
-        self.assertEqual(rec['aot_caches'], dict(libhao_uuid='3' * 32, caches=1, bytes=144, removed_stale=[]))
+        self.assertEqual(rec['aot_caches'], dict(libhao_uuid='3' * 32, caches=1, mapped_caches=0, bytes=144, removed_stale=[]))
         self.assertIsNone(rec['live']['previous'])
         self.before = tree(self.system)
         rc, out = self.live(self.p2, '--system', self.system)

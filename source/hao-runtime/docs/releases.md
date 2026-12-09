@@ -12,11 +12,11 @@ and a SHA-256-pinned manifest; the assembly pins the complete selection.
 | AOT recipe | runtime-bound AOT caches and how to generate them | runtime, compatibility |
 | build record | the original build record and logs | |
 
-The runtime consumes interface v2 and AOT v8. An AOT v8 cache names the
+The runtime consumes interface v2 and AOT v10. An AOT v10 cache names the
 runtime that generated it (its plain LC_UUID), the cdhash of the guest it was
 translated from and the optional CPU features its code may use
 (`include/hao/aot.h`, `include/hao/cpufeat.h`); the AOT recipe's
-`format_version` is 8 and each guest binding records the header's `id_kind`,
+`format_version` is 10 and each guest binding records the header's `id_kind`,
 `id_hash`, `code_id` and `cpu_features`. Caches install into a system cache
 directory, which serves signed code only, so `check` rejects a binding whose
 identity is not a cdhash. Release caches are generated with
@@ -63,7 +63,7 @@ contract between hao-runtime and the image builder, checked by the hao-contract
   name;
 - `units_sha256`: the interface-unit set, as in `build.json`;
 - `layout_version`: the install layout `hao-install.py` reads, now 1;
-- `aot`: for a payload with AOT caches, their `format_version` (8), the `cpu`
+- `aot`: for a payload with AOT caches, their `format_version` (10), the `cpu`
   they were generated for (`baseline`), the union of the CPU profiles their
   headers record (`cpu_profile`, `include/hao/cpufeat.h` bits) and the number
   of `caches`; null without caches;
@@ -137,3 +137,12 @@ generated for another build, or for `dyld_shared_cache_x86_64h`, are refused.
 `--history` checks every commit reachable from the selected ref against the
 allowlist that commit carried (`distribution/runtime-files.txt` before the
 file moved to `releases/`).
+
+### Prebuilt Swift metadata
+
+A payload carries no Swift metadata files. Prebuilt guest metadata ships in the
+shared-cache family's guest-record region, built with the cache, and
+`hao_release.py` refuses a `UUID.swmd` file in a bundle. Metadata is never captured
+by running a GUI application during payload generation.Metadata is never captured
+by running a GUI application during payload generation. Application-specific
+coverage and first-open performance require their own acceptance evidence.

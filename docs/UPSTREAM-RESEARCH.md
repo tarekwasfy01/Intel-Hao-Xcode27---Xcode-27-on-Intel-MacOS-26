@@ -8,9 +8,7 @@ into Hao or that Xcode 27 on macOS 26 will work.
 ## Hao runtime: the actual foundation
 
 Upstream: [lythka/hao-runtime](https://github.com/lythka/hao-runtime), pinned
-here at `f3abab48c2a6022c2bd1a24aede6ba42fdb7076e`. The pristine source lives
-in `source/hao-runtime/`; `patches/hao-runtime/xcode27-tahoe.patch` holds
-our separate target-specific changes.
+here at `d25585f7d4ad1215953fc0ee2fe9876c339e5944`. The complete source plus the applied project integration lives in `source/hao-runtime/`; the reproducible local delta is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `b02179952559c7faf7ce27c3ceab100c4fd3778e19dabfea5248fd9bc2f548b1`). Existing prebuilt release artifacts still use the earlier base recorded in their manifest; updating the vendored source alone does not update those binaries.
 
 The upstream describes an ARM64/ARM64e-on-Intel runtime with a Mach-O loader,
 interpreter, JIT, AOT cache support, and bridges between guest code and native

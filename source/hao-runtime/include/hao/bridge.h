@@ -83,6 +83,8 @@
  * False means absent/malformed export information; no negative proof is valid. */
 typedef void (*hao_native_export_visitor)(void *, const char *, const void *);
 bool hao_bridge_native_exports(const void *address, hao_native_export_visitor visit, void *context);
+/* whether any image dyld has loaded exports name (C name, no leading underscore), in any visibility */
+bool hao_native_exported(const char *name);
 
 enum { HAO_BR_UNKNOWN = 0, HAO_BR_EXACT = 1, HAO_BR_TYPED = 2, HAO_BR_REFUSED = 3, HAO_BR_NCLASS = 4 };
 
@@ -151,9 +153,14 @@ typedef struct hao_plan {
                                        * 'k' (UNKNOWN synchronous Swift function: packed stack arguments from the
                                        * call site, HAO_KIND_SITEPACK), 0 */
     uint8_t reported;                 /* HAO_BRIDGE_CHECK printed its first-call line */
-    uint16_t swift_enum;              /* NSTextAlignment registers converted (hao_swift_textalign): bits 0-7
+    uint16_t swift_enum;              /* NSTextAlignment registers converted (hao_swift_textalign, or a C function
+                                       * of enumabi_gen.inc, bridge.c enum_fn_regs): bits 0-7
                                        * arguments x0-x7, HAO_SWIFT_ENUM_RESULT the result */
     uint8_t probes;                   /* HAO_PLAN_PROBE: calls that looked for an ObjC type */
+    uint8_t raw;                      /* a Swift runtime reference counting or exclusivity entry point (swiftcc.c
+                                       * hao_swift_runtime_raw): C calling convention, integer arguments in x0-x5
+                                       * and result in x0, nothing to convert; translated code calls it directly
+                                       * (runtime.c hao_native_from_code) */
     uint8_t swiftfn;                  /* 1: bound under a Swift mangled name (a guest function passed to it is a
                                        * Swift function value); kept by every later plan of the address */
     uint64_t sel;                     /* HAO_BRS_OBJCIMP: the selector the method was found by */
@@ -241,6 +248,7 @@ void hao_ld_value_to_guest(const char *enc, const void *n, void *g);
 struct hao_cpu;
 unsigned hao_objc_enum_args(struct hao_cpu *c, uint64_t target, bool callback);
 void hao_objc_enum_result(struct hao_cpu *c, unsigned token);
+bool hao_objc_enum_selector(uint64_t sel);
 /* NSUnarchiver type strings whose BOOL codes were passed as x86_64's, and ones with a 'B' left as
  * they were (not in a guest image, or the table full) */
 extern uint64_t hao_objc_bool_strings, hao_objc_bool_unconverted;

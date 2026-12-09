@@ -538,6 +538,21 @@ static uint64_t rflags_to_image(uint64_t rf)
     return hao_flags_from_rflags(rf);
 }
 
+/* the field of x86 register `r` in a thread state (r9-r11, r13-r15: the ones
+ * hao_jit_locate_regs reports), or NULL */
+static uint64_t *host_reg(_STRUCT_X86_THREAD_STATE64 *hs, int r)
+{
+    switch (r) {
+    case 9: return &hs->__r9;
+    case 10: return &hs->__r10;
+    case 11: return &hs->__r11;
+    case 13: return &hs->__r13;
+    case 14: return &hs->__r14;
+    case 15: return &hs->__r15;
+    default: return NULL;
+    }
+}
+
 static void set_default(int sig)
 {
     struct sigaction d;
@@ -545,6 +560,8 @@ static void set_default(int sig)
     d.sa_handler = SIG_DFL;
     hao_sys_sigaction(sig, &d, NULL);
 }
+
+static bool synchronous(int sig, const siginfo_t *si);
 
 /* Run guest handler h for sig on thread t, which the signal interrupted in
  * the state described by the native context nuc. */
@@ -561,7 +578,10 @@ static void deliver(hao_thread *t, int sig, uint64_t h, int flags, const siginfo
                      (hs->__rip == brk_addr || hs->__rip == brk_addr + 1) &&
                      ((uintptr_t)si->si_addr == brk_addr || (uintptr_t)si->si_addr == brk_addr + 1);
     uint64_t pc = c->pc;
-    if (in_guest && !hao_jit_locate(hs->__rip, &pc, &flags_in_host)) {
+    int8_t xhost[32];
+    bool located = false, at_start = false;
+    memset(xhost, -1, sizeof xhost);
+    if (in_guest && !(located = hao_jit_locate_regs(hs->__rip, &pc, &flags_in_host, xhost, &at_start))) {
         if (c->host_scratch[HAO_SCRATCH_HELPER]) pc = c->host_scratch[HAO_SCRATCH_HELPER];
     }
     uint64_t fl_image = flags_in_host ? rflags_to_image(hs->__rflags) : c->flags;
@@ -640,6 +660,24 @@ static void deliver(hao_thread *t, int sig, uint64_t h, int flags, const siginfo
     if (m->ns.fpcr != orig.ns.fpcr) c->fpcr = m->ns.fpcr;
     if (memcmp(&fr->uc.uc_sigmask, &orig_mask, sizeof orig_mask)) nuc->uc_sigmask = fr->uc.uc_sigmask;
     bool moved = m->ss.pc != orig.ss.pc && (guest_brk || in_guest) && t->seg;
+    /* Registers changed in place, in translated code: it reads some of them
+     * from host registers (jit.c's register cache). After a fault, or a
+     * signal taken before the instruction began, the instruction runs again
+     * from the dispatcher with them, as the processor runs it again when the
+     * handler returns. Inside an instruction the changes go into those host
+     * registers too: each holds at most one guest register (jit.c rc_copy),
+     * so every change has its own place. */
+    bool edited = memcmp(m->ss.x, orig.ss.x, sizeof m->ss.x) || m->ss.fp != orig.ss.fp || m->ss.lr != orig.ss.lr ||
+                  m->ss.sp != orig.ss.sp;
+    if (!moved && edited && located && t->seg) {
+        if (synchronous(sig, si) || at_start) moved = true;   /* to m->ss.pc, the located pc */
+        else {
+            for (int k = 0; k < 32; k++) {
+                uint64_t *r = xhost[k] >= 0 ? host_reg(hs, xhost[k]) : NULL;
+                if (r) *r = c->x[k];
+            }
+        }
+    }
     if ((m->ss.cpsr ^ orig.ss.cpsr) >> 28) {
         hao_set_nzcv(&tmp, m->ss.cpsr >> 28);
         if (flags_in_host && !moved)
@@ -1106,10 +1144,16 @@ static int hao_native_sigaction(int sig, const struct sigaction *act, struct sig
  * the signal handlers hao runs (tramp, hao_signal_forward: the kernel adds
  * sa_mask, which may hold them) never probe. A native handler of another
  * signal whose sa_mask holds SIGSEGV or SIGBUS (libhao_identity's sigaction
- * reports it) turns the reads off for the process, and so does a process
- * without libhao_identity's hooks or with HAO_NO_PROBE=1. Callers then use
- * mach_vm_read_overwrite, which never faults. */
+ * reports it) blocks them while it runs without a mask call; hao code runs
+ * inside it only when it calls guest code, which enters a segment
+ * (hao_run). Once such a handler exists, the first read in a segment (and
+ * after its re-entry by a guest longjmp) asks the kernel for the thread's
+ * mask, and the reads are off inside a segment that runs with them
+ * blocked. A process without libhao_identity's hooks or with
+ * HAO_NO_PROBE=1 has them off. Callers then use mach_vm_read_overwrite,
+ * which never faults. */
 static int probe_off = 1;   /* until the hooks are registered */
+static int handler_masks;   /* a native handler with SIGSEGV or SIGBUS in its sa_mask was installed */
 uint64_t hao_probe_faults;
 const uint64_t *hao_vm_gen;
 
@@ -1119,11 +1163,21 @@ static void mask_changed(int blocked)
     if (t) t->sync_masked = blocked;
 }
 
-static void handler_mask_sync(void) { __atomic_store_n(&probe_off, 1, __ATOMIC_RELAXED); }
+static void handler_mask_sync(void) { __atomic_store_n(&handler_masks, 1, __ATOMIC_SEQ_CST); }
 
 bool hao_probe_safe(const hao_thread *t)
 {
-    return t && !t->sig_nest && !t->sync_masked && !__atomic_load_n(&probe_off, __ATOMIC_RELAXED);
+    if (!t || t->sig_nest || t->sync_masked || __atomic_load_n(&probe_off, __ATOMIC_RELAXED)) return false;
+    if (!__atomic_load_n(&handler_masks, __ATOMIC_RELAXED)) return true;
+    /* the segment's mask, asked of the kernel at its first read (a mask call cannot fail with a NULL set) */
+    hao_seg *seg = t->seg;
+    if (!seg) return false;
+    if (seg->sync_state == HAO_SYNC_UNKNOWN) {
+        sigset_t cur;
+        bool blocked = pthread_sigmask(SIG_BLOCK, NULL, &cur) || sigismember(&cur, SIGSEGV) == 1 || sigismember(&cur, SIGBUS) == 1;
+        seg->sync_state = blocked ? HAO_SYNC_BLOCKED : HAO_SYNC_OPEN;
+    }
+    return seg->sync_state == HAO_SYNC_OPEN;
 }
 
 /* xnu's handle_ux_exception (bsd/uxkern/ux_exception.c): a KERN_PROTECTION_FAILURE whose address lies in
@@ -1162,6 +1216,22 @@ bool hao_probe_addr_ok(uint64_t a)
     return !(a >= main_stack_lo && a < main_stack_hi);
 }
 
+bool hao_in_main_stack_window(uint64_t a)
+{
+    return main_stack_bounds() && a >= main_stack_lo && a < main_stack_hi;
+}
+
+/* [a, a+n) lies in the live part of the main thread's stack and the caller runs on that stack: between
+ * the caller's own frame and the stack's top. Those are the frames of the running thread, in use by its
+ * callers (a native caller's locals a scanned argument points at), so a plain load there cannot fault and
+ * xnu's overflow rule above never comes into play; it costs no Mach call. Any other address in the window
+ * (below the frame: dead or not yet used, or another thread's view of the main stack) is not this. */
+__attribute__((noinline)) bool hao_main_stack_live(uint64_t a, uint64_t n)
+{
+    uint64_t sp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    return main_stack_bounds() && sp >= main_stack_lo && sp < main_stack_hi && a >= sp && n <= main_stack_hi - a;
+}
+
 void hao_signals_hook(void)
 {
     void (*reg)(int (*)(int, const struct sigaction *, struct sigaction *)) =
@@ -1171,5 +1241,7 @@ void hao_signals_hook(void)
     int (*mreg)(void (*)(int), void (*)(void)) = (int (*)(void (*)(int), void (*)(void)))dlsym(RTLD_DEFAULT, "hao_identity_mask_hook");
     const uint64_t *(*vg)(void) = (const uint64_t *(*)(void))dlsym(RTLD_DEFAULT, "hao_identity_vm_gen");
     if (vg) hao_vm_gen = vg();
-    if (mreg && !mreg(mask_changed, handler_mask_sync) && !hao_opt.no_probe) __atomic_store_n(&probe_off, 0, __ATOMIC_RELAXED);
+    if (!mreg || hao_opt.no_probe) return;
+    if (mreg(mask_changed, handler_mask_sync)) handler_mask_sync();
+    __atomic_store_n(&probe_off, 0, __ATOMIC_RELAXED);
 }

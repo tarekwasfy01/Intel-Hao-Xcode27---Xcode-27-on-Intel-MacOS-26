@@ -22,6 +22,9 @@
 #include "hao/macho.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
+#ifdef HAO_VALUE_PROFILE
+#include <mach/mach_time.h>
+#endif
 #include <mach/mach_vm.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
@@ -55,13 +58,20 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t witness_setup_lock = PTHREAD_MUTEX_INITIALIZER;   /* guest calls of witnesses, below */
 static pthread_mutex_t storage_lock = PTHREAD_MUTEX_INITIALIZER;         /* storage destroy hooks, below */
 static pthread_mutex_t list_lock = PTHREAD_MUTEX_INITIALIZER;            /* the report-only list's test keys, below */
-static plan *plans;
+static plan *plans;   /* every plan made (never freed); found through plan_map */
+/* (metadata, facts epoch) -> plan: read without a lock on every value crossing (prepare); published under `lock`.
+ * Before, each crossing took the lock and scanned every plan made so far: thousands in a SwiftUI process. */
+static hao_gmap plan_map = HAO_GMAP_INIT(3, 2, 8, 20);
+static int plan_map_full;   /* the map could not grow: plans made since are found on the list, under `lock` */
 static const witnesses *vwt(const void *type) { return ((const witnesses *const *)type)[-1]; }
 static bool native_function(uint64_t pc)
 {
     return pc && !hao_is_trap(pc) && !hao_image_for_code(pc) && !hao_guest_of_entry(pc);
 }
 static void storage_fork_child(void);
+#ifdef HAO_VALUE_PROFILE
+static void route_profile_fork_child(void);
+#endif
 void hao_swift_value_fork_child(void)
 {
     lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
@@ -69,11 +79,15 @@ void hao_swift_value_fork_child(void)
     storage_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
     list_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
     storage_fork_child();
+#ifdef HAO_VALUE_PROFILE
+    route_profile_fork_child();
+#endif
     hao_sv_native_leaf_fork_child();
     tables_fork_child();
     walk_facts_fork_child();
     recipe_fork_child();
     resolve_names_fork_child();
+    hao_sv_enum_facts_fork_child();
 }
 typedef struct { const char *text; uintptr_t length; } type_name;
 static type_name name_of(const void *type)
@@ -122,13 +136,29 @@ static void refuse(const void *type, const char *why, const char *kind)
 #define SEEN_LIMIT 1024
 static struct { const void *type; const char *why; } seen[SEEN_LIMIT];
 static unsigned nseen;
+/* (type, why) of seen[], read without the lock (a refused value of a reported type asks at every value) */
+static hao_gmap seen_map = HAO_GMAP_INIT(3, 2, 6, 12);
+static bool seen_map_short;   /* a pair could not be added (no memory): reported() scans seen[] */
+static bool seen_has(const void *type, const char *why)
+{
+    uint64_t key[2] = {(uint64_t)(uintptr_t)type, (uint64_t)(uintptr_t)why};
+    return type && hao_gmap_get(&seen_map,key);
+}
 static bool first_report(const void *type, const char *why)
 {
+    if (seen_has(type,why)) return false;
     bool first = true, full = false;
     hao_crit_enter(); pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < nseen && first; ++i) first = seen[i].type != type || seen[i].why != why;
     if (first) {
-        if (nseen < SEEN_LIMIT) { seen[nseen].type = type; seen[nseen].why = why; nseen++; full = nseen == SEEN_LIMIT; }
+        if (nseen < SEEN_LIMIT) {
+            seen[nseen].type = type; seen[nseen].why = why; nseen++; full = nseen == SEEN_LIMIT;
+            uint64_t key[2] = {(uint64_t)(uintptr_t)type, (uint64_t)(uintptr_t)why};
+            bool fresh;
+            uint64_t *slot = type ? hao_gmap_claim(&seen_map,key,&fresh) : NULL;
+            if (slot && fresh) { slot[2] = 1; hao_gmap_publish(&seen_map,slot,key); }
+            else if (!slot) __atomic_store_n(&seen_map_short, true, __ATOMIC_RELEASE);
+        }
         else first = false;
     }
     pthread_mutex_unlock(&lock); hao_crit_leave();
@@ -138,6 +168,9 @@ static bool first_report(const void *type, const char *why)
 /* Whether (TYPE, WHY) was reported before, without recording it. */
 static bool reported(const void *type, const char *why)
 {
+    if (seen_has(type,why)) return true;
+    /* every non-null pair of seen[] is in the map, published before the lock is left */
+    if (type && !__atomic_load_n(&seen_map_short, __ATOMIC_ACQUIRE)) return false;
     bool found = false;
     hao_crit_enter(); pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < nseen && !found; ++i) found = seen[i].type == type && seen[i].why == why;
@@ -232,6 +265,108 @@ static bool native_image_of(uint64_t pc, uint8_t uuid[16], uint64_t *offset)
     }
     return false;
 }
+#ifdef HAO_VALUE_PROFILE
+/* Root certification provenance, not SwiftUI update counts. The reason strings
+ * are internal literals whose lifetime is the process's. No value or storage
+ * address is retained. Snapshotting and name resolution happen off the hot
+ * path. Elapsed time ends at the initial successful walk, the null-storage
+ * detection, or the completed retry/refusal decision. Only the last includes
+ * refusal reporting. Nested callbacks overlap; these rows are not exclusive
+ * CPU or frame time. */
+enum { ROUTE_CAP = 16384, ROUTE_PROBES = 64 };
+typedef struct {
+    const void *type, *root;
+    const char *reason;
+    uint64_t lr, pc, callback, target, calls, ticks, retries, failed, patched, patches;
+    unsigned mode;
+} route_row;
+static route_row route_rows[ROUTE_CAP];
+static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t route_dropped;
+static void route_profile_fork_child(void)
+{
+    route_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    memset(route_rows,0,sizeof route_rows);
+    route_dropped = 0;
+}
+static void route_note(const void *type, const void *root, const char *reason, uint64_t lr, uint64_t pc,
+                       unsigned mode, uint64_t start, int result, int retry)
+{
+    if (!start) return;
+    uint64_t ticks = mach_absolute_time() - start;
+    mode |= pthread_main_np() ? 1u << 17 : 0;
+    hao_thread *thread = hao_current_peek();   /* never creates a thread state */
+    uint64_t callback = thread ? thread->callback_guest : 0, target = thread ? thread->native_target : 0;
+    uint64_t h = ((uintptr_t)type >> 3) ^ ((uintptr_t)root >> 7) ^ ((uintptr_t)reason >> 3) ^
+                 (lr >> 2) ^ (pc >> 2) ^ (callback >> 2) ^ (target >> 2) ^ mode;
+    h ^= h >> 33; h *= UINT64_C(0xff51afd7ed558ccd); h ^= h >> 33;
+    unsigned at = (unsigned)h & (ROUTE_CAP - 1);
+    hao_crit_enter(); pthread_mutex_lock(&route_lock);
+    for (unsigned i = 0; i < ROUTE_PROBES; ++i, at = (at + 1) & (ROUTE_CAP - 1)) {
+        route_row *r = route_rows + at;
+        if (r->calls && (r->type != type || r->root != root || r->reason != reason ||
+                        r->lr != lr || r->pc != pc || r->callback != callback || r->target != target || r->mode != mode)) continue;
+        r->type = type; r->root = root; r->reason = reason;
+        r->lr = lr; r->pc = pc; r->callback = callback; r->target = target; r->mode = mode;
+        r->calls++; r->ticks += ticks; r->retries += retry != 0;
+        r->failed += result < 0; r->patched += result > 0;
+        r->patches += result > 0 ? (unsigned)result : 0;
+        pthread_mutex_unlock(&route_lock); hao_crit_leave();
+        return;
+    }
+    route_dropped++;
+    pthread_mutex_unlock(&route_lock); hao_crit_leave();
+}
+static void route_address(FILE *f, uint64_t pc)
+{
+    hao_image *image = pc ? hao_image_for_addr(pc) : NULL;
+    uint8_t uuid[16];
+    uint64_t offset = 0;
+    bool native = !image && native_image_of(pc,uuid,&offset);
+    fputs("{\"image\":",f);
+    json_uuid(f,image && image->has_uuid ? image->uuid : native ? uuid : NULL);
+    fprintf(f,",\"offset\":%llu,\"resolved\":%s}",
+            (unsigned long long)(image ? pc - image->base : offset),image || native ? "true" : "false");
+}
+void hao_swift_value_profile_report(FILE *f)
+{
+    route_row *rows = malloc(sizeof route_rows);
+    if (!rows) { fputs("hao-value-routes: snapshot allocation failed\n",f); return; }
+    hao_crit_enter(); pthread_mutex_lock(&route_lock);
+    memcpy(rows,route_rows,sizeof route_rows); memset(route_rows,0,sizeof route_rows);
+    uint64_t dropped = route_dropped; route_dropped = 0;
+    pthread_mutex_unlock(&route_lock); hao_crit_leave();
+    mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+    fprintf(f,"hao-value-routes: dropped=%llu timing=inclusive-certification\n",(unsigned long long)dropped);
+    for (unsigned i = 0; i < ROUTE_CAP; ++i) {
+        const route_row *r = rows + i;
+        if (!r->calls) continue;
+        type_name type = name_of(r->type), root = name_of(r->root);
+        fprintf(f,"hao-value-route {\"v\":1,\"mode\":%u,\"calls\":%llu,\"ms\":%.6f,"
+                "\"retries\":%llu,\"failed\":%llu,\"patched\":%llu,\"patches\":%llu,\"reason\":",
+                r->mode,(unsigned long long)r->calls,(double)r->ticks * tb.numer / tb.denom / 1e6,
+                (unsigned long long)r->retries,(unsigned long long)r->failed,
+                (unsigned long long)r->patched,(unsigned long long)r->patches);
+        json_text(f,r->reason,strlen(r->reason));
+        fputs(",\"type\":",f); json_text(f,type.text,type.length);
+        fputs(",\"root\":",f); json_text(f,root.text,root.length);
+        fputs(",\"caller\":",f); route_address(f,r->lr);
+        fputs(",\"callee\":",f); route_address(f,r->pc);
+        fputs(",\"callback\":",f); route_address(f,r->callback);
+        fputs(",\"native_target\":",f); route_address(f,r->target);
+        fputs("}\n",f);
+    }
+    free(rows);
+}
+#define ROUTE_START() uint64_t route_start = hao_opt.metadata_count ? mach_absolute_time() : 0; const char *route_reason = why
+#define ROUTE_NOTE(result, retry) route_note(type,root,route_reason,lr,pc, \
+    ((unsigned)existentials & 1u) | ((unsigned)existentials & 6u) << 1 | \
+    (known_layout ? 1u << 16 : 0),route_start,result,retry)
+#else
+#define ROUTE_START() ((void)0)
+#define ROUTE_NOTE(result, retry) ((void)0)
+#endif
+
 /* The native function the guest is calling (hao_thread native_target), by
  * name for an audit record: the call map's symbol for it (swiftcall.c), else
  * its exported name, else the method descriptor ("...Tq") whose
@@ -335,6 +470,20 @@ static void audit_record(const void *type, const char *key, const char *why, uin
     if (t && t->callback_guest) json_callback(f,t->callback_guest);
     fprintf(f,"}\n");
     funlockfile(f);
+    if (hao_strict_on()) {
+        /* each audit record is a strict failure (hao/runtime.h), by its type's key; a type without one (a builtin)
+         * by its nearest named parent, as tools/hao_sv_reportlist.py reads the record */
+        char k[2048] = "";
+        const void *named = type;
+        for (unsigned d = chain ? (depth < HAO_SV_AUDIT_CHAIN ? depth : HAO_SV_AUDIT_CHAIN) : 0; ; named = chain[--d]) {
+            uint64_t n = 0;
+            const char *m = named ? walk_fact_mangled(named,&n) : NULL;
+            if (!m || !walk_fact_key(m,n,k,sizeof k)) k[0] = 0;
+            if (k[0] || !d) break;
+        }
+        if (!type && key) strlcpy(k,key,sizeof k);
+        hao_strict_failure("swift-value",k,why);
+    }
 }
 static void audit(const void *type, const char *why, const void *walked, const void *value, int existentials,
                   const void *root, uint64_t lr, uint64_t pc, bool once)
@@ -595,6 +744,7 @@ void hao_swift_call_refused(const void *type, const char *key, const char *why, 
         pass ? "passed through unconverted (HAO_SWIFT_VALUE_PASSTHROUGH)" :
         report_only ? "not converted, passed as found (report-only)" : "refused",why,symbol ? symbol : "?",
         key ? " type=" : "",key ? key : "",(unsigned long long)lr);
+    if (report_only) hao_strict_failure("swift-value",key ? key : symbol ? symbol : "?",why);
     if (!pass && !report_only) abort();
 }
 
@@ -648,11 +798,12 @@ static void pass_note(const void *type, unsigned passes)
 static int certified_patches(const void *type, const void *value, empty_patch *p, unsigned cap, int existentials,
                              int (*known_layout)(const void *), const char *why, const void *root, uint64_t lr, uint64_t pc)
 {
+    ROUTE_START();
     const void *unresolved = type;
     unsigned passes = 0;
-    if (!value) { decline(type,"null value storage",NULL,NULL,root,lr,pc); return 0; }
+    if (!value) { ROUTE_NOTE(-1,0); decline(type,"null value storage",NULL,NULL,root,lr,pc); return 0; }
     int n = collect_value_patches(type,value,p,cap,&unresolved,existentials,known_layout,&passes);
-    if (n >= 0) { pass_note(type,passes); return n; }
+    if (n >= 0) { ROUTE_NOTE(n,0); pass_note(type,passes); return n; }
     /* The walk stops at its first failure; the partial walk goes on past it
      * and may find a known-wrong part beyond. */
     unsigned rest = 0;
@@ -662,6 +813,7 @@ static int certified_patches(const void *type, const void *value, empty_patch *p
     else if (passes & HAO_SV_KNOWN_WRONG) why = "value native code would misread";   /* Recipe.h HAO_SV_KNOWN_WRONG */
     if (n < 0) n = 0;
     bool allow_partial = decline_walk(unresolved ? unresolved : type,why,type,value,existentials,root,lr,pc,(unsigned)n);
+    ROUTE_NOTE(allow_partial ? n : -1,1);
     return allow_partial ? n : 0;
 }
 /* Whether a value of TYPE needs certification at a boundary: some node of
@@ -696,6 +848,14 @@ static const gnode *node_kept(const void *type, uint64_t mode)
     uint64_t key[2] = {(uint64_t)(uintptr_t)type, mode};
     const uint64_t *e = hao_gmap_get(&graph_nodes,key);
     return e ? (const gnode *)(uintptr_t)e[2] : NULL;
+}
+/* TYPE's kept node for (facts epoch, EXISTENTIALS) says nothing in it or below needs the walk: no part
+ * unsettled, no nil to convert, not past the walk's bounds. Only a node already kept answers (no node is
+ * made here): the walk asks per field, and an unknown type is walked as before (Recipe.c collect). */
+int hao_sv_type_settled(const void *type, int existentials)
+{
+    const gnode *n = node_kept(type,walk_facts_epoch() * 2 + (existentials ? 1 : 0));
+    return n && !(n->flags & (NODE_AFFECTED | NODE_FAILED | NODE_INVALID | NODE_LOCAL));
 }
 static void node_free(gnode *n) { if (n) { free(n->child); free(n); } }
 /* Keep N for MODE: the node to use (another thread's, when it kept one
@@ -967,11 +1127,16 @@ static const plan *prepare(const void *type)
 {
 retry:;
     uint64_t epoch = walk_facts_epoch();
-    hao_crit_enter(); pthread_mutex_lock(&lock);
-    for (plan *p = plans; p; p = p->next) if (p->type == type && p->image_epoch == epoch) {
-        pthread_mutex_unlock(&lock); hao_crit_leave(); return p;
+    uint64_t key[2] = {(uint64_t)(uintptr_t)type, epoch};
+    const uint64_t *hit = hao_gmap_get(&plan_map,key);
+    if (hit) return (const plan *)(uintptr_t)hit[2];
+    if (__atomic_load_n(&plan_map_full, __ATOMIC_ACQUIRE)) {
+        hao_crit_enter(); pthread_mutex_lock(&lock);
+        for (plan *p = plans; p; p = p->next) if (p->type == type && p->image_epoch == epoch) {
+            pthread_mutex_unlock(&lock); hao_crit_leave(); return p;
+        }
+        pthread_mutex_unlock(&lock); hao_crit_leave();
     }
-    pthread_mutex_unlock(&lock); hao_crit_leave();
     builder b;
     graph_run g = {0};
     bool syms = builder_init(&b,false);
@@ -997,11 +1162,22 @@ retry:;
         pthread_mutex_unlock(&lock); hao_crit_leave();
         free(p->entries); free(p); goto retry;
     }
-    for (plan *old = plans; old; old = old->next) if (old->type == type && old->image_epoch == epoch) {
+    bool fresh;
+    uint64_t *slot = hao_gmap_claim(&plan_map,key,&fresh);
+    if (slot && !fresh) {   /* another thread made it first */
+        const plan *old = (const plan *)(uintptr_t)slot[2];
         pthread_mutex_unlock(&lock); hao_crit_leave();
         free(p->entries); free(p); return old;
     }
+    if (!slot) {   /* the map is full: the list, as before the map */
+        for (plan *old = plans; old; old = old->next) if (old->type == type && old->image_epoch == epoch) {
+            pthread_mutex_unlock(&lock); hao_crit_leave();
+            free(p->entries); free(p); return old;
+        }
+        __atomic_store_n(&plan_map_full, 1, __ATOMIC_RELEASE);
+    }
     p->next = plans; plans = p;
+    if (slot) { slot[2] = (uint64_t)(uintptr_t)p; hao_gmap_publish(&plan_map,slot,key); }
     pthread_mutex_unlock(&lock); hao_crit_leave();
     return p;
 }
@@ -1982,7 +2158,13 @@ static void storage_value(const void *type, char *value, bool guest_made, empty_
          * as found, native-made for all hao knows (docs/ISSUES.md). */
         const void *unresolved;
         unsigned passes = 0;
+#ifdef HAO_VALUE_PROFILE
+        uint64_t route_start = hao_opt.metadata_count ? mach_absolute_time() : 0;
+#endif
         count = collect_value_patches(type,value,p,cap,&unresolved,1,NULL,&passes);
+#ifdef HAO_VALUE_PROFILE
+        route_note(type,type,"native storage final destruction",0,0,1,route_start,count,0);
+#endif
         if (count < 0 && (passes & HAO_SV_UNCONVERTIBLE))
             decline(unresolved ? unresolved : type,"guest-encoded nil in a shared box at its final destruction",type,value,type,0,0);
         if (count > 0 && !strip_guest(type,p,&count)) count = 0;
@@ -2218,16 +2400,32 @@ void *hao_swift_borrow_to_native(const void *type, const void *value)
  * borrows the guest's references: a cast that takes the source on success
  * or destroys it on failure consumes them as it would the original's, and
  * its storage is freed after. */
+/* Every native call asks this, so the answer is kept: the address once
+ * found, and otherwise the native-call generation (hao_ncache_gen) of the
+ * last lookup that found nothing. Swift may be loaded by a later dlopen;
+ * the guest's first call of swift_dynamicCast then binds a new plan, which
+ * moves the generation (bridge.c tab_put) before this runs for it, so a
+ * miss is looked up again only after such a change. A lookup nested in
+ * another (hao_dlsym) reports a miss that is not one: it is not kept. */
+static uint64_t dyncast_fn, dyncast_miss_gen;
 bool hao_swift_dyncast_before(hao_cpu *c, uint64_t native, hao_dyncast_call *k)
 {
-    /* Some interposed plans have no native target. A missing lookup is not
-     * a function, and Swift may be loaded by a later dlopen: cache only a
-     * successful resolution, as HAO_DLSYM does. */
+    /* Some interposed plans have no native target. */
     if (!native || hao_opt.no_swift_values) return false;
-    hao_crit_enter();
-    uint64_t f = (uint64_t)(uintptr_t)HAO_DLSYM("swift_dynamicCast");
-    hao_crit_leave();
-    if (!f || native != f) return false;
+    uint64_t f = __atomic_load_n(&dyncast_fn, __ATOMIC_RELAXED);
+    if (!f) {
+        uint64_t gen = __atomic_load_n(&hao_ncache_gen, __ATOMIC_ACQUIRE);
+        if (gen == __atomic_load_n(&dyncast_miss_gen, __ATOMIC_RELAXED)) return false;
+        hao_thread *t = hao_current_peek();
+        bool nested = t && t->dlsym_depth;
+        hao_crit_enter();
+        f = (uint64_t)(uintptr_t)HAO_DLSYM("swift_dynamicCast");
+        hao_crit_leave();
+        if (f) __atomic_store_n(&dyncast_fn, f, __ATOMIC_RELAXED);
+        else if (!nested) __atomic_store_n(&dyncast_miss_gen, gen, __ATOMIC_RELAXED);
+        if (!f) return false;
+    }
+    if (native != f) return false;
     k->copy = NULL;
     k->dest = c->x[0];
     k->target = (const void *)(uintptr_t)c->x[3];

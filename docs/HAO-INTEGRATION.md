@@ -9,10 +9,7 @@ in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md#2-what-the-runtime-does) and its
 ## Source and provenance
 
 The complete source used by the Hao build is in `source/hao-runtime/`.
-It starts from upstream commit `f3abab48c2a6022c2bd1a24aede6ba42fdb7076e`
-and includes the Xcode/Tahoe changes in place. The original integration diff
-remains at `patches/hao-runtime/xcode27-tahoe.patch` to identify the published
-payload. The upstream license and notice remain beside the source.
+The vendored source now tracks upstream commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`, with the project integration applied in place. The reproducible local delta is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `b02179952559c7faf7ce27c3ceab100c4fd3778e19dabfea5248fd9bc2f548b1`). The source compiled successfully with the project’s Tahoe/Xcode 27 build flags. This source refresh does not replace the already published prebuilt payload; `releases/prebuilt-tahoe.json` remains pinned to the older runtime until a new payload is built and released. The upstream license and notice remain beside the source.
 
 ## Key boundaries
 

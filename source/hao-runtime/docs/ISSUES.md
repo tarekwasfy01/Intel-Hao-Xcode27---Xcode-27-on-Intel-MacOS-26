@@ -1,5 +1,272 @@
 # Runtime issues and measured scope
 
+## Boot-volume mapped AOT and metadata companion acceptance
+
+From a read-only system volume with signed mapped AOT and target-produced
+metadata companions, Control Center and its menu-bar agent load mapped AOT
+text and adopt 87 and 119 Optional/POD metadata candidates. Production
+canonicalization remains authoritative. This establishes admission, not
+that all candidate types are hot. In three first/second-open trials,
+median warm first update stays at 715 ms against copied AOT without
+companions; Control Center CPU is about 5.2% lower and worst panel-update
+gaps do not improve. The comparison spans a boot and system cache refresh,
+is not interleaved and cannot isolate either cache's benefit; first-use
+phases are background-load flagged. No usable-time, 60 fps, submenu or
+release-image acceptance is established.
+
+## Combined runtime optimization validation
+
+The combined runtime integrates the boundary memos, AOT layout, stub
+fusion, register forwarding, cached-accessor block coalescing, secondary
+dispatch cache and diagnostic bookkeeping bypass below. `make test` and the
+sanitizer oracle pass at 20,000 records per mode; the guest/packaging gate
+has 232 passes, the known `svoptionalxi` failure and one sandbox-profile
+input failure that passes only when rerun with its WindowManager profile.
+Independent review is pending.
+
+Nine physical Intel trials against the preceding runtime (three rotated
+blocks, copied AOT): second-open first-update latency improves by a median
+paired 5.5%, Control Center CPU by 2.8% and menu-bar agent CPU by 19.2%,
+consistently across blocks, though same-build variation overlaps the
+smaller effects. Worst update gaps do not improve consistently. These are
+not per-feature attribution, frame-presentation, usable-time or release
+results. Mapped AOT and metadata companions were not part of this
+comparison; idle preparation is unimplemented; recorder overhead is not
+calibrated; submenu transitions were not measured.
+
+## Secondary indirect-dispatch cache (experimental)
+
+A 64-entry per-thread cache keeps displaced primary jump-cache entries, so
+primary misses can avoid the translation-table probe (512 bytes per
+thread). Entries point to retained table entries with stable guest PCs, so
+interrupted replacement cannot pair one target with another's code. The
+empty-entry sentinel is never a hit: a branch to it reaches the
+unmapped-target refusal. The existing signal mismatch remains (native ARM
+SIGBUS, hao SIGABRT). Cache formats are unchanged; the runtime identity
+check rejects other builds' caches. On the host under Rosetta a controlled
+collision case improves 11% under AOT, with no clear JIT gain; outputs
+match native ARM. No application or target-hardware benefit is
+established.
+
+## Adjacent cached-result tests (experimental)
+
+Adjacent `CBZ Xn,+8; TBZ Wn,#0,target` in one immutable image stay in one
+block, removing the intermediate exit and letting the tag test reuse a
+forwarded register; both instructions keep their own PC ranges. Semantics
+and serialized formats are unchanged. This is only the null/tag-test part
+of compact accessor execution: no frame elimination, metadata memoization,
+replay or idle preparation. Under Rosetta, cached calls change -0.76% JIT
+and -0.44% AOT while alternating zero/tagged misses regress +6.40% and
++1.45%: no net application or hardware benefit is established.
+
+Signal edits sampled at the tag instruction are kept in JIT and copied AOT;
+mapped AOT sampled no exact tag hit, and sampling does not prove every
+interrupt boundary. The guest gate passes only across combined runs, not
+one clean run. A pre-existing limitation remains: an edit to x19 while the
+reported PC is the LDP restoring x19 can be lost once translated stores
+have committed (the baseline fails the same way). General
+instruction-atomic signal recovery is unresolved.
+
+
+## Swift type diagnostic bookkeeping
+
+The type-facts walk did diagnostic map, image-lookup and counter work even
+with statistics and Swift-key logging off. A wrapper now skips the
+out-of-line `key_met` body when both are disabled; facts, validation and
+conversion are unchanged, and `--stats` or `HAO_SWIFT_KEYS=1` keep the
+once-per-metadata behavior. No latency or frame-rate gain is established.
+
+## Swift metadata companion packaging
+
+`hao-image-payload --swmd DIR` stages independently produced version-1
+metadata companions for guests in the AOT list, after checking guest UUID,
+signature identity, runtime UUID, native cache UUID (an explicit native
+cache is required), bounded record layout and payload hash. Runtime
+admission still checks the loaded Swift image, relocations and metadata
+semantics. Release regeneration accepts exact inputs through `--metadata`;
+the installer removes stale companions. Release and installer tests pass,
+and a source-fixture companion is adopted before guest requests with
+native-equal output. Application coverage, target production, application
+adoption and first-open performance are separate checks; this adds no
+metadata replay or idle preparation.
+
+
+## Approved file-backed AOT integration
+
+Normal builds now try signed mapped artifacts in the approved fixed-volume
+system store, including guarded processes; set-ID processes are excluded
+and `HAO_NO_MAPPED_AOT=1` selects copied AOT. Signature, library
+validation, full-file digest, identity, bounds and fixed-volume checks
+remain mandatory; a refusal falls back to ordinary AOT, then JIT. Test
+launcher digest tables stay limited to opted-in open-tier test builds.
+`hao-image-payload --aot-mapped` generates both artifact kinds; release
+validation requires complete matching pairs and installation removes stale
+ones. Admission, differential and fallback tests pass. Guarded-process
+admission by the target kernel needs an image test.
+
+
+## AOT compatibility after fused import calls
+
+Standard caches now use format 10, invalidating format-8 code that
+predates the `hao_cpu.rt_fused` layout. Version 9 remains the experimental
+mapped wrapper, whose embedded cache must pass the format-10 checks. The
+144-byte header is unchanged. Old caches must be regenerated; there is no
+conversion, and rejection holds even with a matching generator identity
+and recomputed hash. Target-hardware installation is not established.
+
+## Control Center rapid transitions: disappearance and glass artifacts
+
+Whole-panel disappearance and overlapping glass during rapid media
+interactions remain unresolved; no runtime fix is claimed. Collapsing
+media details to the main panel is valid behavior.
+
+Core Animation phase warnings do not identify a runtime error. Native ARM,
+native Intel and hao agree that registering a handler from within the
+executing phase returns false without invoking it; the phase-4-from-0
+warnings come from AppKit display work under NSView setSubviews in
+MenuBarAgent, occur in failed and successful transitions, and the nested
+handler still runs at the next flush. A top-edge failed close also
+reproduces with bridge counting on (raw_step direct dispatch off) and on
+an earlier runtime with leaf execution off; both processes stay alive.
+These did not identify the first incorrect state or callback order.
+
+The first-use failure (opaque panel then abrupt removal on the first quick
+close after Wi-Fi details; the repeat fades) has a supported mechanism: a
+stale queued update. The application's queued expansion-completion block
+sets the transition model to expanded 299–336 ms after dismissal; that
+expansion's end-frame deadline was already 37 ms past when published; the
+repeat goes straight from dismissed to hidden. Values agree across the
+native boundary. An earlier release-candidate runtime shows the same
+sequence, so later changes are not required for it (this says nothing of
+historical failure frequency; earlier recordings vary with timing). The
+runtime defect, if any, and the timing regression's origin are not
+identified; recording perturbs timing, and rendering stalls, metadata cost
+and native UI equivalence are not established. A rebuilt matching
+MenuBarAgent AOT cache does not fix it.
+
+A glassEffect fault appears only during repeated closes, so it is not
+required for the disappearance. Its absence elsewhere is not established,
+and it does not explain all glass artifacts.
+
+Rejected: a six-witness ownership memo, because it slowed the native-type
+rejection case on a host microprobe.
+
+## Control Center Wi-Fi return stalls: transaction delivery
+
+On 26B131, returning from Wi-Fi details to the full panel pauses mid
+animation (a 265 ms frame gap, replay inactive). Stackshots show long
+WindowServer waits (423.86 of a 452.78 ms interval; 294.10 ms in another)
+with little server work, while ControlCenter's main thread runs
+AttributeGraph updates, native Swift operations, hao callbacks and Swift
+value walks. The stall is delayed application transaction delivery, not
+rendering. Profiling lengthens intervals, so these are not animation
+timings, and removing the stalls alone would not prove 60 fps. An earlier
+low CPU figure for this transition is invalid: its input was not
+delivered.
+
+The cause of the excess graph work is unknown; native stack residency
+does not show native-equivalent invalidation. Measurements come from one
+machine (a recording indicator stayed visible even without capture)
+without a native ARM animation comparison. Metadata creation, missing type
+information and halo-related updates need separate tests.
+
+`VALUE_PROFILE=1` builds with `HAO_METADATA_COUNT=1` report value walks per
+metadata snapshot (root type, main-thread mode, time, calls, patches,
+refusals, flat-plan use and missing-field observations), in bounded tables
+that report drops; normal builds have no instrumentation. Counting changes
+dispatch paths, so its timings are diagnostic only, and zero missing-field
+observations do not prove coverage.
+
+Each verified return has about 18,000–19,000 main-thread walks, 306,000–
+316,000 collect visits and 84–98 ms of inclusive walk time (intervals
+include the following state query). Flat plans are already reused with no
+rebuilds, so another aggregate cache is not the missing piece.
+BentoGridElementButton is a repeatable target (1,144 root walks per
+return). No first-seen metadata or replay hits occur (these are not
+allocation counts, and native-to-native requests are not counted), so
+missing metadata is not shown to be the bottleneck. A native ARM SwiftUI
+trace counts about 2,700–2,900 view-body updates per return; these are not
+comparable with value walks, and excess invalidation is unproven.
+
+### Field-operation specialization candidate
+
+Flat plans now retain the proven type prefix and an operation per remaining
+field. String and pointer/function/tag/byte/POD Optional fields use
+precomputed offsets and discriminator rules; a payload whose type settles
+it returns its recorded pass class after the live discriminator is checked.
+Unknown prefixes use the generic walker. Live cases, existentials,
+ownership, patch capacity, recursion and weak storage keep their runtime
+checks, and no value is cached. A differential regression of 447,588
+changing-value calls matches the unplanned walk.
+
+Generic `collect_inner` entries per return fall from about 185,000 to
+55,000 and inclusive walk time from 84–97 ms to 60–70 ms (diagnostic
+timings), but total collect visits fall only from 315,926 to 303,685,
+since live checks remain. The visible pause plainly remains: the largest
+changed-frame gap in the first 1.5 s stays near 233 ms, against 233–283 ms
+before (a fixed-window metric, not FPS or settled time). No smoothness
+acceptance is claimed.
+
+Startup `.mdreplay` replay and its request recorder were later removed;
+the persistent `.swmd` format, verifier and resolver are separate work.
+
+### Nested present-payload plans
+
+Supported Optional field operations now keep an immutable program for the
+present payload (bounded to 16 levels and 4096 leaves); the live
+discriminator still selects nil or present, and unsupported cases use the
+walker. Native ARM, JIT, interpreter and AOT agree for tuples nested up to
+16 levels. Under Rosetta a 16-level walk drops from about 0.55 to 0.33 µs;
+depths 32/33 still refuse. No frame timing is claimed.
+
+The new `guest/svoptionalxi` known-failure fixture records an existing gap:
+`Optional<(C??, Int)>` needs three pointer inhabitants on its path but
+`selected_walk` admits two, so a native tuple witness faults in
+`swift_retain` where native ARM succeeds; the previous runtime fails
+identically. It is not fixed.
+
+### Bound nested enum settlement to the graph
+
+The multi-payload enum proof's eager whole-payload check recursed into
+nested enums before the bounded graph builder saw them: a 512-level chain
+spent about 738 ms and a 1025-level chain 4.4 s, bypassing the depth cap.
+Nested payloads now use only a completed current-epoch graph node as a
+shortcut; otherwise the graph checks them under its normal limits. No
+incorrect value was observed. The direct check drops to 3.4 and 9.4 ms,
+excluding full graph construction; no application performance follows.
+
+## Inline pointer stripping candidate
+
+XPACI/XPACD now emit the a64_xpac bit transform inline (bit 55 selects the
+upper half; the lower keeps bits 46:0 and, for data pointers, the top
+byte), saving live NZCV first. Invalid encodings still trap; XPACLRI is
+unchanged. This removes one helper call per instruction (about 152,000 per
+MenuBarAgent open). Native fixtures match in all engines. On physical
+Intel a strip loop drops from 0.36 to 0.06 s. In two Control Center opens
+helper calls fall to zero, but settled times (1795/1595 vs 1662/1612 ms)
+show no end-to-end gain and do not meet the one-second target.
+
+## Rejected narrow-store MOVK candidate
+
+Rejected because a lone-MOVK halfword store, though faster alone (0.30 to
+0.23 s), slowed loops with immediate full-register consumers from 1.02 to
+2.63 s on physical Intel. The full-register merge stays.
+
+## Aligned stack-pair load candidate
+
+Aligned SP-based 64-bit LDP, frequent in MenuBarAgent's metadata-cache
+lookup, now stores both lanes directly into guest state, saving four x86
+instructions per pair while keeping the single atomic 16-byte load, order,
+flags and writeback. Other forms are unchanged; no application, image or
+PC condition is used. Native fixtures match. A Rosetta loop did not
+improve; on physical Intel a loop of aligned LDPs drops from 0.44 to 0.34
+s, but two Control Center opens show no latency gain.
+
+`faultstack` now reads its first report line in text mode, after grep
+hid a valid report behind "Binary file matches"; the malformed later
+prefix remains a diagnostic limitation. A pre-existing AOT link-array
+realloc is recorded in the lint allow file.
+
 ## Process-wide identity hooks
 
 The identity library has 61 interpose pairs. A guest binding alone cannot
@@ -59,6 +326,67 @@ native image. In a Foundation command-line guest on an ordinary host volume,
 the number of directory opens fell from two to one. Disabling thunk libraries
 kept one scan, and disabling interface units skipped it. The target union
 mount's retained memory has not been remeasured.
+
+## Aggregates on routes no unit types
+
+A native C function that no interface unit, generated table or trap types
+binds UNKNOWN, and its call is passed register for register (x0-x7 to the SysV
+integer registers, v0-v7 to xmm0-xmm7, x0/x1 and v0-v3 back). That is right
+for integer, pointer and floating-point scalars, and wrong wherever the two
+ABIs place an aggregate differently: a 16-byte struct of integers and a double
+(x0/x1 on arm64, an integer register and xmm0 on x86_64), a struct over 16
+bytes passed by reference on arm64 and on the stack on x86_64, and a result
+over 16 bytes through x8 on arm64 and through a hidden first argument on
+x86_64. The value is silently wrong; nothing is refused, because without a
+prototype hao cannot tell an aggregate from scalars.
+
+Measured with hao-coverage boundary-diff on 2026-12-01 (26B131, the 5277488
+payload's units): of 1,441 libSystem, CoreFoundation, Foundation, CoreGraphics
+geometry and Accelerate APIs called natively and under hao, 540 were bound
+UNKNOWN and 3 of those take or return such an aggregate:
+CFGregorianDateIsValid, CFAbsoluteTimeGetDifferenceAsGregorianUnits and
+CGAffineTransformMakeWithComponents, all wrong in every mode
+(tests/guest/gap/aggunknown.c, xfail). The same signatures with a unit
+(CFAbsoluteTimeGetGregorianDate, CFAbsoluteTimeAddGregorianUnits,
+CGAffineTransformConcat) are correct. The fix is a unit row for every native
+export with an aggregate in its prototype (coverage item C9); a runtime rule
+cannot recover the prototype.
+
+`HAO_BRIDGE_ROUTES=1` (open processes; prints only) names each import's route
+at load (`bridge: BIND CLASS SOURCE NAME`) and each entry point's and trap's
+first call (`bridge: ROUTE`); boundary-diff reads these lines.
+
+## Swift closures native code calls through the NX-fault path
+
+Swift function values that guest code made (a closure's function, a
+partial-apply forwarder, a reabstraction thunk) reached native code as guest
+addresses whenever they travelled in memory rather than in argument
+registers: an enum or generic payload passed by address (Foundation's JSON
+coding strategies), a generic value native witnesses call (a lazy sequence
+behind an existential), an indirect result. Each native call of one was an
+NX fault, about 25 µs or more under Rosetta. Such a value is signed for its
+function type with a constant discriminator (ADRP, ADD, MOV Xm #disc,
+PACIA). A nonzero discriminator also occurs in valid C code. The rewrite
+requires an exact Swift-mangled symbol at the target function start;
+stripped targets retain their guest addresses. The JIT and AOT writers load the function's Swift entry
+(`hao_swift_thunk_for`, one per function) in place of its address, from a
+literal after the block: the entry when it exists, else the guest address
+until the entry, made outside `jit_lock`, is written in; AOT caches list
+their literals for the loader (`include/hao/aot.h`). Guest code calling the
+value reaches the function through the dispatcher's alias. Test:
+`guest/closureentry` (-O: 5046 faults before, 0 after; -Onone: 2371, 0);
+perf rows `swiftbench lazyclosure`, `jsonclosure`, `guestclosure`.
+Limits: the interpreter (`--interp`) and `HAO_NO_SWIFT_THUNKS=1` keep the
+guest address (the fault path); a run split by a block boundary, a
+discriminator set before the ADRP, a function loaded from the GOT, async
+function records, ResumeParent and yield-once continuations (address-blended
+discriminators) and plain C function pointers stored in memory are not
+covered. At most 1024 literals wait for their entry at once; others keep
+the guest address. Mapped executable AOT keeps the original materialization: its
+immutable text cannot receive process-local thunk addresses. Lazy copied AOT
+relocates each block's literals inside the existing batched write window.
+A data slot that src/fnslots.c keeps raw for pointer
+identity no longer equals the code-made value of the same function.
 
 ## Signatureless callback arguments
 
@@ -8124,3 +8452,1128 @@ cache-only simulator libraries. No environment-trust rule was weakened.
 Supporting this workload requires simulator cache loading and a defined
 platform-library/native-bridge policy; adding a missing-path fallback alone
 has not been established as correct.
+
+### Swift value certification frequency: provenance census
+
+A value-walk count is not a SwiftUI update count: one update can copy,
+destroy, lend and publish several values, each with its own live checks,
+and type counters alone cannot show which operation repeats or whether
+invalidation exceeds native. `VALUE_PROFILE=1` builds with
+`HAO_METADATA_COUNT=1` now emit `hao-value-route` rows per snapshot,
+keyed by root and active type, boundary reason, source mode, main-thread
+flag, guest caller, native callee, active guest callback and enclosing
+native target (image UUID plus offset; unknown addresses are marked
+unresolved). They count certifications, retries, failures and patches
+before ownership filtering or encoding, not byte writes. The table holds
+no value addresses, is bounded (16,384 rows, 64 probes) with reported
+drops, and is reset on fork. Times include nested callbacks and are not
+exclusive CPU or frame time; the two census tables snapshot independently.
+Profiling changes dispatch paths, so normal-build frame evidence remains a
+separate gate; normal builds have no census. Fixtures validate the
+instrumentation only, not a redundant Control Center conversion or
+native-equivalent update frequency.
+
+### Bare native addresses are not certified by metadata-shaped bytes
+
+An unexported native function could gain a permanent exact/no-scan bridge
+plan when one call's registers pointed to readable words resembling a
+Swift value witness table; later calls then skipped argument scanning.
+Readable bytes do not establish metadata identity, so that promotion is
+removed: unknown entries keep conservative scanning and bounded ObjC
+discovery, while named witnesses, accessors and listed refcount functions
+keep exact routes. A regression fails before and passes after. Formerly
+inferred unexported witnesses may cost more to scan; this is not shown to
+cause the Control Center stutter.
+
+
+## Native callback contracts precede leaf inference
+
+The leaf fast path returned before the native-call-site callback contract
+lookup, although such a contract fixes the caller's ABI whatever guest body
+it reaches. The lookup now runs before leaf classification, under its
+unchanged signature-tag guard. This is a source-path correction: no
+end-to-end fixture combines a return-PC contract with a leaf body, and no
+Control Center effect is claimed.
+
+### Bounded persistent Optional metadata
+
+Captured-call replay reruns accessors and cannot establish persistent
+metadata correctness. The `.swmd` v1 consumer instead relocates complete
+supported Optional records, checks the whole file, and registers them
+through Swift's canonical-specialization API, using returned canonical
+pointers for dependents and keeping all adopted storage live. It is tested
+on static POD struct arguments with one or two Optional levels, including
+existing canonical metadata, concurrent loaders and AOT-directory startup,
+with native-equal results; malformed, stale, writable and symlinked files
+are rejected before any registration. The producer exists only in
+test-switch builds. Limits: no general `hao aot` generation, no generic or
+dynamically built argument metadata, no application artifact or Control
+Center coverage, exact identity matching required, and no target-hardware
+or release-image acceptance.
+
+## Class-bound existential ownership is a reusable type decision
+
+Ordinary class-bound existentials at witness/storage boundaries already
+take the owned pass without reading their words; that outcome is now
+admitted to the static type memo and aggregate plans after the existing
+size, facts and architecture-difference gates. No live value is cached;
+publication still checks conformances, and opaque, extended and special
+existentials keep their paths. Differential and native ARM ownership
+fixtures pass, and the AnyObject inner walk count falls to zero. No
+frame-time benefit is established; a zero-patch observation never
+authorizes skipping another type.
+
+## Combined value optimizations: animation limit
+
+Together, the field plans, nested plans, enum settlement, class-bound memo
+and bridge fixes do not make the Control Center Wi-Fi return smoother:
+over six warmed returns per condition, median worst gaps in the first
+500 ms were 182.89 ms baseline, 182.90 ms combined and 166.27 ms restored
+baseline, and a roughly quarter-second visible pause remains. Persistent
+metadata was not installed. Traces show long WindowServer waits during
+synchronous graph and native/runtime work without a dominating function
+or identifiable views; private SwiftUICore frames stay unnamed, and
+inclusive stacks are not exclusive bridge cost. Lower conversion counts
+must not be presented as more frames or removed stalls; view attribution
+and a reproducible frame benefit remain open.
+
+## Fused import calls and the raw route's guard
+
+A guest BL to an import stub (`__auth_stubs`: adrp x17; add x17; ldr x16, [x17]; braa x16, x17, or
+`__stubs`: adrp x16; ldr x16, [x16]; br x16) was a chained jump to the stub's own block, whose indirect
+exit missed the jump cache for every native callee, passed the probe stub's miss record, trap and
+return checks to `hao_native_from_code`, and came back through the probe stub's one shared indirect jump
+to the return address. A raw-route Swift runtime call (`runtime_fixed` in swiftcc.c) then ran `raw_step`
+behind `hao_eh_guard`'s indirect call.
+
+`jit.c` `t_bl_import` recognises the two stub forms from the guest's code bytes and the slot's place in
+the image, which do not change while the image is loaded, so the JIT, an AOT cache and `hao_jit_locate`
+decide alike. The site does the stub's work (x16, x17, x30, pc) and reads the slot on every call, as the
+stub does: lazy binding, interposition and rebinding are seen exactly as through the stub, and nothing
+about the binding is assumed at translation. It then calls the fused stub (`build_stubs`): a target the
+jump cache names (guest code) is entered as an indirect branch would enter it; a native target the
+native-target cache knows (generation-checked, runtime.c) is called by `hao_native_fused`, the work of
+`hao_native_from_code` with the same plan, argument preparation, NATIVE guard and per-call checks; the
+stub returns to the site only when the call came back to the BL's return address, and the site leaves
+by a chained exit (located at the return address for signals). Every other case (a trap, a callback's
+end, guest code not in the jump cache, a first call, a call that left pc elsewhere, an exception) takes
+the probe stub's path unchanged. The stub's FDE gives jit_enter's CFA, so unwinding steps over the
+return address into translated code. The raw route runs in `hao_eh_guard_raw`: `hao_eh_guard`'s frame,
+personality and landing pad with the Swift object preparation and the call inside it. `hao_cpu` gains
+`rt_fused` at 0x410 (appended; caches are bound to the generating libhao); JIT code calls the stub by
+rel32, AOT code through `hao_cpu`, both 6 bytes.
+
+Measured on the development host (Rosetta; min/median of 9 runs, JIT): a swift_retain+release pair
+45.6/52.2 -> 37.5/38.8 ns (AOT 44.7/47.2 -> 37.9/41.1); objc_retain+release 154.0/156.2 ->
+151.2/152.7 ns (its UNKNOWN route's argument scan is unchanged and dominates). swift-format on a 378
+line file: 8.6 of 9.6 million native calls through fused sites, indirect dispatches 19.8 -> 10.9
+million, 2,173/2,238 -> 2,133/2,156 ms JIT, AOT unchanged at ~2,080 ms. Code: +4.3% AOT (47.5 -> 49.6
+MB), +4.7% JIT. Not fused: B (tail calls) to stubs (6% of the stub branches in MenuBarAgent), stubs
+whose slot is outside the image (shared-cache uniqued GOTs), `__objc_stubs`.
+
+Guest returns were measured for a predicted continuation (dispatch counters: `--stats` with
+`HAO_NO_AOT=1`, the `hao-dispatch:` line). Returns that miss the jump cache and are found in the
+translation table: jq 1.30 of 65.1 million returns (2.0%; table fallbacks 1.7% of all indirect
+dispatches), swift-format 0.49 of 7.8 million (6.2%; 2.5% of dispatches), a Swift collection workload
+none: its jump-cache misses on return are returns to native callers (callback ends), which no guest
+prediction serves. At a probe's cost that bounds the gain near 0.3% of swift-format's time, so no
+predictor was added.
+
+## Translated code reloaded guest registers it had just stored (2026-12-03)
+
+Every guest register read in translated code was a load from `hao_cpu.x`
+and every write a store (`jit.c` `ldx`/`stx`), so a value written by one
+instruction and read by the next went through memory, and a register MOV
+was a load and a store. In ControlCenter's arm64e text 19.5 % of the
+instructions are register-to-register MOVs, and its AOT code had 1.37
+million guest-register loads in 9.18 million x86 instructions.
+
+Within a block the JIT and AOT emitter now keep the value of a guest
+register that a later instruction of the block reads in a host register
+(r13-r15, r9-r11; `jit.c` `rc_*`). It is write-through: every write still
+stores to `hao_cpu.x` in the same instruction, so the guest registers in
+memory are exact wherever they were before (helpers, exits, faults, signal
+contexts, `thread_get_state`). Only loads go away: a read is a register
+move or an operand, a MOV is one store from the host register holding the
+value (plus a register move if the destination is read again: a host
+register never stands for two guest registers, which a signal handler may
+make different), and a load or ALU result is computed in the host register
+that keeps it. The cache is used only by the
+translators for general-register data processing, loads and stores and
+control flow, whose register accesses are straight-line; others go to
+memory and drop what they write. The interpreter helper empties it. A
+block starts with it empty.
+
+A signal handler that changes registers and returns to the same pc: after
+a fault, or with the signal taken before the instruction's code began, the
+instruction is now restarted from the dispatcher with the new registers
+(also new: before, a changed base register of a faulting load was not seen
+by the retried access, which faulted again). Inside an instruction, the
+changes are also written to the host registers holding those registers
+(`hao_jit_locate_regs`, emitted state as of the interrupted host
+instruction).
+
+Measured (AOT, `--cpu=baseline`): ControlCenter guest-register loads
+1,371,324 -> 762,101, x86 instructions 9,177,806 -> 8,730,342, code
+56.4 -> 53.5 MB; MenuBarAgent loads 796,244 -> 434,005, instructions
+5,560,330 -> 5,302,975, code 34.0 -> 32.4 MB. Stores are unchanged.
+`tests/guest/bench.c` on the host under Rosetta (JIT, median of five
+interleaved runs): sieve 32 -> 26 ms, integer hash 94 -> 64 ms, qsort with
+guest comparator 285 -> 271 ms, double matrix multiply 140 -> 143 ms (not
+covered), total 551 -> 499 ms. Tests: oracle mode `regfwd` (register-pool
+blocks against native, and interpreter against JIT at faults), the other
+oracle modes, `guest/signals` modes `regedit` and `regalias` (a handler
+interrupting unrelated instructions changes one of two registers a MOV made
+equal: an earlier version kept them in one host register and dropped the
+change in 213 of 215 such signals under JIT, 220 of 224 under AOT).
+
+Limits: values do not stay in host registers across blocks, and stores
+are not removed: 11 % of ControlCenter's guest-register stores are
+overwritten later in their block before any read, but eliding them would
+need every reader of a thread's guest state (signal delivery,
+`thread_get_state`, fault reports) to rebuild it from host registers. SIMD,
+FP and system-register translators and the interpreter helper do not use
+the cache. A change, inside an instruction, to a register that instruction
+writes is lost, as before the cache. The interpreter still repeats a faulting access with the
+address it had computed.
+
+
+## Persistent dependency-graph format and early registration (in development)
+
+Version 2 carries bounded dependency objects, keys and relocations. The
+consumer requires a trusted system directory, matching guest/cdhash,
+runtime, Swift and cache identities and the cache-provider ABI header; it
+runs for a main image only, after callback rewriting and before Swift/ObjC
+registration, and every admitted key must depend on that image. Fixed
+guest value arguments are supported; lazy, resilient and guest class
+metadata are refused. v1 artifacts keep their path. The native cache
+provider publishes process-lifetime maps with atomic activation,
+normalizes generic witness arguments by conformance descriptor and enters
+records into Swift's canonical cache with completed data, never through
+an accessor; data stays retained even after partial adoption.
+
+Admission order (src/swmd_admit.c): every object is first checked
+against a private map; one map of the accepted objects is then published
+with every value empty; each value is set only when everything it names
+is registered, and a generic object must come back from Swift's cache as
+exactly that object, complete. Otherwise it is cleared and its dependents,
+never set, are refused. Duplicate keys within one graph are refused.
+`tests/host/swmd_admit.c` forces each refusal and checks what lookups
+return at every registration. The object whose registration fails is
+answerable during that one call, on the admission thread, before its image
+is registered or runs; its storage is retained.
+
+Provider header version 2 (40 bytes) adds the offset and size of the cache
+family's guest-record region. Lookups and admission accept version 1
+(24 bytes, caches built before regions) and version 2, nothing else, and
+read the region fields only from a version 2 header.
+
+Graph and provider tests pass; on physical Intel, generic values with
+owned references, concurrent construction, 64 exact destructions and
+canonical identity match native ARM, and fresh JIT and AOT processes adopt
+all packaged generic records. Normal application activation and
+auxiliary/witness adoption remain unverified; fixture results establish
+neither complete metadata coverage nor speed, and this is not an accepted
+release feature.
+
+Admission refuses, besides malformed records: tuple keys whose label
+length and hash differ from the metadata's labels, shared-cache references
+into an image's zero-fill sections (process-local memory such as the Swift
+metadata pool), and generic records the cache provider would not answer
+in the request's own form, so Swift never constructs one in their place.
+A companion for another runtime, cache or guest build is refused from its
+header. Refusals are final for the run and recent region answers are
+reused; with verbose logging the summary gives the time taken and the
+unregistered records by reason and family. The installer keeps version 2
+companions bound to their guest, cdhash and runtime, and the release tool
+checks their extents, hash and native cache. Graph admission itself needs
+a provider cache and is exercised only on the target, not by the
+repository's tests.
+
+## System shared-region permission lookup
+
+On the installed system `mach_vm_region` reported the outer shared
+submap's read-only permissions for both writable provider data and Swift
+code, so valid records were refused. Admission now descends submaps with
+`mach_vm_region_recurse` and checks the leaf range and permissions;
+protections and checks are unchanged. An eight-record fixture with a
+conditional witness table is admitted and matches native ARM; its AOT run
+and application coverage were not checked.
+
+## Metadata admission must not request per-page VM statistics
+
+The full recursive VM query spent seconds in the kernel for small graphs.
+The short query gives the same leaf range and protection without page
+statistics and is now used by graph admission and the native-call
+validator; no check is relaxed. An eight-record preparation takes about
+0.2 s, and the captured application graph prepares in 2.1 s with 3,120 of
+4,824 records adopted, measured before guest entry, so not a GUI or
+first-open timing.
+
+
+## Captured guest metadata on the installed Intel system
+
+With the provider cache and companions on a read-only system volume,
+ControlCenter adopts 3,120 of 4,824 packaged graph records at startup and
+MenuBarAgent 119 Optional/POD records, and both load mapped AOT text.
+First-use and two warm Wi-Fi, Bluetooth and media cycles (24 actions) pass
+with no process restart. Of 6,422 exported objects only 4,824 have a
+supported closed graph and not all are admitted; the rest use ordinary
+Swift construction. This is not zero metadata work, full coverage or a
+0.8 s/60 fps result; the checks ran without frame capture and show
+function only. Audit diagnostics still appear, fixture parity does not
+establish whole-application correctness, and independent review and
+reproducible release-payload acceptance are pending.
+
+## Captured metadata coverage on the installed system, by reason
+
+With the admission checks above, Control Center still registers 3,120 of
+4,824 packaged graph records, in 69 ms before guest entry. Of the other
+1,704, 547 name a guest type argument that is a class or needs run-time
+metadata initialization, so it is incomplete when admission runs; 1,155
+depend on those; 2 have an unresolved relocation. Of the 6,422 captured
+objects, 1,592 have no guest-dependent key: they are native metadata,
+which belong in the shared cache, not in a guest companion. With the
+corrected counters, first use still builds 830 unique metadata at run
+time (310 by idle after launch, 380 for the first panel, 129 for the
+first Wi-Fi details, 11 for the rest of the first round) and two further
+rounds build none. Admitting records whose guest types complete later
+needs a deferred admission with canonical-identity checks and is not
+implemented.
+
+## Metadata counts must distinguish adopted heap-backed records
+
+The metadata diagnostic counted relocated `.swmd` objects as runtime-built
+because they live on the heap. Adoption now records the canonical
+identities Swift actually returns, and requests for them count as a new
+`prebuilt` category within the total; built/repeat no longer include
+them. Disabled counting allocates nothing. Full graph classification on
+the target is unchecked.
+
+## Control Center pressed-control appearance: halo is native, shake unexamined
+
+The pale slider halo during press-and-hold is not caused by hao. SwiftUI's
+`FlexInteraction.LittleGlow` sets a small opacity on a non-group container,
+and its `vibrantColorMatrix` filter is backdrop-aware; on the Intel HD 4000
+render server that filter is drawn without the inherited opacity, so the
+glow appears at full strength. A native x86_64 reproduction without hao or
+Control Center shows it on that GPU and not on Apple silicon, and clearing
+only the backdrop-aware flag in the running application removes it. A fix
+belongs to the graphics stack or a client-side workaround, not the runtime.
+Toggle shaking is not examined. No animation or frame-rate claim follows
+from the metadata or AOT acceptance.
+
+## Prebuilt guest metadata comes only from the cache family's region
+
+Guest metadata records were read from two places: a per-application
+`UUID.swmd` file beside the AOT caches (an Optional-only version 1 and the
+version 2 graph), and the guest-record region of the shared-cache family. A
+file is bound to one cache build and was silently unused once the cache was
+rebuilt, while the region is built and installed with the cache. The file
+loaders, the version 1 consumer and its test-only producer, the switch that
+chose between the sources, and the payload, install and release handling of
+`.swmd` files are removed: the region is the only source, an installed
+`.swmd` is removed as stale, and a bundle containing one is refused. Host
+tests now cover the entry form only. No coverage change is claimed; records
+that were shipped only as files must be built into the region.
+
+## Admission after launch publishes generic records only
+
+Guest records whose type arguments complete after launch were offered again
+by passes at about 2, 6, 15 and 40 seconds, and guest classes without a
+metadata initializer were taken as complete at launch. Both were unsound. A
+late witness table or auxiliary object is answered by the provider directly,
+outside Swift's caches, so an app that had already obtained the ordinary
+object for a key got a different object afterwards. And a class's flags fix
+its address, not its readiness: before its first access it is not yet
+registered with Objective-C, and launch admission runs before the image is
+registered at all. Later passes now publish only generic records, which
+Swift's generic cache registers through one allocating owner per key, and
+refuse witness and auxiliary records with everything naming them; no class
+is taken as complete at launch, only once its singleton initialization
+completed. A host test drives the later passes against a model of that
+cache with requests held at barriers and checks one object per key in every
+interleaving. On the target (`tests/target/swmd_interleave.swift` with an
+inserted helper, `swmd_hold.c`) the real cache's owner was held before its
+provider lookup and after a miss, with translated and native owners and
+requesters of the same key: held before the lookup, the owner adopted the
+published record (no allocation); held after a miss, it kept its own object
+and the pass's record was refused; every requester got one object. Scope:
+generic value metadata over singleton structs, one key per pass, on the tested
+cache; no generic-class or witness-keyed key was held, and the test shows the
+owner/pass order, not that every waiter was already waiting in Swift. The
+helper's interposition makes the two guest Swift imports UNKNOWN routes in
+those runs, so they do not certify the production bridge route. Fewer records
+are admitted than before at launch; with a version 3 provider the rest are
+decided at first request ("Generic guest records are decided at their first
+request").
+
+## Generic class instantiations as guest records
+
+Guest records held generic structs and enums only; every generic class an app
+instantiates at run time was built by Swift each launch. The most common are
+the standard library's collection storage classes (`_ContiguousArrayStorage`,
+`_SetStorage`, `_DictionaryStorage`) over the app's own types. A class record
+is the whole allocation Swift's instantiation makes, in the unrealized form
+Swift hands to the Objective-C runtime, copied into memory the process owns
+and can write (the Objective-C runtime writes a class when it realizes it).
+Before it is published, every word is checked against the class descriptor,
+its generic metadata pattern and its superclass (`src/swmd_class.c`): extent,
+flags, destroyers and value witnesses; isa, data word, empty caches and
+unset names; the superclass the descriptor names, as static metadata; every
+member (the superclass's words, own vtable entries and overrides, the key
+arguments); the metaclass chain and RO data from the pattern. A class with
+stored properties of its own, async or dynamic vtable entries, run-time
+metadata initialization, a resilient superclass, a generic superclass or a
+compiler canonical specialization for the key is refused. Class records are
+generic records: published through Swift's generic cache like the others,
+also by later passes, and their guest type arguments follow the same
+readiness rule. A host test checks the three storage classes over its own
+struct, enum and class as the real Swift runtime instantiates them, as
+relocated copies and as mutants (every checked word), and runs collection,
+bridging, cast and messaging uses on records published through the generic
+cache's allocation path; arm64 and x86_64 agree.
+
+Follow-up: admission registers each class record with the Objective-C runtime
+(`objc_readClassPair`, in place) before its value is set, as Swift's own
+completion registers a class it instantiates, instead of relying on the
+Objective-C runtime accepting an unregistered heap class on first message.
+The superclass must be static metadata in a loaded image. Entries carry class
+records only with graph feature bit 0, so runtimes that predate them refuse
+that app's entry instead of misreading it. Covered further by a library
+generic class (subclass of a record, runtime subclass, deinit), each refused
+kind with its reason, and a record admitted through the runtime's own
+preparation, check, registration and enrollment against the real Swift
+runtime with the owner held before its lookup and after a miss. Measured on
+one system app's capture: 87 of the 114 generic class types it builds
+at run time have this shape with convertible arguments; the others have
+stored properties or an Objective-C ancestor. Not yet captured with the class
+observer or run on a target.
+
+Review corrections:
+- Symbols at first request. The class check compared runtime symbols
+  (`_objc_empty_cache`, `$sBoWV`, `$sBOWV`, the loaded-image query, the other
+  kinds' constructors) that were resolved lazily into plain statics on the
+  first thread to check a class. Swift serializes the allocating owners of one
+  key only, so owners of two class keys could check concurrently; the second
+  could see the cache symbol set and a witness symbol still zero, refuse its
+  record (`class-layout`), and first-request admission keeps a refusal for
+  good. The set is now resolved whole (`pthread_once`) by launch admission
+  before the first-request hook is stored, and no requesting thread calls
+  `dlsym`. Measured with the old code: two cold class keys requested at once
+  refused one in every run when the first requester was held inside the
+  symbol lookup, and eight requesters behind a barrier resolved symbols on
+  requesting threads (5-10 lookups) in every run.
+- RO instanceStart. The check accepted any instanceStart up to the instance
+  size, so zero or a smaller value passed. It now recomputes the instance
+  layout as Swift's completion does for a class with no stored properties
+  (start at the Swift superclass's instance size less its address point, or the
+  pattern's instanceStart if larger; address point from the pattern's instance
+  prefix and the superclass's alignment) and compares the RO data's
+  instanceStart, instance size and reserved half, and the metadata's instance
+  size, alignment, address point and reserved half; phase 1 still requires the
+  superclass's layout. Mutants (instanceStart 0, one word smaller, 1; RO size
+  and reserved half; address point, alignment and reserved half) are refused
+  for that reason on arm64 and x86_64; the old check accepted the first four.
+- Registration before visibility, tested directly. The production-path fixture
+  holds the candidate's own `objc_readClassPair` and checks that no provider
+  map, cache lookup or first-request hook answers the class or the record that
+  names it, and that the admitting or requesting thread has not returned;
+  afterwards the first public answer comes after registration returned. A
+  null or other class answered for the runtime refuses the record
+  (`class-register`): Swift builds the type and the record naming it is never
+  published. Covered for provider version 2 at launch and in a later pass, and
+  version 3 at the first request and as a launch dependency (a metatype record
+  naming the class). Removing the registration hook, publishing the value
+  before registration, accepting a first request before registration, or
+  ignoring a refused registration each fails these cases on the affected paths.
+
+Scope remains generic classes with a static Swift superclass in a loaded image
+and no stored properties of their own; own fields, generic, guest or resilient
+superclasses, Objective-C ancestors and class descriptors with packs are
+refused. Class records placed in a native metadata catalog are answered by the
+cache before this hook and are not registered by this runtime: they are outside
+this admission and are not covered by these tests. The fixtures stand a native
+library in for the guest image; translated callers of a class record, a
+region built from a class capture and target runs are not tested yet.
+
+## Generic guest records are decided at their first request
+
+Launch admission validated and placed every record of the app's entry, and
+records whose type arguments completed after launch were offered again by
+timed passes: launch cost grew with the entry, and a type the app built
+before a pass could no longer be admitted. With a version 3 provider the
+cache's generic lookup calls a hook on the allocating owner of a key Swift is
+about to build, after its tables missed. Launch now admits only witness and
+auxiliary records and what they name, and defers every other generic record;
+the hook finds the key's record through an index built at its first call and
+decides it once, returning it to the owner (which makes it canonical) or
+leaving the type to Swift for good. Dependencies are registered through
+Swift's cache without waiting for completions, and records on reference
+cycles are refused, so owners cannot wait for each other. Imported C type
+arguments are accepted when the app's own uniquing answered the guest's copy. Pack objects (graph version 3)
+stay launch objects with everything they name; records over packs are deferred
+like other generic records and matched word for word at their first request
+(Swift's uniqued pack pointers are this entry's pack objects).
+Measured on the host (arm64, and x86_64 under Rosetta), real Swift runtime:
+Swift's hit path is unchanged (the hook is not on it); the hook costs about 30
+ns (arm64) to 50-75 ns (Rosetta) for a key without a record, and a decision
+about 1.2-1.8 us; launch admission of an entry grows from 66 to 524 us between
+109 and 10,009 records, against 198 us to 119 ms when every record is
+admitted at launch. The entry hash checked when the region is read still
+grows with the entry (about 0.75 us per record of the test's size). A version
+2 cache keeps launch admission and the timed passes.
+
+Two defects were found after the first version 3 run on the target. The
+hook's state kept a pointer to the launch frame's context, so the first
+request after launch read freed stack memory (SIGSEGV in every process with
+deferred records); the state now holds its own copy, and the host test runs
+launch admission from a stack context that is overwritten afterwards. And an
+accepted record answered any request with its constructor and type
+arguments: records that differ only in witness arguments share the index, and
+the accepted path skipped the conformance comparison, so a different
+conformance could get another key's object. Every candidate's complete key is
+now compared (witness tables by conformance, pack records word for word)
+before an accepted object is returned, and the lookup continues past records
+of other conformances. Laptop test 2026-12-07 (MacBookPro9,2, 26B131), after
+the context fix: no crash reports, and a ControlCenter run admitted 1,277 records at launch
+and 2,918 more at first request. Not proven on the target: distinct
+conformances of one generic type through real Swift ownership; the host
+covers them against Swift's real runtime only for one conformance per key.
+
+
+## Guest records over parameter packs: provenance and the identity claim
+
+Graph version 3 lets guest records hold generic structs with type packs; a
+pack object's value is Swift's interned pack for the record's elements. A
+review found that accepting a pack, which needs no guest key, set its
+guest-key bit anyway, and the bit passes to whatever names the object: a
+record of a cache descriptor over a pack of cache types, or over the empty
+pack, passed the rule that every admitted key must depend on the guest
+image. Producers did not emit such records, so no wrong answer was seen; the
+loader no longer enforced its own rule. Admission now keeps the bit the
+object's checks report (for a pack, its elements' bit) at launch, in later
+passes and at first requests, and refuses any other object without one. A
+host test admits Foundation's `Predicate` records against the real Swift
+runtime (arm64, and x86_64 under Rosetta): over `{Int}` and over the empty
+pack they are refused for no guest key, at launch and at their first
+requests; over a pack holding a guest type the record is admitted and
+behaves as Swift's own. On the previous code the first is admitted and the
+second refused only by registration.
+
+The identity claim is narrowed. Swift's pack interner keys by exact element
+pointers per kind; its generic cache compares witness tables by
+conformance, so equal keys can carry different pack words and the first
+requester decides which one the canonical object holds. The "on heap" tag
+states lifetime, not membership; hao interns an untagged copy and checks the
+answer's elements. Swift's acceptance of a record establishes canonical
+identity, not the correctness of the copied body: that rests on capture,
+relocation, the shape checks and behaviour comparison. The keys of records
+naming a pack still being settled are rewritten while the map is published;
+this is correct because lookups read an entry's key words only after an
+acquire load of a nonempty value, which is stored after the rewrite. Pack
+objects are no longer placed in published maps, so a later pass that only
+re-interns packs retains no storage. A barrier-model test now covers a pass
+held between publication and settling, an element withdrawn before its pack
+is interned, the owner held before and after its lookup, and witness tables
+of one conformance at different addresses.
+
+Not proven: witness packs of tables Swift instantiates at run time (the host
+covers static tables); value and layout behaviour beyond the tested shapes;
+records over packs on the target with an observer capture, in an app, or in
+a release image. Pack records are produced only on request (`make
+guest-region --pack-records`); native pack records, classes over packs and
+value generics are refused.
+
+
+## Mac Catalyst: UIActivity and UIActivityViewController had misread methods (2026-12-01)
+
+Cause: hao reads the ObjC classes of guest images one image at a time, and a
+shared-cache image's class data is converted when its own image is read
+(`dsc_fix_ro`: the cache's direct method lists become method lists of native
+selectors). Images that link each other can be read in an order where a
+subclass comes before its superclass's image: DocumentManager's `DOCActivity`
+and `DOCDocBrowserVC_UIActivityViewController` before ShareSheet's
+`UIActivity` and `UIActivityViewController`. Registering the subclass made
+the native runtime realize the superclass from its unconverted class data; it
+read the direct list's selector and type offsets as selector-reference and
+type offsets, so every method of both classes (21 and 2 instance methods with
+an unreadable selector) had a selector and encoding read from unrelated
+bytes: messages to them were unrecognized selectors. The selector that
+faulted in the vector-method table (previous entry) was one of these.
+
+Fix: `prepare_class` prepares a superclass in another, not yet read
+shared-cache guest image from that image (its own category lists excluded)
+before the subclass is registered; the superclass's image later only names
+it. Class registration now logs each guest method whose selector is not one
+(`objc method list misread: CLASS method N has selector ADDR`). Measured on a
+Catalyst UIKit startup: 23 such methods before (UIActivity 21,
+UIActivityViewController 2), 0 after, of 147,653 guest-class methods. Test:
+guest/catstart now messages both classes and a guest subclass of UIActivity
+and prints their type encodings, native-equal under JIT, `--interp` and AOT;
+without the fix the methods are missing and the program aborts.
+
+Limits: a superclass laid out at run time by Swift (a metadata initializer)
+in another, unread image is still left to its own image. This path runs only
+where such images run as guest code: on the development host the iOSSupport
+frameworks come from the arm64e cache; a target with native x86_64 iOSSupport
+libraries does not load them as guest code.
+
+## A category on a class of an image read later was never attached (2026-12-01)
+
+Cause: a guest category whose class belongs to a guest image not read yet
+is kept in the pending list (`defer_category`), but only the Swift
+class-realization hooks attached pending categories. An ObjC class that hao
+registers from its image's class list never got them: UIKitCore's
+`UITextServiceSession` category on ShareSheet's `UIActivityViewController`
+(Mac Catalyst; UIKitCore is read before ShareSheet) was lost, so
+`dismissCompletionHandler` and `setDismissCompletionHandler:` were
+unrecognized selectors.
+
+Fix: `register_class` attaches the class's pending categories once the class
+is registered (`attach_pending`; nothing is done while the list is empty).
+Test: guest/catstart compares both classes' full instance method lists with
+native arm64 under JIT, `--interp` and AOT.
+
+Limits: native arm64 also has `+[UIActivity streamActivitiesWithCompletion:]`,
+from a ReplayKit category; hao does not load ReplayKit in that program, so
+the method is missing (a library-load difference, not a method-list one).
+
+## libffi closures smaller than a closure (2026-12-01)
+
+arm64 libffi's `ffi_closure_alloc` allocates whatever size it is asked for.
+CPython 3.13.2 and later ask for `sizeof(void *)` once when `_ctypes` is
+imported (to initialize the allocator) and raise `MemoryError` on NULL. hao's
+closure bridge refused any size below its 40-byte arm64 closure, so `import
+ctypes` failed in every such Python under hao. The guest buffer now gets
+the requested size or a closure's size, whichever is larger; preparation
+writes no more than a closure.
+
+Validation: `guest/gap-fficlosure` (sizes 1-43, then a closure prepared,
+called and freed) matches native arm64 under JIT, `--interp` and AOT; CPython
+3.14.10's `import ctypes` and a `CFUNCTYPE` callback work.
+
+## Native calls while part of the guest stack is inaccessible (2026-12-01)
+
+At an untyped native call hao looks at every argument register for a block
+or `__block` byref to prepare, and read any of them that pointed inside the thread's
+guest stack. A guest may make low pages of its own stack inaccessible: Rust's
+standard library installs a guard page before calling `sigaltstack`, with the
+page's address left in unused registers. The read raised SIGBUS and the
+process died (every Rust program built for arm64, at startup). Only
+addresses at or above the guest stack pointer less the 128-byte red zone are
+read as stack objects now: a live block or byref an argument points at is
+never below it.
+
+Validation: `guest/gap-stackguard` (guard page, then `sigaltstack` with its
+address in x2-x4) matches native arm64 under JIT, `--interp` and AOT; it
+died with SIGBUS in every mode before. ripgrep 16 runs.
+
+## Unresolved import of dyld_stub_binder (2026-12-01)
+
+Images with classic lazy binding (the legacy dyld streams: older deployment
+targets, `-undefined dynamic_lookup` bundles such as Python extension
+modules) import `dyld_stub_binder`. hao binds lazy pointers eagerly, so
+nothing calls it, but each such image printed `hao: unresolved import
+dyld_stub_binder` on the program's stderr. It is bound to a trap without the
+message now.
+
+Validation: `make legacy-dyld-test` also requires no `unresolved import`
+line on stderr under JIT, `--interp` and AOT.
+
+## Results of native libm (open)
+
+Double-precision libm functions a guest imports run the x86_64 libm, a
+different implementation from arm64's. Both meet their error bounds, but
+the last bits differ. Over 20,000 inputs in [-3, 11.6]: sin differs for 16 %,
+cos 20 %, tan 8 % (up to 3 ulp), lgamma 37 % (up to 768 ulp near its poles),
+exp, exp2, expm1, log2, atan, asin, acos, sinh, cosh, tanh, cbrt, erf and tgamma
+for under 1.5 % (1-2 ulp); log, log10 and sqrt agree. Programs that print
+full precision (Python's `random.gauss`, a JavaScript `Math.sin` sum) print
+other digits than on arm64. Matching needs the arm64 algorithms (the arm64
+libm run as guest code, or a correctly rounded implementation where arm64's
+is one).
+
+Validation: `guest/gap-libmulp` (xfail) prints the bits of one differing
+input per function.
+
+## Threads that enter guest code with SIGBUS blocked (open)
+
+Native code that calls a guest address hao has no entry point for (an
+address that is not a function start: images without LC_FUNCTION_STARTS,
+such as every Go binary) enters guest code through the NX fault on the guest
+page, which needs SIGBUS deliverable. A thread created while its creator
+blocks every signal (Go's runtime does this around each `pthread_create`)
+starts with SIGBUS blocked; xnu re-executes the blocked fault forever and
+the thread spins without running. Every Go program built for arm64 hangs at
+startup: its main goroutine waits for goroutines that need a second thread.
+Threads whose start routine is a known function start get a thunk and are
+not affected.
+
+Validation: `guest/gap-maskedthread` (xfail; built with
+`-Wl,-no_function_starts`) waits 5 s for such a thread.
+
+## libffi calls of guest variadic functions (open)
+
+`ffi_call` with a guest function as the target goes through a guest entry
+made for the call interface's exact signature. For an interface from
+`ffi_prep_cif_var` there is none (arm64 passes the variadic arguments on the
+stack, the native libffi in registers), and hao stops the process with
+"libffi: no exact guest call entry". CPython's ctypes makes such calls for
+any C function called with more arguments than its `argtypes` (its own test
+suite calls `PyBytes_FromFormat` this way). Calls of native variadic
+functions (`snprintf`) work.
+
+Validation: `guest/gap-ffivarguest` (xfail) calls a guest `long vsum(int,
+...)` through `ffi_prep_cif_var`.
+
+
+## Closure entry and message dispatch optimization scope
+
+An experimental rewrite without the Swift-symbol eligibility guard was
+measured with the same diagnostic counters and JIT-only
+runtime in both runs. A warm menu reveal settled in 1413 ms before and 1380 ms after closure
+materialization rewriting (6 changed frames each; 21.4 and 23.1 fps; longest
+gap 100 ms in both). This single paired observation does not establish a
+repeatable frame-rate gain or meet the 1 s / 60 fps target. These numbers
+are not acceptance of the guarded implementation. A post-restart
+run still compiling code was excluded from the warm comparison.
+
+Over the approximately 11.8 s snapshot window containing one warm open,
+ControlCenter's NX callbacks fell from 185 to zero and its process CPU
+from 1.714 s to 1.653 s. MenuBarAgent had zero NX callbacks in both runs;
+its process CPU was 2.897 s before and 2.731 s after. Event volume also
+varied, so the CPU difference is not wholly attributable to this change.
+A negative native ARM test proved that PACIA followed by XPACI must
+preserve an ordinary C function address. The experimental rewrite failed
+that comparison, while the baseline and interpreter passed. The exact
+Swift-symbol guard preserves the C result in JIT and AOT too. Unknown or
+stripped targets are deliberately excluded; a PAC constant alone cannot
+establish their calling convention.
+
+The closure fixture includes eight concurrent callers, captured contexts,
+throws, floating-point and indirect results, native witnesses, and guest
+calls of the rewritten values. Native ARM, JIT, interpreter and copied AOT
+must return identical values; the interpreter retains the fault path.
+
+An epoch-only guest message dispatch cache was not enabled. The current
+epoch protects cached type information after method lookup, not the lookup
+itself. A native probe changed an IMP with method_setImplementation and
+method_exchangeImplementations while the epoch remained 214 in both cases;
+the next method lookup returned the new result. Cache-internal callers also
+bypass dyld interposers, and a class can be disposed and its address reused.
+Adding only more interposers would not establish complete invalidation.
+The measured warm open had 1 guest-to-guest send in ControlCenter and 1617
+in MenuBarAgent (1541 after); their inclusive msgsend-guest event times
+before were 0.004 ms and 0.600 ms respectively. These measurements do not
+justify bypassing native lookup with incomplete invalidation. Dispatch
+optimization remains open pending an invalidation contract covering native
+mutators, dynamic resolution/initialization, class lifetime and concurrency.
+
+
+The guarded implementation's separate warm run settled in 1497 ms at
+24.0 fps (first panel frame 1247 ms, 7 changed frames, longest gap 100 ms).
+ControlCenter had 181 NX callbacks and 1.776 s process CPU; MenuBarAgent
+had zero NX callbacks and 2.803 s CPU. Guest-to-guest sends were 1 and
+1541 respectively. Thus the guarded change does not establish a useful
+ControlCenter gain. The broader prototype's zero-fault result cannot be
+claimed for it. Stripped targets need additional calling-convention evidence.
+
+A headless per-call fixture on the ARM development host measured native ARM,
+baseline translated code and guarded translated code respectively:
+lazy closure 149.8 / 49642.2 / 968.7 ns, JSON closure 123.3 / 9951.6 /
+1446.6 ns, guest-only closure 1.0 / 27.7 / 25.3 ns. All returned equal
+values. These are host measurements under concurrent build load, not
+hardware frame-rate evidence; the JSON row uses the benchmark's operation
+normalization, not one complete decode. The guarded implementation leaves
+stripped targets, mapped executable AOT and interpreter materializations
+unchanged.
+
+
+Validation of the guarded implementation: `make check` passed, including
+`make test`, the sanitizer oracle, 224 guest/tool checks with zero failures
+and one expected Rosetta sandbox skip, performance budgets, hot-path lint,
+and mapped-AOT admission, differential and combined-path checks. The
+candidate does not include the diagnostic counter commits. Application
+and release-image acceptance remain separate and were not established.
+
+## Enum rows generated from both caches; C functions and overrides (2026-12-01)
+
+`NSTextAlignment` (Center and Right 1 and 2 on arm64, 2 and 1 on x86_64) and
+`NSImageResizingMode` (Tile and Stretch swapped) were converted for a
+hand-written list of 26 class-and-selector rows (objc.c `enum_methods`),
+extended one class at a time as an application showed a swap (MapKit's
+labels, PDFKit's annotations). The rows now come from `src/enumabi_gen.inc`,
+generated from the 26B131 arm64e and x86_64 caches: 132 rows, from SDK
+declarations and from methods whose x86_64 code hands the value on to a
+typed one (56 of them in Mac Catalyst images only). 25 of the hand rows are
+rows of their own there; `-[NSParagraphStyle setAlignment:]` is
+`NSMutableParagraphStyle`'s row, the class that declares it. The four
+NSUnarchiver type-string rows stay hand-written (no enum). A message now
+converts by the row of the nearest class up the receiver's chain that owns
+one (before: the first row whose owner was anywhere in the chain), and
+whether a selector has rows is one hash probe, not a scan of the rows.
+
+The generated table also lists the exported C functions
+`NSTextAlignmentToCTTextAlignment` (argument) and
+`NSTextAlignmentFromCTTextAlignment` (result). Both were passed as they came,
+so a guest's center became right; their bridge plans now convert the value,
+as a Swift signature's `NSTextAlignment` is converted, imported or called
+through a `dlsym` pointer.
+
+Native code calling a guest override with such a selector (a guest cell's
+`alignment` under NSControl, a guest paragraph style's `alignment` read by
+`mutableCopy`) was already converted; the check that the guest code is the
+receiver's method copied every method list up the chain at each call. It is
+kept per (class, selector) for the first target, as the bare-IMP encoding
+is. Measured on the host (shipped build, ns per call): a native call of a
+guest override with a result to convert (`enumcb`, new budget) 330 -> 265;
+an enum-converting message (`enumsel`) unchanged at about 100.
+
+Tests: `guest/enumabi` (new: the SDK rows set and read back through another
+native path, both C functions, three override shapes; native arm64 output
+under JIT, `--interp` and AOT; before, the two functions swapped center and
+right), `guest/labelalign`, `guest/defs` (`HAO_OBJC_ENUM_HIDE` takes a list:
+`_MKUILabel` now inherits NSTextField's generated rows), perf budgets and
+the hot-path lint.
+
+Limits: the rows describe the 26B131 caches; a method another build adds
+converts only once the table is generated for it. Methods the analysis
+reaches only by selector (68 candidates, receiver class unknown) are not
+listed. A guest override called by native code on a class with no row up its
+chain is passed the value as is (traced in the 26B131 code: 178 such send
+sites, 11 selectors, most of them other enums of the same name, such as
+AVCaption's `textAlignment`). Values inside objects (an `NSNumber` in an
+accessibility attribute, an archive) are not converted. C function rows of
+another enum kind would need a plan field of their own (a build-time check
+refuses them).
+## Shared-cache stub calls took a process-wide lock per call (2026-12-01)
+A guest image from the arm64e shared cache calls another cache library
+through a stub island or an objc_msgSend stub; run_loop asks the redirect
+table (dsc.c `hao_dsc_redirect`, under the process-wide `dsc_lock`) where it
+leads, and remembers the stub in the thread's native-target cache only when
+the chain ends in an address that has no entry of its own. A native function
+the guest also calls directly (objc_retain, swift_retain, CF and libSystem
+functions that every guest image imports) has its own entry, so its stub
+was never remembered: every call through it took `dsc_lock` and searched
+the redirect table. With several threads calling at once they serialized
+on that mutex. A chain that reaches an address with a cache entry is now
+remembered under its first address too, with the same target, x1 and plan
+(redirects are never forgotten, and the entry carries the generation the
+chain started in).
+The same measurement showed native calls not scaling across threads for a
+second reason: `hao_image_for_code` kept one process-wide hint (the image
+of the last lookup) and rewrote it at every lookup that missed it, which is
+every call between two images (the argument scan looks up each register's
+image). Threads running in different images rewrote one cache line on every
+call. The hint is now one of 16 slots on separate cache lines, chosen by the
+calling thread's stack address (no thread-local storage), and written only
+when it changes.
+Measured on the host (TEST_SWITCHES build, JIT; tests/perf/dscbench.c:
+`strcount` of the ARM-only libccan calling `strstr`, which the main image
+also calls): one thread 362-438 -> 317-356 ns per call; four threads at once
+(wall time per call of one thread) 765-1158 -> 440-520 ns. In a four-thread
+run `hao_dsc_redirect` was 19.5 % of the main thread's samples (most of it
+waiting for `dsc_lock`) and is now absent. Tests: guest/dsc, guest/dscswift,
+host/dscselhoist, host/chain, host/runtime, perf/budgets (new `dscbench`
+shapes).
+Limits: measured with the host's arm64e cache and one ARM-only library, not
+with a folded cache on the target. A thread whose stack shares a hint slot
+with another's (16 slots), or a signal handler on an alternate stack, still
+misses the hint and pays the indexed lookup.
+## A HAO_DLSYM miss is kept while no loaded image exports the name (2026-12-01)
+`HAO_DLSYM` (hao/dlsym_once.h) asked `dlsym(RTLD_DEFAULT)` again after every
+miss. `hao_swift_dyncast_before` looks up `swift_dynamicCast` that way at
+every guest call of a native function whose plan is not a Swift one, so in a
+process without libswiftCore loaded (C tools and daemons) every such call
+walked every image's export trie: 6.2-7.4 us per call on the host. An
+earlier memo kept the miss until dyld added another image, but a library
+already loaded RTLD_LOCAL becomes visible to RTLD_GLOBAL lookups by a later
+dlopen RTLD_GLOBAL without a new image, and the memo hid it for up to 1023
+calls (it was removed again).
+A miss is now kept (with dyld's image-add count, read before the lookup)
+only when no image dyld has loaded has the name in its export trie, in any
+visibility (runtime.c `hao_dlsym_miss`, bridge.c `hao_native_exported`; an
+image whose export information cannot be read counts as exporting it). Then
+only a new image can make the name visible, and every image add moves the
+count before dlopen returns. A name some loaded image exports without
+`dlsym` finding it (an RTLD_LOCAL library) is looked up on every call, as
+before. Measured on the host (TEST_SWITCHES build): a C guest's call of a
+native function through a pointer 6,191-7,407 -> 68-71 ns; a kept miss
+costs 1.9 ns. host/dlsym-promotion checks that a symbol is found on the
+first lookup after RTLD_GLOBAL promotion and after a new library loads (a
+miss kept by image count alone fails both). Tests: host/dlsym-promotion,
+guest/dlsym-default, guest/dyncast, dyncast-late, dyncast-late-miss,
+perf/budgets.
+Limits: the proof is redone on the first miss after each image add, a
+lookup in each loaded image's trie (about the cost of one `dlsym` miss).
+## Argument reads used Mach for the whole process once a native handler blocked SIGSEGV (2026-12-01)
+hao reads argument values it cannot vouch for with a fault-tolerant load,
+which needs SIGSEGV and SIGBUS deliverable (xnu re-executes a fault whose
+signal is blocked forever). A native handler of any signal whose sa_mask
+holds them (crash reporters install their handlers with `sigfillset`) blocks
+them while it runs, without a mask call hao would see, so its installation
+turned the loads off for the whole process: every argument word of every
+native call was then a `mach_vm_read_overwrite`. hao code runs inside such
+a handler only when the handler calls guest code, which enters a segment
+(hao_run). Now the first read in each segment, once such a handler exists,
+asks the kernel for the thread's mask (one `pthread_sigmask` query per
+segment that reads), and the loads are off only in a segment that runs with
+the signals blocked; a guest longjmp back into a segment asks again.
+Measured on the host (TEST_SWITCHES build, JIT, an inserted library that
+installs such a handler): a native C call 745 -> 82-93 ns, a bare IMP
+782 -> 107 ns, an NSArray block enumeration 536 -> 261 ns per element.
+guest/maskhandler runs guest code called by such a handler with unreadable
+arguments (a build that probes there hangs). Tests: guest/maskhandler,
+guest/heapprobe, guest/nativesig, guest/signals, host/diagsig,
+perf/budgets (new `cfuncmasked`).
+Limits: hao code that reads arguments inside such a native handler without
+entering a segment would read with the mask of the segment it interrupted;
+the argument scans run only in segments.
+## Swift object and walk-plan lookups took a process-wide lock per use (2026-12-01)
+Several per-call or per-value lookups held a process-wide mutex around a
+read, and two searched a linked list under it:
+- swiftobjects.c `prepare`, for x0-x7 and x20 of every native call once a
+  guest object holding a closure is registered: a hit (the object itself
+  passed to native code, as at every `swift_retain`/`swift_release` of it)
+  took `lock` to read its size and recipe and asked malloc
+  (`malloc_zone_from_ptr` and the zone's size) whether it was still live.
+  The entry is now read without the lock (a reused address may pair one
+  object's size with another's recipe; the recipe is checked against the
+  object's metadata before its fields are read, and its offsets lie inside
+  every object of its type), and malloc is asked only before a field is
+  written, which a field already holding its entry does not need.
+  `recipe_for` (every guest allocation of a recorded type, every View
+  modifier call) read a map whose entries are never rewritten under the
+  same lock; it reads it without.
+- swiftvalue.c `prepare` (each `hao_swift_value_begin`) searched the list of
+  every type's plan under the walk's `lock`; plans are now also in a map
+  keyed by (type, image epoch), read without the lock. `reported` and
+  `first_report` (each refused value of an already reported type) scanned up
+  to 1024 (type, reason) pairs under the same lock; a map now answers.
+- NativeLeaf.c `hao_sv_native_resilient_enum` (each resilient String enum
+  value) searched its list under its lock; a map keyed by (type, image list)
+  answers now.
+- The argument scan called `pthread_once` per word read (blocks.c
+  `heap_candidate`, signals.c `hao_probe_addr_ok`) and per thread-state
+  lookup (`hao_current_peek`): each now tests a flag first.
+Measured on the host (TEST_SWITCHES build, JIT): a guest object with a
+closure field retained and released through the native runtime 655-673 ->
+500-564 ns per iteration (tests/perf/swift_bench.swift `boxretain`, a new
+budget); `State.wrappedValue` 532 -> 439 ns. The plan, report and resilient
+enum maps were not timed on the host (no host shape reaches them with many
+types). Tests: the Swift value suite and the bridge, block, callback, ObjC,
+gencall, dyncast and key-path entries (62 entries).
+Limits: the maps fall back to their lists when they cannot grow (no
+memory). `prepare` still reads the object's fields at every hit, since guest
+code may store a new closure in a `var` field.
+## One guarded reader for memory hao cannot vouch for (2026-12-01)
+The readers that remained on `mach_vm_read_overwrite` for every read (objc.c
+`rd_guarded`, the bare-IMP and enum-argument checks; runtime.c `probe_read`;
+swiftschema.c and NativeLeaf.c `read_at`; Facts.c `peek`; blocks.c
+`hao_native_block_sig`, which typed a native block invoke at every call
+whose plan carries no signature) now use `hao_read_guarded` (blocks.c), the
+argument scan's reader: fault-tolerant loads where the thread may take a
+fault and Mach elsewhere, with the same answer. A Mach read cost about 500 ns
+on the host against 10-20 ns for the load. The trace prints (-vv), the
+dying-process reports and the start-up copy keep Mach. Tests: as above.
+Limits: where the guarded load is not allowed (inside a signal handler hao
+runs, or a segment entered with SIGSEGV blocked) the reads are Mach calls.
+## Native generic results resolved their types by mangled name at every call (2026-12-01)
+A guest call of a native generic function whose result hao converts
+(swiftcc.c genres) found the result's metadata at every call: an Optional
+result or parameter (`T?`, `A.Assoc?`) through
+`swift_getTypeByMangledNameInEnvironment("xSg")`, a module-level function's
+free result and a generic type's `A.Assoc` through a demangling lookup
+(after an `snprintf` of the name), and the (function, Self) answers of
+`genres_result_type` and `genres_thunk_type` from a list of up to 4096
+entries searched under the process-wide `genres_lock`. The (function, Self)
+answers are now in a map read without the lock; `T?` is resolved once per
+`T`, and a module-level function's result and a context's `A.Assoc` once per
+(function, argument) when one generic argument is the whole key. Metadata
+are never freed; a failed resolution is not kept.
+Measured on the host (TEST_SWITCHES build, JIT; tests/perf/genres_bench.swift
+calling tests/perf/genres_lib.swift's x86_64 slice): `emptyOne(C?.self)`
+(a `T?` result) 1,344-2,070 -> 465-637 ns per call; `same(C??)` (a free
+result) 1,870-2,048 -> 1,518-1,728 ns, the rest being the value walk and the
+borrowed copy. Tests: guest/genpair, gencall, gencall-self, swiftcallres,
+swiftcallcb, asyncnil, run-async, associatedvalue, svguest, svfacts,
+swiftthunks, swift-object-callbacks, perf/budgets (new `genbench` shapes).
+Limits: functions with several generic arguments, and contexts with several
+key arguments, still resolve their result by name at every call.
+## Format-keyword messages built their sibling selector at every message (2026-12-01)
+A message whose selector has a `Format:` keyword (`setDateFormat:`,
+`initWithFormat:`, `predicateWithFormat:` ...) is a candidate for the
+generic format path (objc.c `va_plan`), decided at every message because
+the answer depends on the class's current methods. Each decision formatted
+"NAMEarguments:" with `snprintf`, registered it with `sel_registerName` and
+parsed the method's argument types (`generic_format_args`). The sibling
+selector is now kept per selector (selectors are never unregistered) and the
+argument-type verdict per Method (a Method's encoding never changes;
+replacing its IMP keeps it), both in lock-free maps; whether the class
+responds to the sibling is still asked at every message. Measured on the
+host (TEST_SWITCHES build, JIT): `-[NSDateFormatter setDateFormat:]`
+278-312 -> 167 ns per message (budget lowered to 1500).
+The Swift walk's `injected` (Recipe.c), which a nil's receiver word comes
+from at every Optional value of a pointer-carried enum (`pointer_word_xi`),
+allocated scratch storage and called the type's destructiveInjectEnumTag
+witness each time; the at-most-8-byte answer is now kept per (type, case,
+offset). Not timed separately on the host (the host was loaded past 100
+when measured).
+Tests: guest/objcva, objcvascope, fmtpos, objc, objcrecord, msgsend-bench,
+the Swift value suite entries, genpair, host/swiftvalue, svdeep, swiftlayout
+(24 entries).
+Limits: forwarded messages (`_objc_msgForward` IMPs) still ask the receiver
+for its method signature at every message: the answer belongs to the
+receiver (a proxy's target), not to its class. The va_sels rows still look
+up their owner class and method at every message.
+## Direct-mapped address memos repeated dladdr on a collision (2026-12-01)
+Five per-address answers on the native-call and callback paths
+(runtime.c `native_swift_symbol`, asked at every native call whose plan is
+not a Swift one; `guest_swift_symbol` and `guest_reads_x8`, at callbacks
+without a signature; `native_swift_image`; `native_frame_size`, at Swift
+async callbacks and resumes) were kept in direct-mapped tables indexed by
+the address's low bits. Native functions are 16-byte aligned, so only a
+quarter of the slots were used, and two hot addresses in one slot evicted
+each other: each alternate call repeated a `dladdr` symbol search or a scan
+of the guest image's whole symbol table. The tables are now 4-way sets
+chosen by a hash of the address (`addr_memo_get`/`addr_memo_put`), still
+single atomic words with no lock or allocation, since callbacks run in
+signal handlers. Not timed: the thrash needed two hot callees at a matching
+address. Tests: callbacks, callback-routes, deepcallback, swiftcallcb,
+swiftcallee, swiftpop, swiftthunks, run-async, asyncnil, swiftls,
+indirect-x8, sret-forward, blocks2, swift-object-callbacks, host/runtime.
+Limits: five hot addresses in one set still evict each other.
+## Key path patterns were looked up under a lock at every evaluation (2026-12-01)
+`trap_get_keypath` (swiftmeta.c) walks a key path pattern the first time
+guest code evaluates it (to bind shared-cache slots and give computed
+accessors their thunks), and asked at every evaluation whether it had,
+under the process-wide `dyn_lock` with a linear scan of up to 4096 walked
+patterns; past 4096 every evaluation walked again. The walked patterns are
+now a map read without the lock before anything else, published under the
+lock when a walk ends. In the single-threaded host benchmark (swift_bench
+`keypath`) the lock was 0.3 % of the samples, so the change is not visible
+there; it removes the serialization of threads evaluating key paths and the
+re-walk past 4096 patterns. Tests: guest/keypath, keypath-identity,
+swiftmeta, dscswift.
+Limits: a full map (about 49,000 patterns) walks further patterns at each
+evaluation.
+Two more lookups of the same kind are kept now: va_plan's `va_sels` rows
+(variadic collection and format messages such as `arrayWithObjects:`,
+`stringWithFormat:`) looked up their owner class with `objc_getClass` and
+registered their sibling selector at every message, now once per row
+(classes and selectors are never unregistered; a class not yet loaded is
+asked again); and varsniff.c's `guest_format_types` asked
+`dlsym(RTLD_DEFAULT, "__CFConstantStringClassReference")` at every format
+call in a process without CoreFoundation, now an `HAO_DLSYM` site whose miss
+is kept while no loaded image exports the name. Tests: guest/objcva,
+objcvascope, fmtpos, objc.
+
+## Weather city-switch performance remains unresolved
+
+On macOS 27 build 26B131, revisiting a saved Weather city still occupies the
+main thread for several seconds with runtime 759a0406. A simple SwiftUI control
+is much faster, but does not exercise the same workload and cannot exclude a
+Weather-specific runtime overhead or correctness defect.
+
+A controlled replacement of the hao framebuffer shim with its optimized build
+passed 16 shim tests and all 720 rendering cases on Intel HD 4000. Weather's
+repeated switch delay remained. This validates the tested rendering scope, not
+a complete application performance fix. The original shim was restored after
+the comparison; Apple binaries and feature settings were unchanged.
+
+No shared runtime value, ownership or callback defect has been established by
+this investigation. A native ARM run of the same Weather workload and a matched
+Tahoe application comparison remain untested. No runtime code change or release
+image acceptance is claimed.
+
+A scrolling follow-up distinguishes wheel input from paired synthetic gesture
+input. The latter reaches Catalyst's gesture handler with usable movement
+and reveals subsequent graph-update and rendering costs. Four short gestures
+spent 260 ms of main-thread CPU in the installed unoptimized framebuffer
+shim's lowering and draw-input scans. In a separate single-gesture trace,
+GraphHost.flushTransactions used 505 ms inclusive CPU across 733 calls, with
+a 38.5 ms maximum; these are instrumented function intervals, not frame times
+or independent nonrecursive costs. Weather's measured geometry getter itself
+was inexpensive. Callback counts alone do not identify runtime overhead or a
+semantic defect. Physical trackpad/momentum input and the identical native ARM
+workload remain untested. The temporary input helper and its original permission
+records were restored and checked; runtime and Apple code were unchanged.
+
+## Cache single-payload enum layout checks across images
+
+The general single-payload-enum predicate repeated descriptor and payload-type
+checks on each value walk, although its answer depends only on the completed
+type. The guest-only predicate already kept its own answers. The general
+predicate now has a separate memo keyed by metadata and walk generation, so a
+native type's positive result cannot be confused with the guest-only negative.
+Definite negatives are kept too; unavailable Swift runtime entry points and
+unresolved payload types remain retryable. Active value cases, ownership and
+representation-conversion rules are unchanged.
+
+A regression interleaves guest-only and general checks, different generic
+payloads, one/two empty cases, and a negative integer layout. Existing field
+walk tests vary live discriminators and source modes; the scalar-enum fixture
+matches native ARM execution under JIT, interpreter and AOT.
+
+On macOS 27 build 26B131, three warm Weather test arms used the original runtime,
+the memo candidate, then the exact original again. AOT was disabled in all arms
+because changing libhao changes AOT identity. Separate instrumented switches
+spent 142, 67 and 164 ms respectively in the general predicate, with 44,673,
+46,034 and 55,302 calls. These captures have different type/work mixes and
+probe overhead, so they do not establish a precise per-type speedup. Four
+uninstrumented revisits per arm averaged 5.565, 5.785 and 5.720 seconds of main
+CPU: no convincing end-to-end improvement. This optimization does not resolve
+Weather's overall slowdown. Scrolling with this candidate, native ARM Weather,
+and release-image acceptance remain untested. The original runtime was restored;
+Apple binaries, framebuffer shim and input helper were unchanged.
+
+Validation: make test, sanitizer oracles and mapped-AOT checks passed. The full
+check initially stopped on three missing external-input skips; rerunning those
+cases with the System root, kernel collection and sandbox profile supplied
+completed the 233 entries as 231 PASS, one existing XFAIL and one expected
+Rosetta SKIP. No new correctness failure was observed; no independent review
+or release acceptance is claimed.
+
+## Enum layouts are proved once per type (2026-12-07)
+
+Cause: every value of an enum that crossed the native boundary had its
+type's layout proved again. `discover_fixed_enum_case` tried the tag-byte,
+native spare-bit and guest spare-bit layouts on each value (the native one
+injects every case through the type's value witnesses), and
+`discover_enum_case`, `tag_byte_layout` and the inhabitant helpers each
+rescanned the descriptor and looked up every payload case. Weather made
+about 158,000 such scans per measured trial; Control Center about 118,000
+single-payload questions per Wi-Fi expansion, of which only the
+single-payload ones were memoized (two separate memos).
+
+Change (`src/swiftvalue/Enum.c`): Swift decides an enum's layout once per
+type (IRGen's EnumImplStrategy, the runtime's layout at metadata
+completion), and hao now keeps its proofs the same way. One scan per
+(metadata, walk memo generation) records the case table: each case's
+payload metadata, indirect cases, the box, the empty-case count and the
+largest payload. Each layout (single payload, runtime multi-payload, tag
+byte boxed and direct, native spare bits for the type's own table row,
+guest spare bits) is a slot of that record, proved on first use and kept as
+"does not apply" or as its parameters (tags, tag offset, masks, spare and
+tag bits). A value is read from the record and its own bytes, so its active
+case is read afresh each time. A case whose type does not resolve keeps
+nothing, so the question is asked again; the generation moves with the
+images. Records come from an mmap arena and are published lock-free. The
+single-payload memos (including the any-image one from the Weather trial)
+are now the single-payload slot.
+
+Tests: the test switch `HAO_SV_ENUM_CHECK` answers every enum layout
+question again without facts and aborts on any difference; the enum and
+Swift-value tests (`host/svfieldops`, `host/swiftlayout`, `guest/svmpenum`,
+`guest/optwitness`, `guest/svindirect`, `guest/svdeep`) set it, and with it
+every Swift-value entry of `tests/check.list` passed (29 PASS, 1 existing
+XFAIL). A planted fault in the facts path was reported by the switch
+(single-payload and fixed multi-payload questions) before the tests'
+own output comparisons. `VALUE_PROFILE=1` builds with
+`HAO_METADATA_COUNT=1` report, per layout, records made, answers from
+records and answers without one (unresolved), with the time spent proving.
+
+Limitations: facts are per process; the first question about each type
+still pays for its proof (precomputing them into the region is not done).
+Whether this changes Weather's city-switch time is measured separately.

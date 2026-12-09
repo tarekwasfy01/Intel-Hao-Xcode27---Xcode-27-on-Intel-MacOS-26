@@ -23,13 +23,16 @@ The exact prebuilt payload is valid only for this matrix:
 | Xcode | 27.2, build 25400.63.5 (27B52) |
 | Native host dyld cache | x86_64h, UUID 196F330150DA380B8364BE52D4538D1B |
 | Hao guest dyld cache | arm64e from macOS 26.6.2 build 25G83, device Mac14,8, UUID F2E86C53-6052-388B-BA71-5A0C9B569413 |
-| Hao upstream | lythka/hao-runtime commit f3abab48c2a6022c2bd1a24aede6ba42fdb7076e |
-| Project patch | patches/hao-runtime/xcode27-tahoe.patch, SHA-256 6a4dbcf6459264ebaae426f3b7a9d9a7134d9f75aa76fde3f27ac388382fb21a |
+| Current vendored Hao source | lythka/hao-runtime commit d25585f7d4ad1215953fc0ee2fe9876c339e5944 |
+| Current Tahoe integration patch | `patches/hao-runtime/xcode27-tahoe.patch`, SHA-256 `b02179952559c7faf7ce27c3ceab100c4fd3778e19dabfea5248fd9bc2f548b1` |
+| Existing prebuilt release base | f3abab48c2a6022c2bd1a24aede6ba42fdb7076e (see `releases/prebuilt-tahoe.json`) |
 
-That hash identifies the current working source patch. The prebuilt release
-artifact in `releases/prebuilt-tahoe.json` predates the v3 export gate and
-provider-preference integration; its manifest retains the patch hash used to
-build that artifact. Rebuild the Hao payload before publishing a new release.
+The full vendored source is updated independently from released binaries. The
+source at the current upstream base and integration patch compiled successfully
+with `XCODE27_IBTOOL_COMPAT=1` and the project Tahoe flags. The already-built
+prebuilt artifact and Beta2 installer still contain the prior runtime; a new
+runtime payload and installer must be built and tested before a later release
+can claim the refreshed implementation.
 
 The release manifest is `releases/prebuilt-tahoe.json`. The payload archive
 SHA-256 is `a7a7c8fa0f00fe19f61e4f28e618703d9d4271fc2a3cd36fc08140a5088af55a`.
