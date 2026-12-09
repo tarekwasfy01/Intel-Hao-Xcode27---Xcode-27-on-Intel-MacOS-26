@@ -20,7 +20,7 @@ The installer modifies the Xcode bundle in place. Keep an untouched Apple XIP fo
 - On resume, compares the embedded `libhao.dylib` with the selected payload. A mismatch triggers restoration from the cached Apple XIP and a fresh embed instead of silently preserving the old runtime.
 - Recognizes prior `0.2.0-alphaN-previewM` versions in the GitHub update check.
 
-Beta 1 remains a candidate until the built app and PKG are inspected, signed, notarized and tested on the second Mac. It does not claim that a Simulator runtime installs or boots.
+The Beta 1 app and PKG have passed package audit, Developer ID signing, notarization, staple validation and Gatekeeper assessment. The second-Mac acceptance test remains pending. It does not claim that a Simulator runtime installs or boots.
 
 ## Verified build and installer evidence
 
