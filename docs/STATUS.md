@@ -23,7 +23,7 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | Hao runtime in Alpha 17 | The published Alpha 17 manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
 | Beta 1 Hao runtime candidate | Prerelease `hao-v0.2.0-beta1-runtime` contains the iOS-build runtime; `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds; installer Beta 2 updater now discovers compatible prerelease assets, but its user-facing end-to-end install still needs validation |
 | Resume runtime replacement | Beta 1 source detects a runtime hash mismatch and restores pristine Xcode from the cached Apple XIP before embedding the pinned runtime | Requires Xcode to be closed; not yet confirmed on a second Mac |
-| Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Must pass the Beta 2 app build and live-asset download/manifest smoke check before release |
+| Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Beta 2 is published as the latest installer release; verify updater behavior against live assets on another Mac |
 | Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
 | Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Notarization did not catch the update-checker crash |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
@@ -59,7 +59,11 @@ The extracted Beta 1 PKG contained the expected runtime URL and archive hash, `x
 
 ## Beta 2 correction
 
-The update checker's prerelease parser now builds `NSRange` against the same `NSString` whose UTF-16 ranges it reads. This specifically fixes the Beta 1 startup crash on macOS 26.7.4. Beta 2 still needs a clean app-launch/update-check smoke test, package audit, signing, notarization and second-Mac acceptance before distribution.
+The update checker's prerelease parser now builds `NSRange` against the same `NSString` whose UTF-16 ranges it reads. This fixes the Beta 1 startup crash observed on macOS 26.7.4. Beta 2 is published as the repository's latest release at [`v0.2.0-beta2`](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-beta2), tagged at build commit `7169b096b3babcda457878844aee5e410818d9c4`.
+
+The release contains the Developer ID app ZIP, PKG, and `SHA256SUMS.txt`. Their SHA-256 values are `85ad8fce329747784b3ffadc23e723c80e81102e7db9bd1353e86531b0199415` (app ZIP) and `e58cfae370b2586b7494409791523ab1a2169aaec676af52b2fadbcc6759db53` (PKG). These are the exact artifacts previously notarized and copied to USB; the installer source/runtime remains distinct from the newer Hao source commit on `main`.
+
+Known limitations remain: Simulator runtime installation is unresolved; Settings stability and full project/asset-tool compatibility are not established. The release notes list the tested scope and current boundaries.
 
 ## Build and translation evidence
 

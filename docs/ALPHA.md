@@ -20,7 +20,7 @@ The installer modifies the Xcode bundle in place. Keep an untouched Apple XIP fo
 - On resume, compares the embedded `libhao.dylib` with the selected payload. A mismatch triggers restoration from the cached Apple XIP and a fresh embed instead of silently preserving the old runtime.
 - Recognizes prior `0.2.0-alphaN-previewM` versions in the GitHub update check.
 
-The Beta 1 app and PKG passed package audit, Developer ID signing, notarization, staple validation and Gatekeeper assessment, but the installer crashed at launch in its update-version parser. Do not use Beta 1. The source fix uses UTF-16 ranges consistently; the corrected Beta 2 app/PKG must pass launch, update-check, signing and notarization before second-Mac testing. This project does not claim that a Simulator runtime installs or boots.
+The Beta 1 app and PKG passed package audit, Developer ID signing, notarization, staple validation and Gatekeeper assessment, but the installer crashed at launch in its update-version parser. Do not use Beta 1. Beta 2 applies the UTF-16 range fix and is published as the latest installer release: [`v0.2.0-beta2`](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-beta2). It includes the Developer ID app ZIP, PKG, and `SHA256SUMS.txt`; the files are the same notarized artifacts prepared for USB testing. The later Hao source refresh on `main` has not been rebuilt into Beta 2.
 
 ## Beta 2 source changes under validation
 
@@ -35,9 +35,11 @@ The Beta 1 app and PKG passed package audit, Developer ID signing, notarization,
 - Uses the GitHub asset ID to break upload-time ties and removes a forced
   bundle-resource unwrap from the update-check path.
 
-These are source changes only until the Beta 2 app is built and its updater is
-smoke-tested against a GitHub runtime asset. Do not treat them as distributed
-or notarized yet.
+These changes are included in the published Beta 2 installer. The runtime
+prerelease updater still needs an end-to-end live-asset check on the second Mac.
+Beta 2 does not claim Simulator runtime support or general success for all
+project builds; Simulator installation, Settings stability and full
+`actool`/`ibtoold` workflows remain unresolved or incompletely validated.
 
 ## Verified build and installer evidence
 
