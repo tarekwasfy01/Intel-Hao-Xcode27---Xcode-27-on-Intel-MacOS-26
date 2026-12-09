@@ -20,8 +20,9 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | Xcode System Components | PASS once through Xcode's own UI | Not a repeated clean-host acceptance test |
 | iOS SDK builds | PASS for the repository `HaoStress` SwiftUI fixture on `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | Compiles and links SDK products; no simulator runtime was installed or booted; not proof every project builds |
 | Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
-| Hao runtime in Alpha 17 | The packaged manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
-| New iOS-build runtime candidate | Local `iosbuild-alpha17` candidate has `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022` and `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds; it is not in the published PKG or Hao archive |
+| Hao runtime in Alpha 17 | The published Alpha 17 manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
+| Beta 1 Hao runtime candidate | Prerelease `hao-v0.2.0-beta1-runtime` contains the iOS-build runtime; `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds. Beta 1 installer must be built and verified against this manifest before claiming it delivers the fix |
+| Resume runtime replacement | Beta 1 source detects a runtime hash mismatch and restores pristine Xcode from the cached Apple XIP before embedding the pinned runtime | Requires Xcode to be closed; not yet confirmed on a second Mac |
 | Installer signing | PASS: app signed Developer ID Application; PKG signed Developer ID Installer | Current local candidate only |
 | Notarization | PASS: app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Does not establish successful installation on another Mac |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
@@ -29,7 +30,7 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
 | Second-Mac installation | PASS: user confirmed the Alpha17 preview3 installer completed successfully on the other Mac | User-reported acceptance; no detailed second-host diagnostics supplied |
 
-## Alpha17 preview3 candidate
+## Alpha17 preview3 installed release
 
 The **Alpha 17** release contains installer build **0.2.0-alpha17-preview3**. The user confirmed the installation succeeded on the second Mac. The app and PKG were signed with Developer ID; Apple's notarization submissions were **Accepted**, the PKG staple validated, and package signature/Gatekeeper checks passed on the maintainer host.
 
@@ -41,6 +42,12 @@ The **Alpha 17** release contains installer build **0.2.0-alpha17-preview3**. Th
 | `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` | `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577` |
 
 The GitHub release is tagged `v0.2.0-alpha17`. The PKG asset uses the versioned filename expected by the installer's self-update feature. It is the same byte-for-byte package as the local preview3 artifact; verify its checksum after downloading. The app ZIP is the notarization-accepted preview3 app archive. GitHub also provides source archives for the release tag.
+
+## Beta 1 candidate work
+
+The runtime prerelease is published separately as `hao-v0.2.0-beta1-runtime`. It is the candidate runtime that passed the recorded `HaoStress` iOS device and Simulator SDK fixture builds. Beta 1 updates the installer manifest to that archive and fixes resume so a mismatched older embedded runtime is not silently kept: the installer restores matching pristine Xcode from the cached Apple XIP and then embeds the current runtime. The app's update-version parser also recognizes `alphaN-previewM` tags, allowing a running Alpha 17 preview build to see Beta 1.
+
+The installer Beta 1 must still pass package-content audit, Developer ID signing, notarization and staple validation before it is handed to the other Mac. This is separate from simulator runtime installation; the simulator still has no verified Preparing/Installing/boot path.
 
 ## Build and translation evidence
 

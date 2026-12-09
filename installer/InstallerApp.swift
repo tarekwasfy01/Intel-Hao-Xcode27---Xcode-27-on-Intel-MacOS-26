@@ -714,12 +714,16 @@ final class InstallerModel: ObservableObject {
             guard core.count == 3 else { return [] }
             guard parts.count == 2 else { return core + [3, 0] }
             let suffix = parts[1]
-            for (stage, rank) in [("alpha", 0), ("beta", 1), ("rc", 2)] where suffix.hasPrefix(stage) {
-                if let number = Int(suffix.dropFirst(stage.count).trimmingCharacters(in: CharacterSet(charactersIn: "."))) {
-                    return core + [rank, number]
-                }
-            }
-            return []
+            let pattern = #"^(alpha|beta|rc)([0-9]+)(?:-preview([0-9]+))?$"#
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: String(suffix), range: NSRange(suffix.startIndex..., in: String(suffix))),
+                  let stageRange = Range(match.range(at: 1), in: String(suffix)),
+                  let numberRange = Range(match.range(at: 2), in: String(suffix)),
+                  let number = Int(String(suffix)[numberRange]) else { return [] }
+            let rank = ["alpha": 0, "beta": 1, "rc": 2][String(suffix)[stageRange]] ?? -1
+            let preview = match.range(at: 3).location == NSNotFound ? 0 :
+                Range(match.range(at: 3), in: String(suffix)).flatMap { Int(String(suffix)[ $0 ]) } ?? 0
+            return core + [rank, number, preview]
         }
         let lhs = components(candidate)
         let rhs = components(current)

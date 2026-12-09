@@ -1,4 +1,4 @@
-# Alpha installer
+# Alpha and Beta installer status
 
 The current source is an experimental installer for Xcode 27.2 (25400.63.5, 27B52) on Intel macOS Tahoe 26.7.4 (25G424), using Hao. It is not a supported Xcode port and does not promise broad compatibility with Xcode projects or developer tools.
 
@@ -13,6 +13,14 @@ The current source is an experimental installer for Xcode 27.2 (25400.63.5, 27B5
 - Integrated Hao and NullMoth sources, notices and licensing references in this repository.
 
 The installer modifies the Xcode bundle in place. Keep an untouched Apple XIP for restoration. The alpha does not install a simulator runtime, ship Xcode 26 frameworks, alter SIP/AMFI, or repair Apple's private simulator service.
+
+## Beta 1 changes under validation
+
+- Pins the separately published `hao-v0.2.0-beta1-runtime` prerelease. This runtime carries the tested `xcode27_ibtoold_compat` implementation used by the recorded iOS SDK fixture builds.
+- On resume, compares the embedded `libhao.dylib` with the selected payload. A mismatch triggers restoration from the cached Apple XIP and a fresh embed instead of silently preserving the old runtime.
+- Recognizes prior `0.2.0-alphaN-previewM` versions in the GitHub update check.
+
+Beta 1 remains a candidate until the built app and PKG are inspected, signed, notarized and tested on the second Mac. It does not claim that a Simulator runtime installs or boots.
 
 ## Verified build and installer evidence
 

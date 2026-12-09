@@ -55,4 +55,4 @@ Start with [the build guide](docs/BUILDING-INSTALLER.md). It documents the pinne
 
 ## Release policy
 
-Alpha 17 is an experimental release. Its passing installer result does not imply that Settings or the iOS Simulator works; consult the status matrix before relying on those features.
+Alpha 17 is an experimental release and contains the older Hao runtime, so it does not include the iOS build compatibility fix. Beta 1 is being prepared against the separately published `hao-v0.2.0-beta1-runtime`; the source fixes resume behavior so an older embedded runtime is replaced from the cached Apple XIP. Beta 1 must complete package audit, signing, notarization and second-Mac acceptance before it is considered validated. Neither release establishes that the iOS Simulator runtime installs or boots; consult the status matrix before relying on those features.

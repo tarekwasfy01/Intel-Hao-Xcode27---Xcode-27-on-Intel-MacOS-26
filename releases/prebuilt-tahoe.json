@@ -1,20 +1,23 @@
 {
   "artifact": {
-    "filename": "Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-v5.tar.gz",
-    "sha256": "0c01afa91aa2d4a515eb83fca50caa4fc3752136fa43c42a6b8fb66195c4416b",
-    "url": "https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/v0.2.0-alpha6/Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-v5.tar.gz"
+    "filename": "Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1.tar.gz",
+    "sha256": "3c365de27ba62a1b953103fdba9479bce46f5679220eb1b20cf3cecd3f1e45ac",
+    "url": "https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/hao-v0.2.0-beta1-runtime/Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1.tar.gz"
   },
   "cache": {
     "uuid": "196F330150DA380B8364BE52D4538D1B"
   },
+  "features": {
+    "xcode27_ibtoold_compat": true
+  },
   "files_sha256": {
-    "bin/Launch": "2ce51eaae3ebe2bae526aa389acafda6ff77723c22acf6a0ce8cc0661343a269",
+    "bin/Launch": "476e64ffecf31abf9fd66fb9162f0b29a2db166af83aedaf4fb38bf3b698cb21",
     "bin/front/stub.o": "4bf278cdc34a20cffcdb6d1575a8632e8091a0aefd06deef03c3232a1b411b86",
     "bin/hao": "0b55e2e478cf826b635e23061366ff3fd7d2e038aec21611fa0a1f70388021c0",
     "bin/hao-stub": "0aa5788444b053fa010f3842315c83f105d7867f8817fce4a3b134fab21b74dd",
-    "bin/libhao.dylib": "d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6",
+    "bin/libhao.dylib": "20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022",
     "bin/libhao_identity.dylib": "ce18036d2a15cc4c83747b5918842b8aaf8f0cc491047656abf939d300356a6d",
-    "lib/libhao.dylib": "d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6",
+    "lib/libhao.dylib": "20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022",
     "lib/libhao_identity.dylib": "ce18036d2a15cc4c83747b5918842b8aaf8f0cc491047656abf939d300356a6d",
     "skeletons/00714fdd3a48a663f496fd2f4ba3d55985a95fc0fc4bc7d44790c81fdc8b422a.json": "04c0340ad818d8a2d5398ffffee12e0d803b4268970ada7993f43e9109a01dc9",
     "skeletons/00714fdd3a48a663f496fd2f4ba3d55985a95fc0fc4bc7d44790c81fdc8b422a.skel": "0d6127ffd7ef4f2747fcded2d0f75c8d04dd217f3c281aba6012bacbd78dfa3c",
@@ -626,18 +629,13 @@
     "skeletons/ff6b197b0071faff0f5db7ca7e32fa3d8b2702ebae4e146282804d9049310fe9.skel": "6711804da9c2f0a6e84fc5f9e61e5025b22ea4b02404900dfcca59821eeee5b1",
     "skeletons/ffb5df9296321a96ca3c41e03b434680bdfe9eb7f6536ebbe6e38fb2b8ec5a75.json": "6298bc59ece693d3614f2664b87f9c841e57108319559d73871313e899f5b948",
     "skeletons/ffb5df9296321a96ca3c41e03b434680bdfe9eb7f6536ebbe6e38fb2b8ec5a75.skel": "94801801c14781010d162d2aaa79d3c773eb96c14880db3be9b9789ad7882e52",
-    "tools/__pycache__/hao_codesig.cpython-312.pyc": "19622bf72ffa8b094350fca342f8261053384dba80a04f1e85ca38bd3850d200",
-    "tools/__pycache__/hao_fat.cpython-312.pyc": "f1a61a250bb992f6d5185b838e76ff5bb728ebb08911cf489c9760940328a760",
-    "tools/__pycache__/hao_macho.cpython-312.pyc": "f5966af3581346db3e1656428ddee5a143619f1553a647ecc40f5fcbd9b3075b",
-    "tools/__pycache__/hao_root.cpython-312.pyc": "dd99af22b8f2ec220b6560bba53a60de9cb828ec72fcb132a31fef9328387b97",
-    "tools/__pycache__/stub_identity_gate.cpython-312.pyc": "d3cf37706c011b9627aac2320d590689555eec144eac58bf6e85579294b126e6",
     "tools/hao-aot-use": "a77e9a3d64c2d24a06da4ec5e85b20cbd2d9c818a10cedb6fdc08633419f2b77",
-    "tools/hao-embed": "1747d2802382a3271b23f866c7ce878dff8540f6fc015c982610de57681c2870",
+    "tools/hao-embed": "abeecfe07387055df9dae6ab8ac39f8d80f855060a3c04b6a3a8634b16505249",
     "tools/hao_codesig.py": "9f895f160f9c96cc4ea890fb6b66db879191b037c8e04071c3c57e1d6adc0331",
     "tools/hao_fat.py": "e2cec7bf465549ad8a8e8afa4a23f4b71f0359dfeb2fe18ee4396c0d40299d41",
     "tools/hao_macho.py": "b55a8009df9b354358a3e11223a8c5e438261c03db323a5e6454ac64a4ab36e7",
     "tools/hao_root.py": "b351dfb86afa38e7a8bb30c52307ff830b075fbd69d60d1564f72818e2762b99",
-    "tools/launcher.c": "5bd6b096df7621fdacdc9015ea70ae4a24e84809317220a937df7387b6ae54a5",
+    "tools/launcher.c": "3484d47ab59cd849bfeada0d4bbc878090cf8a08ad9e26643733b91d5b990abf",
     "tools/stub_identity_gate.py": "6af6019cbe4d015acf67476b57d2af40554b54dafeb63ecbaa93c89e4822c9e7"
   },
   "guest_cache": {
@@ -654,7 +652,7 @@
     "patch_sha256": "2e549399ac5a484fc9a0fddea257e3ed5745020c391fd5170a3d657826e50a44",
     "repository": "https://github.com/lythka/hao-runtime.git"
   },
-  "release_note": "Staged locally. Do not mark released until end-to-end acceptance passes.",
+  "release_note": "Beta 1 runtime candidate. Includes the Xcode 27 ibtoold/actool compatibility path; validated with the HaoStress iOS device and Simulator SDK fixture builds. Simulator runtime installation/boot remains unverified.",
   "schema_version": 1,
   "status": "alpha",
   "target": {

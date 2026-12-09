@@ -187,9 +187,11 @@ if [[ ! -f "$embedded" ]]; then
 fi
 prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$payload_manifest" "$payload_dir" "$embedded")
 record_phase hao-payload-ready
+refresh_xcode_runtime=NO
 if [[ -f "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" ]] &&
    ! /usr/bin/cmp -s "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" "$prebuilt/lib/libhao.dylib"; then
-    echo "[Hao runtime] This Xcode bundle uses an earlier Hao build. Resume reuses that installation. To use the bundled Hao build, install from a pristine Xcode source."
+    echo "[Hao runtime] The embedded runtime differs from this installer's pinned runtime. The cached Apple XIP will restore pristine Xcode before the new runtime is embedded."
+    refresh_xcode_runtime=YES
 fi
 
 # The translated Xcode 27 frameworks need ARM64 system libraries from a guest
@@ -259,6 +261,22 @@ APPLESCRIPT
         exit 75
     fi
     xcode_license_consent=YES
+fi
+
+if [[ "$refresh_xcode_runtime" == YES ]]; then
+    current_phase=xcode-runtime-refresh
+    if /usr/bin/pgrep -f "$xcode/Contents/MacOS/Xcode" >/dev/null 2>&1; then
+        echo "[Hao runtime] Xcode is still running from $xcode. Quit it, then choose Install & Resume to replace the old runtime from the cached Apple XIP." >&2
+        exit 75
+    fi
+    echo "[Hao runtime] Restoring the pinned pristine Xcode source before embedding the Beta 1 runtime. The XIP and guest cache remain reusable."
+    XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
+        "$root/scripts/download-xcode.sh"
+    xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
+        "$root/scripts/find-xcode.sh")
+    printf '%s\n%s\n' "$xcode" "$expected_xcode_build" > "$work/embedded-xcode-path.tmp"
+    mv -f "$work/embedded-xcode-path.tmp" "$work/embedded-xcode-path"
+    echo "[Hao runtime] Fresh Xcode source selected for embedding: $xcode"
 fi
 
 # Building the launcher needs only the untouched bundle's icon and path, so it
