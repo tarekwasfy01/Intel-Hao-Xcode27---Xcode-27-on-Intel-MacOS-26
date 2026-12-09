@@ -95,6 +95,7 @@ payload_scripts=(
     fetch-xcodes-cli.sh
     find-xcode.sh
     install.sh
+    install-runtime-update.sh
     install-root-phase.sh
     launch-xcode.sh
     prepare-hao-guest-root.sh

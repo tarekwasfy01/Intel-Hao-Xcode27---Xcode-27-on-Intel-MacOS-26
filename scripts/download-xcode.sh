@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/installer-python.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+manifest=${INTEL_HAO_RELEASE_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
 force_download_only=NO
 if [[ "${1:-}" == "--force-download-only" ]]; then
     force_download_only=YES
@@ -14,7 +15,7 @@ case "$version" in
     *.0) expected_version=${version%.0} ;;
     *) expected_version=$version ;;
 esac
-read -r release_xcode_version expected_build < <(installer_python - "$root/releases/prebuilt-tahoe.json" <<'PY'
+read -r release_xcode_version expected_build < <(installer_python - "$manifest" <<'PY'
 import json, sys
 x=json.load(open(sys.argv[1])).get('xcode', {})
 print(x.get('version', ''), x.get('build', ''))

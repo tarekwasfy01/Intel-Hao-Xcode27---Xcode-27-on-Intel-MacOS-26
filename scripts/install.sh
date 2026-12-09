@@ -4,9 +4,10 @@ source "$(dirname "$0")/installer-python.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 home=${HOME:?HOME is not set}
+payload_manifest=${INTEL_HAO_RUNTIME_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
 expected_xcode_version=${XCODE_VERSION:-27.2}
 case "$expected_xcode_version" in *.0) expected_xcode_version=${expected_xcode_version%.0} ;; esac
-read -r release_xcode_version expected_xcode_build < <(installer_python - "$root/releases/prebuilt-tahoe.json" <<'PY'
+read -r release_xcode_version expected_xcode_build < <(installer_python - "$payload_manifest" <<'PY'
 import json, sys
 x=json.load(open(sys.argv[1])).get('xcode', {})
 print(x.get('version', ''), x.get('build', ''))
@@ -27,7 +28,7 @@ echo "[startup] [Starting or resuming the pinned Xcode 27.2 and Hao setup; cache
 current_phase=installer-startup
 trap 'status=$?; printf "[error] phase=%s status=%s line=%s command=%q\\n" "$current_phase" "$status" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
 current_phase=host-validation
-"$root/scripts/check-host.sh"
+INTEL_HAO_RELEASE_MANIFEST="$payload_manifest" "$root/scripts/check-host.sh"
 
 if [[ "${INTEL_HAO_DIAGNOSTIC_ONLY:-NO}" == "YES" ]]; then
     # This branch intentionally precedes installer state, locks, caches,
@@ -41,7 +42,7 @@ if [[ "${INTEL_HAO_DIAGNOSTIC_ONLY:-NO}" == "YES" ]]; then
         result=$?
         echo "[diagnostic] No acceptable pristine Xcode source was found (finder exit $result)."
         echo "[diagnostic] Checking the bundled downloader in read-only plan mode for a reusable XIP or download route."
-        if INTEL_HAO_DOWNLOAD_PLAN_ONLY=YES XCODE_VERSION="$expected_xcode_version" \
+        if INTEL_HAO_DOWNLOAD_PLAN_ONLY=YES INTEL_HAO_RELEASE_MANIFEST="$payload_manifest" XCODE_VERSION="$expected_xcode_version" \
             "$root/scripts/download-xcode.sh"; then
             echo "[diagnostic] Download plan is available. The next install run can reuse the cached XIP or download the pinned Xcode build."
             ipsw_tool="$root/tools/ipsw"
@@ -136,7 +137,7 @@ if [[ -z "$xcode" ]]; then
         find_status=$?
         echo "No pristine Xcode $expected_xcode_version source is available (finder exit $find_status). Checking the cached XIP or Apple's authenticated download path."
         current_phase=xcode-source-download
-        if "$root/scripts/download-xcode.sh"; then
+        if INTEL_HAO_RELEASE_MANIFEST="$payload_manifest" "$root/scripts/download-xcode.sh"; then
             # The bundled xcodes flow accepts Apple's official XIP and verifies
             # it before expansion. Permit only the resulting local trust-chain
             # error while preserving the original Apple Team ID and code seal.
@@ -159,7 +160,6 @@ fi
 record_phase xcode-source-ready
 current_phase=hao-payload-fetch
 embedded="$root/prebuilt-hao.tar.gz"
-payload_manifest="$root/releases/prebuilt-tahoe.json"
 read -r payload_digest payload_filename < <(installer_python - "$payload_manifest" <<'PY'
 import json, re, sys
 with open(sys.argv[1]) as manifest:
@@ -175,7 +175,7 @@ PY
 payload_dir="$work/hao-payloads/$payload_digest"
 if [[ ! -f "$embedded" ]]; then
     embedded=""
-    for candidate in "${INTEL_HAO_ARCHIVE_PATH:-}" "$home/Downloads/$payload_filename" \
+    for candidate in "${INTEL_HAO_RUNTIME_ARCHIVE_PATH:-}" "${INTEL_HAO_ARCHIVE_PATH:-}" "$work/runtime-updates/$payload_digest/$payload_filename" "$home/Downloads/$payload_filename" \
                      /Volumes/*/"$payload_filename" /Volumes/*/*/"$payload_filename"; do
         [[ -f "$candidate" && -r "$candidate" ]] || continue
         if printf '%s  %s\n' "$payload_digest" "$candidate" | /usr/bin/shasum -a 256 --check --status; then
@@ -211,7 +211,7 @@ if [[ -z "$guest_root_path" ]]; then
     fi
 fi
 if [[ -z "$guest_root_path" && -x "$ipsw_tool" ]]; then
-    cache_dir=$(INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/fetch-guest-cache.sh" "$root/releases/prebuilt-tahoe.json" "$work/guest-cache")
+    cache_dir=$(INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/fetch-guest-cache.sh" "$payload_manifest" "$work/guest-cache")
     guest_root_path=$("$root/scripts/prepare-hao-guest-root.sh" "$cache_dir" "$work/guest-root")
 fi
 guest_cache="$guest_root_path/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e"
@@ -227,7 +227,7 @@ guest_cache_for_validation=$guest_cache
 if [[ -L "$guest_cache" ]]; then
     guest_cache_for_validation=$(/usr/bin/readlink "$guest_cache")
 fi
-INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/validate-guest-cache.sh" "$guest_cache_for_validation" "$root/releases/prebuilt-tahoe.json"
+INTEL_HAO_IPSW="$ipsw_tool" "$root/scripts/validate-guest-cache.sh" "$guest_cache_for_validation" "$payload_manifest"
 guest_root_path=$(cd "$guest_root_path" && pwd -P)
 record_phase guest-cache-ready
 
@@ -269,8 +269,8 @@ if [[ "$refresh_xcode_runtime" == YES ]]; then
         echo "[Hao runtime] Xcode is still running from $xcode. Quit it, then choose Install & Resume to replace the old runtime from the cached Apple XIP." >&2
         exit 75
     fi
-    echo "[Hao runtime] Restoring the pinned pristine Xcode source before embedding the Beta 1 runtime. The XIP and guest cache remain reusable."
-    XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
+    echo "[Hao runtime] Restoring the pinned pristine Xcode source before embedding the selected runtime. The XIP and guest cache remain reusable."
+    INTEL_HAO_RELEASE_MANIFEST="$payload_manifest" XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
         "$root/scripts/download-xcode.sh"
     xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
         "$root/scripts/find-xcode.sh")

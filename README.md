@@ -20,6 +20,8 @@ The release contains the package SHA-256 and the notarized app ZIP. The package 
 
 The English installer checks the pinned host/Xcode identity, obtains Xcode 27.2 and a matching Hao payload, reuses completed downloads and cache work where possible, embeds Hao into Xcode, preserves optional unsupported platform bundles, installs the **Xcode 27 via Hao** launcher, and can launch Xcode in the logged-in GUI session. It does not include Apple Xcode or macOS binaries in the repository. See [installer flow](docs/INSTALLER-FLOW.md).
 
+The installer checks GitHub prereleases for a newer compatible Hao runtime. Runtime assets are selected by their upload/update time and asset ID, so replacing the `.tar.gz` asset under an existing runtime prerelease tag is detected as the newest build. The archive itself contains its runtime manifest; no separate manifest asset or release-tag bump is needed. The installer automatically reads GitHub's published asset SHA-256, verifies the download and embedded file inventory, and resumes from a completed cached archive. See [runtime update behavior](docs/INSTALLER-FLOW.md#github-runtime-updates).
+
 Hao executes ARM guest code with its JIT. The distributed skeletons are embedding/linker metadata; they are not pretranslated copies of every Xcode binary. An optional, separate NullMoth provider workflow is experimental and may be rejected by Hao in favor of its regular JIT. Details and limits are in the [technical guide](docs/TECHNICAL-GUIDE.md).
 
 ## Repository map
@@ -55,4 +57,4 @@ Start with [the build guide](docs/BUILDING-INSTALLER.md). It documents the pinne
 
 ## Release policy
 
-Alpha 17 is an experimental release and contains the older Hao runtime, so it does not include the iOS build compatibility fix. The notarized Beta 1 test package uses the separately published `hao-v0.2.0-beta1-runtime`; resume now replaces an older embedded runtime from the cached Apple XIP. Beta 1 passed package audit, signing and notarization; second-Mac acceptance is pending, and no installer Beta 1 GitHub release has been published. Neither release establishes that the iOS Simulator runtime installs or boots; consult the status matrix before relying on those features.
+Alpha 17 is an experimental release and contains the older Hao runtime, so it does not include the iOS build compatibility fix. Beta 1 used the separately published `hao-v0.2.0-beta1-runtime` and passed signing/notarization, but a crash in its update-version parser prevents launch; do not use it. Beta 2 fixes the parser and adds a runtime-prerelease updater that detects replaced assets under the same tag. Beta 2 still requires build and runtime-update smoke validation before distribution. Neither installer release establishes that the iOS Simulator runtime installs or boots; consult the status matrix before relying on those features.

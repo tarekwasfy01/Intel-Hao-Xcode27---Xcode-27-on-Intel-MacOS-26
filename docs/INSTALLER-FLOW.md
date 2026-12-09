@@ -57,6 +57,37 @@ status, source line, and failing command. This distinguishes a failure after
 `host-validated` from a host-check failure and gives USB testers a useful log
 even when the GUI only reports a nonzero exit code.
 
+## GitHub runtime updates
+
+At launch, the installer queries the repository's GitHub Releases API for
+compatible Hao runtime prereleases. It selects the most recently uploaded
+runtime asset (`updated_at`, then GitHub asset ID), rather than relying only on
+the release tag or release publication date. Maintainers can therefore delete
+and upload a replacement `.tar.gz` with the same asset name and tag; the new
+asset becomes the newest candidate and its changed digest prompts the user to
+install it. A new tag is optional. The candidate must retain the established
+asset naming pattern and target the pinned Tahoe/Xcode build.
+
+The runtime `.tar.gz` includes its own `manifest.json`; no sidecar manifest is
+needed. GitHub's API-provided SHA-256 digest is obtained automatically. The
+installer resumes the download under
+`~/Library/Application Support/Intel-Hao-Xcode27/runtime-updates/<sha256>/`,
+checks the completed archive against that digest, checks archive paths and
+the embedded target identity, then delegates the normal install/resume flow
+to `install.sh`. The normal payload extraction also validates the archive's
+per-file inventory. No hash needs to be copied or typed by a user. A runtime
+update that changes an already embedded Xcode requires Xcode to be closed;
+the installer restores the pristine cached Apple XIP before embedding the new
+runtime.
+
+The GUI's **Install newest Hao runtime** action refreshes GitHub on each
+button press, so replacing an asset after the installer opened does not leave
+the button pointing at a stale API result. If a candidate exists, the
+confirmation explains which runtime is being installed. A failed/interrupted
+download leaves the cached partial file for a later resume. This is a runtime
+update path, not an installer-app self-update; installer releases use their
+separate update mechanism.
+
 ## Limits
 
 There is no full Xcode backup. A failure during the in-place embed may require

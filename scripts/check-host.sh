@@ -10,7 +10,7 @@ printf 'macOS: %s (%s)\nArchitecture: %s\n' "$os_version" "$os_build" "$arch"
 [[ "$arch" == "x86_64" ]] || { echo "This release targets Intel x86_64 hosts." >&2; exit 64; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-manifest="$root/releases/prebuilt-tahoe.json"
+manifest=${INTEL_HAO_RELEASE_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
 [[ -f "$manifest" ]] || { echo "Release manifest is missing: $manifest" >&2; exit 69; }
 read -r expected_version expected_build expected_arch < <(installer_python - "$manifest" <<'PY'
 import json, sys

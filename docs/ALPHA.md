@@ -20,7 +20,24 @@ The installer modifies the Xcode bundle in place. Keep an untouched Apple XIP fo
 - On resume, compares the embedded `libhao.dylib` with the selected payload. A mismatch triggers restoration from the cached Apple XIP and a fresh embed instead of silently preserving the old runtime.
 - Recognizes prior `0.2.0-alphaN-previewM` versions in the GitHub update check.
 
-The Beta 1 app and PKG have passed package audit, Developer ID signing, notarization, staple validation and Gatekeeper assessment. The second-Mac acceptance test remains pending. It does not claim that a Simulator runtime installs or boots.
+The Beta 1 app and PKG passed package audit, Developer ID signing, notarization, staple validation and Gatekeeper assessment, but the installer crashed at launch in its update-version parser. Do not use Beta 1. The source fix uses UTF-16 ranges consistently; the corrected Beta 2 app/PKG must pass launch, update-check, signing and notarization before second-Mac testing. This project does not claim that a Simulator runtime installs or boots.
+
+## Beta 2 source changes under validation
+
+- Adds a GUI check and install action for compatible Hao runtime prereleases.
+- Detects a replaced runtime asset under the same prerelease tag by comparing
+  GitHub's current asset digest and upload metadata; the release tag does not
+  have to change.
+- Uses the embedded archive manifest and existing resumable installer path.
+  The GUI obtains GitHub's SHA-256 automatically, verifies the downloaded
+  archive and its per-file inventory, and does not ask the user to enter a
+  checksum.
+- Uses the GitHub asset ID to break upload-time ties and removes a forced
+  bundle-resource unwrap from the update-check path.
+
+These are source changes only until the Beta 2 app is built and its updater is
+smoke-tested against a GitHub runtime asset. Do not treat them as distributed
+or notarized yet.
 
 ## Verified build and installer evidence
 

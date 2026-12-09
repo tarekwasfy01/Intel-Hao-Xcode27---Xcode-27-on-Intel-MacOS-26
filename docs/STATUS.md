@@ -21,10 +21,11 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | iOS SDK builds | PASS for the repository `HaoStress` SwiftUI fixture on `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | Compiles and links SDK products; no simulator runtime was installed or booted; not proof every project builds |
 | Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
 | Hao runtime in Alpha 17 | The published Alpha 17 manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
-| Beta 1 Hao runtime candidate | Prerelease `hao-v0.2.0-beta1-runtime` contains the iOS-build runtime; `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds. Beta 1 installer must be built and verified against this manifest before claiming it delivers the fix |
+| Beta 1 Hao runtime candidate | Prerelease `hao-v0.2.0-beta1-runtime` contains the iOS-build runtime; `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds; installer Beta 2 updater now discovers compatible prerelease assets, but its user-facing end-to-end install still needs validation |
 | Resume runtime replacement | Beta 1 source detects a runtime hash mismatch and restores pristine Xcode from the cached Apple XIP before embedding the pinned runtime | Requires Xcode to be closed; not yet confirmed on a second Mac |
-| Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Local build; second-Mac installation is pending |
-| Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Does not establish successful installation on another Mac |
+| Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Must pass the Beta 2 app build and live-asset download/manifest smoke check before release |
+| Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
+| Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Notarization did not catch the update-checker crash |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
 | Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable | Excluded from alpha claims |
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
@@ -47,14 +48,18 @@ The GitHub release is tagged `v0.2.0-alpha17`. The PKG asset uses the versioned 
 
 The runtime prerelease is published separately as `hao-v0.2.0-beta1-runtime`. It is the candidate runtime that passed the recorded `HaoStress` iOS device and Simulator SDK fixture builds. Beta 1 updates the installer manifest to that archive and fixes resume so a mismatched older embedded runtime is not silently kept: the installer restores matching pristine Xcode from the cached Apple XIP and then embeds the current runtime. The app's update-version parser also recognizes `alphaN-previewM` tags, allowing a running Alpha 17 preview build to see Beta 1.
 
-The notarized Beta 1 app and PKG passed package-content audit, Developer ID signing, Apple notarization and staple/Gatekeeper checks. The packaged read-only preflight also passed on the maintainer host and confirmed it can resume from the cached Xcode XIP. The package is ready for the second-Mac test; no installer Beta 1 GitHub release has been published yet.
+The notarized Beta 1 app and PKG passed package-content audit, Developer ID signing, Apple notarization and staple/Gatekeeper checks. After launch, however, the app crashed in `InstallerModel.isVersionNewer` while running the GitHub update check. The crash report identifies an `NSRange` created from `Substring` indices and applied to a different `String`, triggering a Foundation range assertion. Do not use Beta 1 for testing. The source fix uses matching UTF-16 ranges, and a corrected Beta 2 build is in progress. No installer Beta 1 GitHub release was published.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | `Intel-Hao-Xcode27-Installer-0.2.0-beta1-DeveloperID.pkg` | `6fc4fb3379e41408f5421e93de11cc07e30e9c9eda30249fe3f1d085d1e1dba2` |
 | `Intel-Hao-Xcode27-Installer-0.2.0-beta1-DeveloperID.app.zip` | `4cc3aa5d5b4fc3d75bbaef9862648f106dc002dc8fd70664b2daafb87e0b3ce5` |
 
-The extracted final PKG was checked for version `0.2.0-beta1`, the published runtime URL and archive hash, `xcode27_ibtoold_compat=true`, runtime-mismatch replacement from the cached Apple XIP, and bundled NullMoth/MCP assets. All 24 shipped shell scripts passed `bash -n`. This verifies packaging and wiring, not a fresh end-to-end iOS project build on the second Mac. Simulator runtime installation/boot remains unverified.
+The extracted Beta 1 PKG contained the expected runtime URL and archive hash, `xcode27_ibtoold_compat=true`, runtime-mismatch replacement from the cached Apple XIP, and bundled NullMoth/MCP assets. All 24 shipped shell scripts passed `bash -n`. This verifies packaging and wiring, not a fresh end-to-end iOS project build on the second Mac. Simulator runtime installation/boot remains unverified.
+
+## Beta 2 correction
+
+The update checker's prerelease parser now builds `NSRange` against the same `NSString` whose UTF-16 ranges it reads. This specifically fixes the Beta 1 startup crash on macOS 26.7.4. Beta 2 still needs a clean app-launch/update-check smoke test, package audit, signing, notarization and second-Mac acceptance before distribution.
 
 ## Build and translation evidence
 

@@ -24,6 +24,15 @@ struct InstallerUpdate {
     let sha256: String
 }
 
+struct RuntimeUpdate {
+    let tag: String
+    let filename: String
+    let downloadURL: String
+    let sha256: String
+    let updatedAt: String
+    let assetID: Int64
+}
+
 private func makeAuthorizationSudoShim() throws -> URL {
     let support = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Intel-Hao-Xcode27", isDirectory: true)
@@ -73,6 +82,10 @@ final class InstallerModel: ObservableObject {
     @Published var sendingReport = false
     @Published var availableUpdate: InstallerUpdate?
     @Published var showUpdateAlert = false
+    @Published var availableRuntimeUpdate: RuntimeUpdate?
+    @Published var showRuntimeUpdateAlert = false
+    @Published var checkingRuntimeUpdate = false
+    @Published var runtimeUpdateStatus = "Checking GitHub for a newer Hao runtime…"
     @Published var mcpRunning = false
     @Published var mcpFullAccess = false
     @Published var mcpProfile = "off"
@@ -97,6 +110,9 @@ final class InstallerModel: ObservableObject {
     private let tunnelKeychainService = "com.intelhaoxcode.installer.openai-tunnel-runtime-key"
     private let supportURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Intel-Hao-Xcode27", isDirectory: true)
+    private var selectedRuntimeManifestURL: URL {
+        supportURL.appendingPathComponent("selected-runtime-manifest.json")
+    }
 
     private var installedHaoSupportsAOT: Bool {
         let marker = supportURL.appendingPathComponent("hao-payload-digest")
@@ -129,7 +145,10 @@ final class InstallerModel: ObservableObject {
             checkpoint = phase == "complete" ? "Last installation completed" : "Can resume from: \(phase)"
             output = "Last installation checkpoint: \(checkpoint)\nExisting downloads and verified intermediate results will be reused.\n"
         }
-        if let manifest = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload/releases/prebuilt-tahoe.json"),
+        let bundledManifest = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload/releases/prebuilt-tahoe.json")
+        let selectedManifest = FileManager.default.fileExists(atPath: selectedRuntimeManifestURL.path)
+            ? selectedRuntimeManifestURL : bundledManifest
+        if let manifest = selectedManifest,
            let data = try? Data(contentsOf: manifest),
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let channel = object["status"] as? String ?? "not_ready"
@@ -352,7 +371,7 @@ final class InstallerModel: ObservableObject {
 
     func checkForUpdates() {
         Task {
-            guard let url = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=30") else { return }
+            guard let url = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=100") else { return }
             var request = URLRequest(url: url)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Intel-Hao-Xcode27-Installer", forHTTPHeaderField: "User-Agent")
@@ -384,6 +403,95 @@ final class InstallerModel: ObservableObject {
                 // Update checks are best-effort. The installer remains usable offline.
             }
         }
+    }
+
+    func checkForRuntimeUpdates() {
+        guard !checkingRuntimeUpdate else { return }
+        availableRuntimeUpdate = nil
+        showRuntimeUpdateAlert = false
+        checkingRuntimeUpdate = true
+        runtimeUpdateStatus = "Checking GitHub for a newer Hao runtime…"
+        Task {
+            defer { checkingRuntimeUpdate = false }
+            guard let url = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=100") else { return }
+            var request = URLRequest(url: url)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Intel-Hao-Xcode27-Installer", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                    runtimeUpdateStatus = "Could not check GitHub runtime releases."
+                    return
+                }
+
+                let bundledManifestURL = Bundle.main.resourceURL?
+                    .appendingPathComponent("InstallerPayload/releases/prebuilt-tahoe.json")
+                let manifestURL = FileManager.default.fileExists(atPath: selectedRuntimeManifestURL.path)
+                    ? selectedRuntimeManifestURL : bundledManifestURL
+                guard let manifestURL else {
+                    runtimeUpdateStatus = "The installer bundle has no runtime manifest."
+                    return
+                }
+                let currentManifest = (try? Data(contentsOf: manifestURL))
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let currentDigest = (currentManifest?["artifact"] as? [String: Any])?["sha256"] as? String
+                var candidates: [RuntimeUpdate] = []
+                for release in releases {
+                    guard release["draft"] as? Bool != true,
+                          release["prerelease"] as? Bool == true,
+                          let tag = release["tag_name"] as? String,
+                          tag.hasPrefix("hao-"), tag.contains("runtime"),
+                          let assets = release["assets"] as? [[String: Any]] else { continue }
+                    for asset in assets {
+                        guard let name = asset["name"] as? String,
+                              name.hasPrefix("Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-"),
+                              name.hasSuffix(".tar.gz"),
+                              let url = asset["browser_download_url"] as? String,
+                              url.hasPrefix("https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/"),
+                              let assetDigest = asset["digest"] as? String,
+                              let range = assetDigest.range(of: #"^sha256:([a-f0-9]{64})$"#, options: .regularExpression) else { continue }
+                        guard let assetID = asset["id"] as? Int64 else { continue }
+                        let digest = String(assetDigest[range].dropFirst("sha256:".count))
+                        candidates.append(RuntimeUpdate(tag: tag, filename: name, downloadURL: url,
+                                                        sha256: digest,
+                                                        updatedAt: asset["updated_at"] as? String ?? asset["created_at"] as? String ?? release["published_at"] as? String ?? "",
+                                                        assetID: assetID))
+                    }
+                }
+                guard let newest = candidates.max(by: {
+                    $0.updatedAt == $1.updatedAt ? $0.assetID < $1.assetID : $0.updatedAt < $1.updatedAt
+                }) else {
+                    availableRuntimeUpdate = nil
+                    runtimeUpdateStatus = "No compatible GitHub Hao runtime prerelease was found."
+                    return
+                }
+                guard newest.sha256 != currentDigest else {
+                    availableRuntimeUpdate = nil
+                    runtimeUpdateStatus = "The selected Hao runtime is the newest GitHub build."
+                    return
+                }
+                availableRuntimeUpdate = newest
+                runtimeUpdateStatus = "New GitHub runtime available: \(newest.tag)"
+                showRuntimeUpdateAlert = true
+            } catch {
+                runtimeUpdateStatus = "GitHub runtime check failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func installNewestRuntime() {
+        guard !running else { return }
+        // Refresh on every button press so an asset replaced while the app is
+        // open is resolved to the newest GitHub upload, not a stale API result.
+        checkForRuntimeUpdates()
+    }
+
+    func beginRuntimeUpdateInstall() {
+        guard let update = availableRuntimeUpdate else { return }
+        start(scriptName: "install-runtime-update.sh", title: "Install GitHub Hao runtime \(update.tag)",
+              requiresRelease: false,
+              arguments: [update.downloadURL, update.sha256, update.filename, update.tag])
     }
 
     func installAvailableUpdate() {
@@ -713,16 +821,17 @@ final class InstallerModel: ObservableObject {
                 .split(separator: ".").compactMap { Int($0) }
             guard core.count == 3 else { return [] }
             guard parts.count == 2 else { return core + [3, 0] }
-            let suffix = parts[1]
+            let suffix = String(parts[1])
             let pattern = #"^(alpha|beta|rc)([0-9]+)(?:-preview([0-9]+))?$"#
+            let nsSuffix = suffix as NSString
             guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: String(suffix), range: NSRange(suffix.startIndex..., in: String(suffix))),
-                  let stageRange = Range(match.range(at: 1), in: String(suffix)),
-                  let numberRange = Range(match.range(at: 2), in: String(suffix)),
-                  let number = Int(String(suffix)[numberRange]) else { return [] }
-            let rank = ["alpha": 0, "beta": 1, "rc": 2][String(suffix)[stageRange]] ?? -1
+                  let match = regex.firstMatch(in: suffix, range: NSRange(location: 0, length: nsSuffix.length)),
+                  match.range(at: 1).location != NSNotFound,
+                  match.range(at: 2).location != NSNotFound,
+                  let number = Int(nsSuffix.substring(with: match.range(at: 2))) else { return [] }
+            let rank = ["alpha": 0, "beta": 1, "rc": 2][nsSuffix.substring(with: match.range(at: 1))] ?? -1
             let preview = match.range(at: 3).location == NSNotFound ? 0 :
-                Range(match.range(at: 3), in: String(suffix)).flatMap { Int(String(suffix)[ $0 ]) } ?? 0
+                Int(nsSuffix.substring(with: match.range(at: 3))) ?? 0
             return core + [rank, number, preview]
         }
         let lhs = components(candidate)
@@ -812,11 +921,21 @@ final class InstallerModel: ObservableObject {
         let aotLogEnvironment = scriptName == "aot-xcode.sh" ? " INTEL_HAO_AOT_LOG=\(shellQuote(log.path))" : ""
         activeDiagnosticOnly = self.diagnosticOnly || diagnosticOnly
         let diagnosticEnvironment = activeDiagnosticOnly && scriptName == "install.sh" ? "INTEL_HAO_DIAGNOSTIC_ONLY=YES " : ""
-        let downloadEnvironment = (scriptName == "install.sh" || scriptName == "download-xcode.sh")
+        let downloadEnvironment = (scriptName == "install.sh" || scriptName == "download-xcode.sh" || scriptName == "install-runtime-update.sh")
             ? "INTEL_HAO_NATIVE_APPLE_LOGIN=YES " : ""
-        let licenseEnvironment = scriptName == "install.sh" && !activeDiagnosticOnly
+        let licenseEnvironment = (scriptName == "install.sh" || scriptName == "install-runtime-update.sh") && !activeDiagnosticOnly
             ? "INTEL_HAO_PROMPT_XCODE_LICENSE=YES " : ""
-        let shell = "set -o pipefail; \(diagnosticEnvironment)\(downloadEnvironment)\(licenseEnvironment)INTEL_HAO_CONFIRM_INSTALL=YES\(aotLogEnvironment) \(invocation) 2>&1 | /usr/bin/tee -a \(shellQuote(log.path)); result=$?; printf '\\n__INSTALL_EXIT:%s\\n' \"$result\" | /usr/bin/tee -a \(shellQuote(log.path)); exit \"$result\""
+        var runtimeEnvironment = ""
+        if scriptName == "install.sh", FileManager.default.fileExists(atPath: selectedRuntimeManifestURL.path),
+           let data = try? Data(contentsOf: selectedRuntimeManifestURL),
+           let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let artifact = manifest["artifact"] as? [String: Any],
+           let digest = artifact["sha256"] as? String,
+           let filename = artifact["filename"] as? String {
+            let archive = supportURL.appendingPathComponent("runtime-updates/\(digest)/\(filename)")
+            runtimeEnvironment = "INTEL_HAO_RUNTIME_MANIFEST=\(shellQuote(selectedRuntimeManifestURL.path)) INTEL_HAO_RUNTIME_ARCHIVE_PATH=\(shellQuote(archive.path)) "
+        }
+        let shell = "set -o pipefail; \(diagnosticEnvironment)\(downloadEnvironment)\(licenseEnvironment)\(runtimeEnvironment)INTEL_HAO_CONFIRM_INSTALL=YES\(aotLogEnvironment) \(invocation) 2>&1 | /usr/bin/tee -a \(shellQuote(log.path)); result=$?; printf '\\n__INSTALL_EXIT:%s\\n' \"$result\" | /usr/bin/tee -a \(shellQuote(log.path)); exit \"$result\""
         running = true
         xcodeDownload = nil
         progress = 0
@@ -1086,6 +1205,25 @@ struct InstallerView: View {
                 .disabled(model.running || !model.releaseReady)
 
                 Button {
+                    model.installNewestRuntime()
+                } label: {
+                    Text(model.checkingRuntimeUpdate ? "Checking GitHub runtime…" : "Install newest Hao runtime")
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.borderedProminent).tint(.orange)
+                .disabled(model.running || model.checkingRuntimeUpdate)
+                .help("Checks GitHub prereleases and offers the newest compatible Xcode 27 runtime. Download resumes from cache and is automatically checked against GitHub's published SHA-256 asset digest.")
+                .alert("A newer Hao runtime is available", isPresented: $model.showRuntimeUpdateAlert) {
+                    Button("Install new runtime") { model.beginRuntimeUpdateInstall() }
+                    Button("Later", role: .cancel) { }
+                } message: {
+                    Text("GitHub has a newer compatible runtime (\(model.availableRuntimeUpdate?.tag ?? "")). The installer will download it, check GitHub's published asset digest, validate its embedded file inventory and target, then install it. No hash needs to be entered manually.")
+                }
+                Text(model.runtimeUpdateStatus)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
                     model.launchXcode()
                 } label: {
                     Text("Start Xcode 27 via Hao")
@@ -1222,6 +1360,7 @@ struct InstallerView: View {
         }
         .task {
             model.checkForUpdates()
+            model.checkForRuntimeUpdates()
             model.ensureLocalMCPRunning()
         }
         .alert("A newer installer version is available", isPresented: $model.showUpdateAlert) {
