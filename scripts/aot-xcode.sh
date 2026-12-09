@@ -56,7 +56,7 @@ resolve_inputs() {
         echo "No completed Hao embedding record; install/embed Xcode before starting AOT." >&2
         return 69
     fi
-    local xcode hao tool launcher guest_root guest_cxx build recorded_build runtime_id
+    local xcode hao tool launcher guest_root guest_cxx build recorded_build runtime_id payload_runtime_id embedded_runtime
     local payload="$work/prebuilt-hao" payload_digest=""
     IFS= read -r xcode < "$work/embedded-xcode-path"
     [[ -d "$xcode/Contents/MacOS/HaoRuntime" && -x "$xcode/Contents/MacOS/Xcode" ]] || {
@@ -72,7 +72,17 @@ resolve_inputs() {
     tool="$payload/tools/hao-aot-use"
     [[ -x "$hao" ]] || { echo "Hao executable not found: $hao" >&2; return 69; }
     [[ -f "$payload/lib/libhao.dylib" ]] || { echo "Hao runtime identity file is missing." >&2; return 69; }
-    runtime_id=$(/usr/bin/shasum -a 256 "$payload/lib/libhao.dylib" | /usr/bin/awk '{print $1}')
+    embedded_runtime="$xcode/Contents/MacOS/HaoRuntime/libhao.dylib"
+    [[ -f "$embedded_runtime" ]] || { echo "Embedded Xcode Hao runtime is missing: $embedded_runtime" >&2; return 69; }
+    payload_runtime_id=$(/usr/bin/shasum -a 256 "$payload/lib/libhao.dylib" | /usr/bin/awk '{print $1}')
+    runtime_id=$(/usr/bin/shasum -a 256 "$embedded_runtime" | /usr/bin/awk '{print $1}')
+    [[ "$payload_runtime_id" == "$runtime_id" ]] || {
+        echo "AOT paused: the available hao CLI is linked to a different runtime than Xcode has embedded." >&2
+        echo "Embedded runtime SHA-256: $runtime_id" >&2
+        echo "Payload runtime SHA-256:  $payload_runtime_id" >&2
+        echo "Install/embed a matching Hao payload before generating trusted caches; no cache files were written." >&2
+        return 65
+    }
     [[ -x "$tool" && -f "$payload/tools/hao_fat.py" && -f "$payload/tools/hao_root.py" ]] || {
         echo "This Hao payload lacks the usage collector. Rebuild/update the pinned Hao release before enabling automatic AOT." >&2
         return 69
@@ -113,7 +123,7 @@ xcode_is_running() {
 collect_candidates() {
     local raw=$1 report=$2 list=$3 candidates=$4 xcode=$5 tool=$6 window=$7 runtime_id=$8
     /usr/bin/log show --last "$window" --style compact \
-        --predicate 'subsystem == "com.hao" AND category == "use" AND process == "Xcode"' > "$raw" 2>> "$worker_log" || return 1
+        --predicate 'subsystem == "com.hao" AND category == "use"' > "$raw" 2>> "$worker_log" || return 1
     installer_python "$tool" --report "$report" -o "$list" "$raw" >> "$worker_log" 2>&1 || return 1
     installer_python - "$report" "$xcode" "$guest_root" "$candidates" "$runtime_id" <<'PY'
 import hashlib, json, os, sys

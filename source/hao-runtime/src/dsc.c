@@ -95,6 +95,7 @@ static struct {
     int state;               /* 0 untried, 1 mapped, -1 unavailable */
     uint64_t start, size;
     int64_t slide;
+    uint8_t uuid[16];
     int64_t code_delta;      /* HAO_CODE_ALIAS: the alias of every mapping, this far from the cache (hao/code.h) */
     dmap maps[512];
     int nmaps;
@@ -155,6 +156,7 @@ static bool add_file(const char *path, bool main_file)
     ssize_t n = pread(fd, h, sizeof h, 0);
     struct stat st;
     if (n < 0x200 || memcmp(h, "dyld_v1  arm64e", 15) != 0) { close(fd); return false; }
+    if (main_file) memcpy(D.uuid, h + 0x58, sizeof D.uuid);
     if (fstat(fd, &st) != 0) return bad_file(fd, path, "cannot stat it");
     uint32_t moff = u32(h + 0x10), mcount = u32(h + 0x14), soff = u32(h + 0x138), scount = u32(h + 0x13c);
     bool with_slide = soff && scount;
@@ -604,6 +606,33 @@ static const char *rev_vtable_interior(uint32_t idx, uint64_t a, uint64_t *off)
 
 /* ----------------------------------------------------------- binding */
 
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+/* The Tahoe ARM cache exports this optional disassembly labeling callback,
+ * while the Intel cache does not. Its void return carries no program value.
+ * The native substitute ignores the guest's annotation pointers. */
+static void ibtool_skip_disassembly_labels(const void *begin, const void *end)
+{
+    (void)begin;
+    (void)end;
+}
+
+static uint64_t ibtool_disassembly_fallback(const char *image, const char *name)
+{
+    static const uint8_t tested_cache[16] = {
+        0xf2, 0xe8, 0x6c, 0x53, 0x60, 0x52, 0x38, 0x8b,
+        0xba, 0x71, 0x5a, 0x0c, 0x9b, 0x56, 0x94, 0x13,
+    };
+    if (memcmp(D.uuid, tested_cache, sizeof tested_cache) ||
+        strcmp(getprogname(), "ibtoold") ||
+        strcmp(image, "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/JavaScriptCore") ||
+        strcmp(name, "__ZN3JSC16JITOperationList35populateDisassemblyLabelsInEmbedderEPKNS_22JITOperationAnnotationES3_"))
+        return 0;
+    if (hao_verbose) fprintf(stderr, "hao: ibtoold: omitting unavailable JavaScriptCore disassembly labels\n");
+    return (uint64_t)(uintptr_t)&ibtool_skip_disassembly_labels;
+}
+
+#endif
+
 /* What an unslid cache address becomes in this process. */
 static uint64_t resolve_target(uint64_t target)
 {
@@ -620,6 +649,12 @@ static uint64_t resolve_target(uint64_t target)
     bool ok = true;
     uint64_t v = D.bind(D.images[o].path, name, &ok);
     if (!ok) {
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+        if (!off) {
+            v = ibtool_disassembly_fallback(D.images[o].path, name);
+            if (v) { D.n_bound++; return v; }
+        }
+#endif
         D.n_unbound++;
         if (hao_verbose > 1) fprintf(stderr, "hao: dsc: %s from %s not bound\n", name, D.images[o].path);
         return target + (uint64_t)D.slide;

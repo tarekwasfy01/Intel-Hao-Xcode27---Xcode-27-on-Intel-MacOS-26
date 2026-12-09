@@ -16,12 +16,13 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--x86-cache", help="exact host dyld cache file selected for this Hao payload")
+    parser.add_argument("--translate", action="store_true")
     parser.add_argument("embed")
     parser.add_argument("stub")
     parser.add_argument("skeletons")
     parser.add_argument("runtime")
     parser.add_argument("listfile")
-    parser.add_argument("--translate", action="store_true")
     args = parser.parse_args()
 
     groups = {}
@@ -70,6 +71,8 @@ def main():
         (path, rel), = task
         command = [sys.executable, args.embed, "--in-place", "--stub", args.stub,
                    "--bundle-runtime", rel, "--skeletons", args.skeletons]
+        if args.x86_cache:
+            command += ["--x86-cache", args.x86_cache]
         if args.translate:
             command[2:2] = ["--translate", "--keep-library-validation"]
         result = subprocess.run(command + [path], capture_output=True, text=True)

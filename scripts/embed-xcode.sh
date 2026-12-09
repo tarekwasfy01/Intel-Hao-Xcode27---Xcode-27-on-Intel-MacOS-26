@@ -40,35 +40,47 @@ xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Conten
     echo "No matching Hao skeletons for Xcode $xcode_version ($xcode_build)." >&2; exit 65;
 }
 
-cache_dir=$(installer_python - <<'PY'
-import os, sys
-dirs=('/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
-      '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
-names=('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h')
-for d in dirs:
-    if any(os.path.isfile(os.path.join(d,n)) for n in names):
-        print(d)
-        break
-PY
-)
-[[ -n "$cache_dir" ]] || { echo "No x86_64/x86_64h dyld cache found." >&2; exit 69; }
-actual_cache=$(installer_python - "$prebuilt/tools" "$cache_dir" <<'PY'
-import os, sys
+cache_result=$(installer_python - "$prebuilt/tools" "$expected_cache" <<'PY'
+import json, os, sys
 sys.path.insert(0,sys.argv[1])
 import hao_macho
-for name in ('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h'):
-    p=os.path.join(sys.argv[2],name)
-    if os.path.isfile(p):
-        print(hao_macho.Cache(p).uuid)
-        break
+expected=sys.argv[2]
+dirs=('/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld',
+      '/System/Library/dyld', '/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld')
+names=('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h')
+found=[]
+for d in dirs:
+    for name in names:
+        path=os.path.join(d,name)
+        if not os.path.isfile(path):
+            continue
+        uuid=hao_macho.Cache(path).uuid
+        found.append((path,uuid))
+        if uuid==expected:
+            print('MATCH\t'+os.path.realpath(path)+'\t'+uuid)
+            raise SystemExit
+if not found:
+    print('MISSING\tNo x86_64/x86_64h dyld cache was found.')
+else:
+    # Prefer the plain baseline cache on an Intel host. It is the only flavor
+    # on pre-Haswell CPUs and avoids accidentally selecting x86_64h when both
+    # are present. UUID mismatch is handled by building host-local skeletons.
+    path,uuid=found[0]
+    print('MISMATCH\t'+os.path.realpath(path)+'\t'+uuid)
 PY
 )
-[[ "$actual_cache" == "$expected_cache" ]] || {
-    echo "Shared-cache UUID mismatch: found $actual_cache; skeletons require $expected_cache." >&2; exit 65;
-}
+IFS=$'\t' read -r cache_state selected_cache cache_detail <<< "$cache_result"
+[[ "$cache_state" != MISSING ]] || { echo "$selected_cache" >&2; exit 69; }
+regenerate_skeletons=NO
+if [[ "$cache_state" == MATCH ]]; then
+    echo "Selected the host dyld cache matching the Hao payload: $(basename "$selected_cache") ($expected_cache)."
+else
+    regenerate_skeletons=YES
+    echo "Host cache UUID differs from the release profile ($expected_cache vs ${cache_detail:-unknown})."
+    echo "Building a local skeleton profile from this Mac's $(basename "$selected_cache") before changing Xcode."
+fi
 
 skeletons="$prebuilt/skeletons"
-[[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
 main="$xcode/Contents/MacOS/Xcode"
 
 # Do a read-only coverage pass before creating HaoRuntime or touching any
@@ -80,11 +92,22 @@ trap 'rm -rf "$scan_dir"' EXIT
 list="$scan_dir/arm-only"
 universal_tools="$scan_dir/universal"
 coverage_list="$scan_dir/coverage"
+selected_cache_dir="$scan_dir/selected-host-cache"
+/bin/mkdir -m 700 "$selected_cache_dir"
+/bin/ln -s "$selected_cache" "$selected_cache_dir/$(basename "$selected_cache")"
 # Use these same lists for embedding. Rescanning would classify previously
 # embedded ARM-only tools such as Create ML as original universal binaries.
 installer_python "$embed" --scan "$xcode" > "$list"
 "$root/scripts/list-xcode-universal-tools.sh" "$xcode" > "$universal_tools"
 { printf '%s\n' "$main"; cat "$list" "$universal_tools"; } > "$coverage_list"
+if [[ "$regenerate_skeletons" == YES ]]; then
+    skeletons="$scan_dir/host-skeletons"
+    /bin/mkdir -m 700 "$skeletons"
+    echo "Generating cache-specific Hao linker skeletons for the Xcode images on this host."
+    installer_python "$root/scripts/build-host-skeletons.py" \
+        "$embed" "$stub" "$skeletons" "$xcode" "$selected_cache_dir" "$main" "$list" "$universal_tools"
+fi
+[[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
 installer_python - "$prebuilt/tools" "$skeletons" "$coverage_list" <<'PY'
 import hashlib, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -149,7 +172,7 @@ runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
 
-installer_python "$embed" --translate --in-place --keep-library-validation --stub "$stub" --bundle-runtime HaoRuntime \
+installer_python "$embed" --translate --in-place --keep-library-validation --x86-cache "$selected_cache_dir" --stub "$stub" --bundle-runtime HaoRuntime \
     --skeletons "$skeletons" "$main"
 installer_python - "$main" <<'PY'
 import plistlib, subprocess, sys
@@ -174,7 +197,7 @@ if v.returncode or "flags=" not in v.stderr or "runtime" not in v.stderr:
 PY
 
 count=$(installer_python "$root/scripts/embed-xcode-image-set.py" \
-    "$embed" "$stub" "$skeletons" "$runtime" "$list")
+    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$list")
 echo "Embedded the universal Xcode launcher and $count ARM-only program images."
 
 # Also route universal GUI developer tools and their executable helpers through
@@ -182,6 +205,13 @@ echo "Embedded the universal Xcode launcher and $count ARM-only program images."
 # Composer -> CoreSVG), so leaving their native x86_64 slice active bypasses
 # Hao's guest dependency resolver and its NullMoth provider cache.
 translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
-    "$embed" "$stub" "$skeletons" "$runtime" "$universal_tools")
+    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$universal_tools")
 echo "Embedded $translated universal developer-tool executables through Hao."
+
+# Swift invokes macro plug-in servers under a sandbox that permits executing
+# their path but can deny Hao's attempt to reopen that same path. Self-contained
+# stubs carry the signed ARM image in __HAO_MAIN, so Hao can initialize from the
+# kernel-mapped image without reopening the executable.
+installer_python "$root/scripts/embed-xcode-selfcontained-swift-plugins.py" \
+    "$xcode" "$embed" "$stub" "$runtime" "$selected_cache_dir"
 echo "This records preparation only; full acceptance remains pending."

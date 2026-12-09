@@ -21,6 +21,14 @@ binary="$xcode/Contents/Developer/usr/bin/xcodebuild"
 [[ -x "$binary" ]] || { echo "xcodebuild was not found: $binary" >&2; exit 69; }
 export DEVELOPER_DIR=${DEVELOPER_DIR:-"$xcode/Contents/Developer"}
 ignored_plugins=${DVT_PLUG_INS_TO_IGNORE:-}
+enable_ios_plugin=${INTEL_HAO_ENABLE_IOS_PLUGIN:-NO}
+for arg in "$@"; do
+    case "$arg" in
+        *platform=iOS*|*platform=iOS\ Simulator*|*iphoneos*|*iphonesimulator*)
+            enable_ios_plugin=YES
+            ;;
+    esac
+done
 case ",$ignored_plugins," in
     *,com.apple.dt.IDEVisionSupportCore,*) ;;
     *)
@@ -31,16 +39,30 @@ case ",$ignored_plugins," in
         fi
         ;;
 esac
-case ",$ignored_plugins," in
-    *,com.apple.dt.IDEiOSPlatformSupportCore,*) ;;
-    *)
-        if [[ -n "$ignored_plugins" ]]; then
-            ignored_plugins+=",com.apple.dt.IDEiOSPlatformSupportCore"
+if [[ "$enable_ios_plugin" != "YES" ]]; then
+    case ",$ignored_plugins," in
+        *,com.apple.dt.IDEiOSPlatformSupportCore,*) ;;
+        *)
+            if [[ -n "$ignored_plugins" ]]; then
+                ignored_plugins+=",com.apple.dt.IDEiOSPlatformSupportCore"
+            else
+                ignored_plugins='com.apple.dt.IDEiOSPlatformSupportCore'
+            fi
+            ;;
+    esac
+else
+    filtered_plugins=""
+    IFS=',' read -r -a plugin_entries <<< "$ignored_plugins"
+    for plugin in "${plugin_entries[@]}"; do
+        [[ -z "$plugin" || "$plugin" == "com.apple.dt.IDEiOSPlatformSupportCore" ]] && continue
+        if [[ -n "$filtered_plugins" ]]; then
+            filtered_plugins+=",$plugin"
         else
-            ignored_plugins='com.apple.dt.IDEiOSPlatformSupportCore'
+            filtered_plugins=$plugin
         fi
-        ;;
-esac
+    done
+    ignored_plugins=$filtered_plugins
+fi
 export DVT_PLUG_INS_TO_IGNORE="$ignored_plugins"
 if [[ -z "${HAO_GUEST_ROOT:-}" && -f "$launcher/Contents/Resources/GuestRootPath.txt" ]]; then
     IFS= read -r HAO_GUEST_ROOT < "$launcher/Contents/Resources/GuestRootPath.txt"

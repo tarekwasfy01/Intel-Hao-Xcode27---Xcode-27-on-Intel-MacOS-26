@@ -87,7 +87,9 @@ payload_scripts=(
     xcodes-native-download.py
     installer-python.sh
     embed-xcode.sh
+    build-host-skeletons.py
     embed-xcode-image-set.py
+    embed-xcode-selfcontained-swift-plugins.py
     fetch-guest-cache.sh
     fetch-prebuilt-hao.sh
     fetch-xcodes-cli.sh

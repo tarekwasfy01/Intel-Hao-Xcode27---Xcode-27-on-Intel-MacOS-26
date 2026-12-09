@@ -5450,6 +5450,16 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool 
             goto out;
         } else if (interposed(name, &a, true) || native_sym(h == MISSING_DEP ? RTLD_DEFAULT : h, name, true, &a) ||
                    missing_swift_symbol(img, ordinal, h, name, &a)) goto out;
+        /* Newer ARM-only libobjc exports this tagged-pointer permutation
+         * table as data. It is intentionally not present in Intel libobjc;
+         * point at the guest shared-cache copy instead of inventing a table
+         * or loading a second Objective-C runtime. */
+        else if (!strcmp(img->deps[ordinal - 1], "/usr/lib/libobjc.A.dylib") &&
+                 !strcmp(name, "_objc_debug_tag60_permutations") &&
+                 hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, &a)) {
+            if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest shared cache\n", name);
+            goto out;
+        }
 
     }
 unresolved:

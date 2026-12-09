@@ -1110,6 +1110,28 @@ static void make_plan(hao_plan *p, uint64_t native, const char *gname, const hao
  * Swift async narrow result). */
 static int table_type(const char *gname, char *kind, const char **enc)
 {
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+    /* JavaScriptCore's non-trivial Expected/RetainPtr returns use AAPCS64 x8
+     * and SysV's hidden first argument. These exact imports are reached by
+     * ibtoold's WebKitLegacy schema initialization. Preserve the observed
+     * 24-byte result area so the signature bridge shifts `self` to x86_64's
+     * correct register and writes the result to the guest x8 buffer. */
+    static const struct { const char *name, *encoding; } ibtool_jsc_signatures[] = {
+        {"__ZN3WTF10StringImpl28createWithoutCopyingNonEmptyENSt3__14spanIKhLm18446744073709551615EEE", "{?=QQQ}{?=^cQ}"},
+        {"__ZN3WTF10StringImpl14createNSStringEv", "{?=QQQ}^v"},
+        {"__ZN3WTF10StringImpl14createCFStringEv", "{?=QQQ}^v"},
+    };
+    if (!strcmp(getprogname(), "ibtoold")) {
+        for (size_t i = 0; i < sizeof ibtool_jsc_signatures / sizeof ibtool_jsc_signatures[0]; i++) {
+            if (!strcmp(gname, ibtool_jsc_signatures[i].name)) {
+                *kind = 'A';
+                *enc = ibtool_jsc_signatures[i].encoding;
+                if (hao_verbose) fprintf(stderr, "hao: ibtoold: using signature bridge for %s\n", gname);
+                return HAO_BRS_SIGDB;
+            }
+        }
+    }
+#endif
     int src = hao_tables_plan(gname, kind, enc);
     if (src) return src;
     char sk = hao_swift_async_result_kind(gname);

@@ -60,6 +60,9 @@ endif
 ifdef XCODE27_SETTINGS_NIL_RING
 REPRO     += -DHAO_XCODE27_SETTINGS_NIL_RING
 endif
+ifdef XCODE27_IBTOOL_COMPAT
+REPRO     += -DHAO_XCODE27_IBTOOL_COMPAT
+endif
 WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
 OSO       := -Wl,-oso_prefix,$(CURDIR)/

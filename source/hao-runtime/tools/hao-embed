@@ -9,9 +9,9 @@ the kernel selects it, so the process keeps the program's path, name and
 code identity; the stub runs the file's own arm64e slice through libhao.
 The original slices are copied byte for byte (tools/hao_fat.py).
 
-  hao-embed [--stub PATH] [--host-test] [--bundle-runtime RELDIR] [--translate] [--x86-cache DIR] -o OUT PROGRAM...   embedded copies
-  hao-embed [--stub PATH] [--host-test] [--bundle-runtime RELDIR] [--translate] [--x86-cache DIR] --in-place PROGRAM...
-  hao-embed [--stub PATH] [--translate] --stubs DIR --root ROOT [--cryptex NAME=DIR]... [--x86-cache DIR]
+  hao-embed [--stub PATH] [--host-test] [--bundle-runtime RELDIR] [--translate] [--x86-cache FILE_OR_DIR] -o OUT PROGRAM...   embedded copies
+  hao-embed [--stub PATH] [--host-test] [--bundle-runtime RELDIR] [--translate] [--x86-cache FILE_OR_DIR] --in-place PROGRAM...
+  hao-embed [--stub PATH] [--translate] --stubs DIR --root ROOT [--cryptex NAME=DIR]... [--x86-cache FILE_OR_DIR]
             [--list FILE | --scan] [--require REL]... [--require-embedded] [PROGRAM...]
   hao-embed --scan ROOT                                       list arm64-only programs
       signed stubs + DIR/manifest.json for installing into an image whose
@@ -67,7 +67,7 @@ dyld has initialised when libSystem starts (libsecinit sets up the app
 sandbox then, and grants launchservicesd only if CoreFoundation is among
 them) are the native program's. A dependency loads natively when, as
 src/runtime.c binds it, it is an install name of the target's x86_64 shared
-cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64;
+cache (--x86-cache FILE_OR_DIR: an exact dyld cache file or the directory containing it;
 default with --stubs the one under --root, else this host's) or a file under
 ROOT with an x86_64 slice; an @rpath one resolves through the program's LC_RPATHs (which
 every stub carries). Not linked: arm64-only libraries (guest images), missing ones,
@@ -693,11 +693,12 @@ class X86Libraries:
         self.bc = hao_macho
         self.root = os.path.abspath(root)
         self.tree = hao_root.Root(root, cryptexes)   # paths under ROOT are paths in the tree; tree.host reads them
-        self.cache_dir = cache_dir
-        cache_path = next((os.path.join(cache_dir, name) for name in X86_CACHE_FILES
-                           if os.path.isfile(os.path.join(cache_dir, name))), None)
+        cache_path = cache_dir if os.path.isfile(cache_dir) and os.path.basename(cache_dir) in X86_CACHE_FILES else \
+            next((os.path.join(cache_dir, name) for name in X86_CACHE_FILES
+                  if os.path.isfile(os.path.join(cache_dir, name))), None)
         if cache_path is None:
             raise RuntimeError("no x86_64 or x86_64h dyld shared cache in " + cache_dir)
+        self.cache_dir = os.path.dirname(cache_path)
         self.cache = hao_macho.Cache(cache_path)
         self.ids = self.cache.ids()
         self.uuid = self.cache.uuid
@@ -1152,7 +1153,10 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
     else:
         r = subprocess.run(args + ["-o", out], capture_output=True, text=True)
         if r.returncode != 0:
-            raise RuntimeError("relink: " + r.stderr.strip()[-300:])
+            detail = (r.stderr or r.stdout).strip()
+            if not detail:
+                detail = f"linker exited with status {r.returncode} and no diagnostic"
+            raise RuntimeError("relink: " + detail[-1200:])
         if key is not None and SKELETONS["save"]:
             save_skeleton(out, sections, key)
     if uuid_of is not None:
@@ -1456,11 +1460,13 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
 
 
 def x86_cache_dir(a):
-    """--x86-cache, else (--stubs) the x86_64 cache under --root, else this host's."""
+    """An exact --x86-cache file or directory; otherwise the root/host cache."""
     tree = hao_root.Root(a.root, getattr(a, "cryptexes", None)) if a.stubs else None
     cands = [a.x86_cache] if a.x86_cache else \
         [tree.file(os.path.join(a.root, d)) for d in ROOT_X86_CACHES] if a.stubs else list(HOST_X86_CACHES)
     for d in cands:
+        if os.path.isfile(d) and os.path.basename(d) in X86_CACHE_FILES:
+            return d
         if any(os.path.isfile(os.path.join(d, name)) for name in X86_CACHE_FILES):
             return d
     sys.exit(f"hao-embed: no x86_64 or x86_64h shared cache in {', '.join(cands)}" +
@@ -1590,8 +1596,8 @@ def main():
     ap.add_argument("--allow-dropped-constraints", metavar="FILE",
                     help="constraints codesign cannot carry that may be left out: one per line, PATH (relative "
                          "to --root, or as given) SLOT CDHASH (the arm slice's) SHA256 (the constraint blob's)")
-    ap.add_argument("--x86-cache", metavar="DIR",
-                    help="directory of the dyld_shared_cache_x86_64 the stubs run with (default: with --stubs, "
+    ap.add_argument("--x86-cache", metavar="FILE_OR_DIR",
+                    help="exact dyld_shared_cache_x86_64[_h] file or its directory (default: with --stubs, "
                          "the one under --root; otherwise this host's)")
     sk = ap.add_mutually_exclusive_group()
     sk.add_argument("--save-skeletons", metavar="DIR",

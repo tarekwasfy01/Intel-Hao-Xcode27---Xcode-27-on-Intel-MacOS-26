@@ -339,6 +339,9 @@ hao_image *hao_load_guest_library(const char *path, char *err, size_t n);
 /* dsc.c: guest images from the arm64e dyld shared cache */
 typedef uint64_t (*hao_dsc_binder)(const char *lib, const char *sym, bool *ok);
 bool hao_dsc_has(const char *path);
+/* Resolve data-only exports from the ARM shared cache when no native host
+ * slice exists (never dlopen a second copy of runtime-owned data). */
+bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address);
 /* The cache image at path can run as guest code next to native libraries:
  * an arm64 dylib with no ObjC, Swift or thread-local metadata whose every
  * pointer and ADRP+ADD into another cache image names an export (dsc.c).

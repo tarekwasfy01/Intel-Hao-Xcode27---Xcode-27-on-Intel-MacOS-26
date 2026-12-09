@@ -73,6 +73,37 @@ static int ensure_ignored_plugin(const char *identifier)
     return result;
 }
 
+static int remove_ignored_plugin(const char *identifier)
+{
+    const char *existing = getenv("DVT_PLUG_INS_TO_IGNORE");
+    if (!existing || !*existing) return 0;
+
+    size_t input_len = strlen(existing);
+    char *filtered = malloc(input_len + 1);
+    if (!filtered) return -1;
+
+    const char *p = existing;
+    size_t used = 0;
+    size_t id_len = strlen(identifier);
+    while (*p) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len && !(len == id_len && memcmp(p, identifier, id_len) == 0)) {
+            if (used) filtered[used++] = ',';
+            memcpy(filtered + used, p, len);
+            used += len;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    filtered[used] = '\0';
+
+    int result = used ? setenv("DVT_PLUG_INS_TO_IGNORE", filtered, 1)
+                      : unsetenv("DVT_PLUG_INS_TO_IGNORE");
+    free(filtered);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     char target_file[PATH_MAX], target[PATH_MAX], target_executable[PATH_MAX];
@@ -126,7 +157,7 @@ int main(int argc, char **argv)
         return 71;
     }
     if (ensure_ignored_plugin("com.apple.dt.IDEVisionSupportCore") != 0 ||
-        ensure_ignored_plugin("com.apple.dt.IDEiOSPlatformSupportCore") != 0) {
+        remove_ignored_plugin("com.apple.dt.IDEiOSPlatformSupportCore") != 0) {
         dprintf(STDERR_FILENO, "launcher: cannot configure Xcode optional plug-in fallback: %s\n", strerror(errno));
         return 71;
     }

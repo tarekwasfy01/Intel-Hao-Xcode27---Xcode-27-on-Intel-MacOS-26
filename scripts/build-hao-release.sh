@@ -21,9 +21,13 @@ trap 'rm -rf "$work"' EXIT
 /usr/bin/rsync -a --exclude=.git --exclude=/build --exclude=.DS_Store --exclude=__pycache__ \
     "$vendored_source/" "$work/"
 
+compat_flags=()
+if [[ "${HAO_ENABLE_XCODE27_IBTOOL_COMPAT:-YES}" == YES ]]; then
+    compat_flags+=(XCODE27_IBTOOL_COMPAT=1)
+fi
 make -C "$work" -j"$jobs" B=build/xcode27-tahoe MACOS_MIN=26.0 \
     ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1 QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1 \
-    XCODE27_SETTINGS_NIL_RING=1
+    XCODE27_SETTINGS_NIL_RING=1 ${compat_flags[@]+"${compat_flags[@]}"}
 mkdir -p "$out/bin/front" "$out/lib" "$out/tools" "$out/skeletons" "$out/tmp"
 cp "$work/build/xcode27-tahoe/hao" "$out/bin/hao"
 cp "$work/build/xcode27-tahoe/hao-stub" "$out/bin/hao-stub"
@@ -46,43 +50,86 @@ os_version=$(/usr/bin/sw_vers -productVersion)
 os_build=$(/usr/bin/sw_vers -buildVersion)
 xcode_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode/Contents/Info.plist")
 xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
-cache_dir=${X86_CACHE_DIR:-}
-if [[ -z "$cache_dir" ]]; then
-    cache_dir=$(/usr/bin/python3 - <<'PY'
-import os
-dirs=('/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
-      '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
+cache_input=${X86_CACHE_DIR:-}
+cache_file=$(/usr/bin/python3 - "$cache_input" <<'PY'
+import os,sys
+given=sys.argv[1]
 names=('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h')
+if given and os.path.isfile(given) and os.path.basename(given) in names:
+    print(os.path.realpath(given))
+    raise SystemExit
+dirs=(given,) if given else (
+    '/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
+    '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
 for d in dirs:
-    if any(os.path.isfile(os.path.join(d,n)) for n in names):
-        print(d)
-        break
+    for name in names:
+        path=os.path.join(d,name)
+        if os.path.isfile(path):
+            print(os.path.realpath(path))
+            raise SystemExit
 PY
 )
-fi
-[[ -n "$cache_dir" ]] || { echo "No target x86 shared cache found." >&2; exit 69; }
-cache_uuid=$(/usr/bin/python3 - "$out/tools" "$cache_dir" <<'PY'
+[[ -n "$cache_file" ]] || { echo "No target x86_64/x86_64h shared cache found." >&2; exit 69; }
+cache_dir=$(dirname "$cache_file")
+cache_uuid=$(/usr/bin/python3 - "$out/tools" "$cache_file" <<'PY'
 import os,sys
 sys.path.insert(0,sys.argv[1])
 import hao_macho
-for name in ('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h'):
-    p=os.path.join(sys.argv[2],name)
-    if os.path.isfile(p):
-        print(hao_macho.Cache(p).uuid)
-        break
+print(hao_macho.Cache(sys.argv[2]).uuid)
 PY
 )
 
 main="$xcode/Contents/MacOS/Xcode"
 tmp_main="$out/tmp/Xcode-main.tmp"
-python3 "$out/tools/hao-embed" --translate --out "$tmp_main" --stub "$out/bin/hao-stub" \
-    --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
-rm -f "$tmp_main"
-python3 "$out/tools/hao-embed" --scan "$xcode" > "$out/tmp/programs.absolute.txt"
-"$root/scripts/list-xcode-universal-tools.sh" "$xcode" >> "$out/tmp/programs.absolute.txt"
-python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp" "$out/tmp/programs.absolute.txt" "$xcode" "$root/scripts/list-xcode-universal-tools.sh" <<'PY'
+reuse_skeletons=${HAO_REUSE_SKELETONS_FROM:-}
+if [[ -n "$reuse_skeletons" ]]; then
+    python3 - "$reuse_skeletons" "$out" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" <<'PY'
+import hashlib, json, os, shutil, subprocess, sys
+source, out, osbuild, xcode_version, xcode_build, cache_uuid = sys.argv[1:]
+manifest_path=os.path.join(source, 'manifest.json')
+old=json.load(open(manifest_path))
+expected={'target': ('macos_build', osbuild), 'xcode': ('build', xcode_build)}
+for section, (key, value) in expected.items():
+    actual=old[section].get(key)
+    if actual != value:
+        raise SystemExit(f"cached skeletons target {section}.{key}={actual!r}, requested {value!r}")
+if old['xcode'].get('version') != xcode_version:
+    raise SystemExit('cached skeleton Xcode version does not match this build')
+if old['cache'].get('uuid') != cache_uuid:
+    raise SystemExit('cached skeleton dyld-cache UUID does not match the selected host cache')
+
+def sha(path):
+    h=hashlib.sha256()
+    with open(path,'rb') as f:
+        for b in iter(lambda:f.read(1024*1024),b''): h.update(b)
+    return h.hexdigest()
+
+for relative in ('bin/hao-stub', 'bin/front/stub.o', 'lib/libhao_identity.dylib'):
+    wanted=old.get('files_sha256',{}).get(relative)
+    current=os.path.join(out,relative)
+    if not wanted or sha(current) != wanted:
+        raise SystemExit(f"cannot reuse skeletons: linker input changed: {relative}")
+old_exports=set(subprocess.check_output(['nm','-gjU',os.path.join(source,'lib/libhao.dylib')],text=True).split())
+new_exports=set(subprocess.check_output(['nm','-gjU',os.path.join(out,'lib/libhao.dylib')],text=True).split())
+if old_exports != new_exports:
+    raise SystemExit('cannot reuse skeletons: the libhao exported-symbol ABI changed')
+old_dir=os.path.join(source,'skeletons')
+skels={n[:-5] for n in os.listdir(old_dir) if n.endswith('.skel')}
+metadata={n[:-5] for n in os.listdir(old_dir) if n.endswith('.json')}
+if not skels or skels != metadata:
+    raise SystemExit('cached skeleton inventory is empty or has unpaired files')
+shutil.copytree(old_dir,os.path.join(out,'skeletons'),dirs_exist_ok=True)
+print(f"Reused {len(skels)} skeleton pairs after verifying Xcode, cache, stub inputs, and libhao exports.")
+PY
+else
+    python3 "$out/tools/hao-embed" --translate --x86-cache "$cache_file" --out "$tmp_main" --stub "$out/bin/hao-stub" \
+        --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
+    rm -f "$tmp_main"
+    python3 "$out/tools/hao-embed" --x86-cache "$cache_file" --scan "$xcode" > "$out/tmp/programs.absolute.txt"
+    "$root/scripts/list-xcode-universal-tools.sh" "$xcode" >> "$out/tmp/programs.absolute.txt"
+    python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp" "$out/tmp/programs.absolute.txt" "$xcode" "$root/scripts/list-xcode-universal-tools.sh" "$cache_file" <<'PY'
 import os, subprocess, sys
-embed, stub, skeletons, tempdir, listfile, xcode, universal_script = sys.argv[1:]
+embed, stub, skeletons, tempdir, listfile, xcode, universal_script, cache_file = sys.argv[1:]
 universal = set(subprocess.check_output([universal_script, xcode], text=True).splitlines())
 with open(listfile) as f:
     for raw in f:
@@ -92,13 +139,15 @@ with open(listfile) as f:
         rel=os.path.relpath(os.path.join(xcode,'Contents/MacOS/HaoRuntime'),os.path.dirname(os.path.abspath(program)))
         output=os.path.join(tempdir,'program.tmp')
         translate = ['--translate'] if program in universal else []
-        subprocess.run(['python3',embed,*translate,'--out',output,'--stub',stub,'--bundle-runtime',rel,
+        subprocess.run(['python3',embed,*translate,'--x86-cache',cache_file,'--out',output,'--stub',stub,'--bundle-runtime',rel,
                         '--save-skeletons',skeletons,program],check=True)
         os.unlink(output)
 PY
+fi
 python3 - "$out" "$os_version" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" "$base_commit" "$root" "${HAO_LOCAL_ALPHA:-NO}" <<'PY'
 import hashlib,json,os,sys
 out, osver, osbuild, xv, xb, cache, commit, root, local_alpha = sys.argv[1:]
+ibtool_compat = os.environ.get('HAO_ENABLE_XCODE27_IBTOOL_COMPAT', 'YES') == 'YES'
 patch=os.path.join(root,'patches/hao-runtime/xcode27-tahoe.patch')
 with open(os.path.join(root,'releases/prebuilt-tahoe.json')) as handle:
     guest_cache=json.load(handle)['guest_cache']
@@ -115,6 +164,7 @@ for base, dirs, names in os.walk(out):
         files[os.path.relpath(p,out)]=sha(p)
 m={'schema_version':1,'status':'alpha' if local_alpha == 'YES' else 'staged','target':{'architecture':'x86_64','macos_version':osver,'macos_build':osbuild},
    'xcode':{'version':xv,'build':xb},'cache':{'uuid':cache},'guest_cache':guest_cache,
+   'features':{'xcode27_ibtoold_compat':ibtool_compat},
    'hao':{'repository':'https://github.com/lythka/hao-runtime.git','base_commit':commit,
           'patch':'patches/hao-runtime/xcode27-tahoe.patch','patch_sha256':sha(patch)},
    'artifact':{'filename':None,'url':None,'sha256':None},'files_sha256':files,

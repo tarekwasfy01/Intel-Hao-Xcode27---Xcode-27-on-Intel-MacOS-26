@@ -41,20 +41,16 @@ custom problem-fix installer, use [BUILDING-INSTALLER.md](BUILDING-INSTALLER.md)
 
 ## Local package and release signature
 
-An unsigned local preview has been built, inspected, and exercised with the
-read-only GUI preflight. The preflight confirms a resumable route when the
-matching XIP is cached and stops before downloads or machine changes. The
-latest USB handoff folder under `dist/` contains the exact package, mixed
-project/Hao source archive, README, and matching `SHA256SUMS`. The package
-remains unsigned and was not installed on the maintainer Mac. Second-Mac
-installation and recovery tests are still pending.
+The `0.2.0-alpha17-preview2` installer app and PKG are signed with Developer
+ID, accepted by Apple's notary service, stapled, and accepted by Gatekeeper.
+The notarized app ZIP and PKG are in `dist/`; their SHA-256 values are recorded
+in [STATUS.md](STATUS.md). The Hao archive is intentionally fetched separately
+by the installer because it contains unsigned skeleton Mach-O templates that
+Apple rejects when nested inside the app bundle.
 
-The current keychain contains zero valid signing identities. The
-notarization-ready build script requires a Developer ID Application identity
-for the installer app, Developer ID Installer for the PKG, and a configured
-`notarytool` profile. Until those credentials are provisioned and the signed
-package is notarized, stapled, validated, and tested on the second Mac, the
-Alpha is not ready for GitHub release. See
+The package has not yet been installed and exercised on the second Mac. Keep
+the GitHub release unpublished until that installation test and a review of
+the current source changes are complete. See
 [the signing procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download).
 
 ## Build a local unsigned preview
@@ -73,6 +69,5 @@ building. The package build validates their hashes against
 `releases/tools-lock.json`; it does not install Homebrew or fetch unpinned
 helpers.
 
-An unsigned preview is for controlled testing only. Do not label it as
-Developer ID signed, distribute it as a trusted installer, or upload it as a
-release asset.
+This local unsigned-build recipe remains available for development. It does
+not describe the signed and notarized Alpha17 preview assets above.

@@ -96,6 +96,27 @@ produce a late `no skeleton <sha256>` error even when the release payload had
 the correct skeleton. The `embed-xcode-image-set.py` helper handles this for
 both ARM-only images and universal developer tools.
 
+### Host dyld cache UUID mismatch
+
+The current `releases/prebuilt-tahoe.json` pins the native `x86_64h` cache
+UUID `196F330150DA380B8364BE52D4538D1B`. When no installed cache matches, the
+embed phase now selects the host's native cache and locally relinks the Hao
+skeletons against it before changing Xcode. This uses the bundled embedder,
+the actual host dyld cache, and the macOS Intel-capable Apple linker; no Apple
+cache file is copied into the installer. A local linker or coverage failure
+still stops before Xcode is modified. The new fallback has not yet been
+validated on the reporting MacPro6,1, so capture the first resulting log and
+report whether it passes `Validated Hao skeleton coverage` or which link step
+fails. A UUID mismatch alone is not evidence that OCLP caused it; no
+patch-revert experiment is currently needed.
+
+Issue #1 reports this condition on a MacPro6,1 / Xeon E5-2697 v2, macOS
+26.7.4 (25G424), with only an `x86_64` shared cache. Hao's documented CPU
+floor is AVX (Sandy Bridge or later), so lack of AVX2 alone does not disqualify
+this Ivy Bridge CPU. The locally generated skeleton path is intended to
+support this host; runtime compatibility and the full embed/launch path remain
+to be confirmed on the reporter's hardware.
+
 ## 4. Capture process and GUI launch context
 
 ```sh
@@ -231,3 +252,289 @@ shell commands.
 GitHub issues and committed reports in this public repository are public.
 Never submit passwords, authentication tokens, private keys, or unrelated
 personal data.
+
+## Xcode 27.2 developer tool smoke tests
+
+Run `./scripts/smoke-xcode27-tools.py` from the source checkout. It picks
+the target from the installed **Xcode 27 via Hao** launcher's resources,
+uses temporary files, and runs no App Store operation. Each probe writes
+separate stdout and stderr logs. Use `--without-providers` for the
+comparison with Hao's regular guest loader in the configured probes.
+
+On Intel Tahoe 26.7.4 (25G424), the tested installer target and cached
+release payload had byte-identical `libhao.dylib` files. The original Apple
+`actool`, `ibtoold`, `altool`, and `xcodebuild` were thin ARM64 in this
+27B52 source. Embedding preserved each ARM slice byte for byte and added
+a Hao x86_64 entry point.
+
+- Direct `altool --version` and `--help` worked. Using `xcrun --sdk macosx`
+  also worked, but took about 88 seconds in the recorded run. Test lookup
+  and startup independently of upload and authentication.
+- Direct C and Swift compiler probes built and ran. The iOS and macOS
+  project builds reached asset catalog processing. The macOS build failed
+  with empty `actool` XML output. In the iOS build log the asset-tag probe
+  ended with signal 6. Both logs showed `ibtoold` reaching a rejected
+  guest-to-host indirect call.
+- Build subprocesses may have a clean environment. Compare that path with
+  the configured launch environment before changing the embedder or AOT
+  provider selection. A passing `actool` probe must return parseable XML.
+  Then rerun the project build and archive before validating a distribution
+  workflow.
+
+### ibtoold compatibility build
+
+The rejected address was identified as JavaScriptCore's optional
+`JITOperationList::populateDisassemblyLabelsInEmbedder` callback. The pinned
+ARM cache exports it, while the paired Intel cache lacks that export. The
+Xcode-specific Hao build can supply an empty implementation for this debug
+label callback when the native lookup fails. It is scoped to `ibtoold`,
+the pinned ARM cache UUID, the exact library and the exact symbol. It
+does not change JIT validation or redirect other unresolved functions.
+
+`scripts/build-hao-release.sh` enables this compatibility code by default.
+Set `HAO_ENABLE_XCODE27_IBTOOL_COMPAT=NO` only to produce a comparison build.
+The generated release manifest records this as
+`features.xcode27_ibtoold_compat`.
+The compiled code remains gated at runtime to `ibtoold`, the pinned ARM cache
+UUID, and the exact missing callback. The signature bridges are likewise
+limited to three JavaScriptCore imports in `ibtoold`; this does not relax
+general Swift representation checks or change behavior in Xcode's other
+processes.
+
+#### Interface Builder and full app build status (2026-12-08)
+
+A direct `ibtool --compile` of the PyManager macOS `MainMenu.storyboard` now
+passes against an isolated Xcode 27.2 copy and a locally rebuilt candidate
+runtime. The first attempt exposed a JavaScriptCore
+`StringImpl::createWithoutCopyingNonEmpty` assertion. Bridging just that
+symbol advanced execution but crashed at `createNSString` because its
+non-trivial C++ return value uses a different ABI on x86_64 and arm64e.
+
+The compatibility fix adds exact signature-bridge entries for
+`createWithoutCopyingNonEmpty`, `createNSString`, and `createCFString`, gated
+by `HAO_XCODE27_IBTOOL_COMPAT` and the `ibtoold` process name. The successful
+compile produced `MainMenu.nib` and `Info.plist`. This validates that direct
+storyboard compilation can complete with this exact candidate. The later
+full-app smoke result below validates the fixture build path as well.
+
+The repository now includes a minimal macOS storyboard fixture, and
+`scripts/smoke-xcode27-tools.py` compiles it with `ibtool --compile` and checks
+for the generated storyboard directory. The isolated test can be repeated
+with `scripts/smoke-xcode27-tools.py --only ibtoold-storyboard-compile`.
+Pass `--storyboard /path/to/MainMenu.storyboard` to exercise a real input.
+Both the bundled fixture and PyManager's macOS `MainMenu.storyboard` passed
+against the rebuilt candidate runtime and emitted the expected `.nib` files
+and `Info.plist`.
+
+A first full-project attempt used the repository's iOS-only fixture with
+`ARCHS=x86_64`, which Xcode 27 rejects for iOS. The follow-up PyManager macOS
+scheme reached `CompileStoryboard` but stalled during build orchestration.
+After that, a reproducible macOS project fixture was added at
+`source/hao-runtime/tests/xcode-fixtures/InterfaceBuilderProbe/`. Its
+`xcodebuild` run passed through `CompileStoryboard`, `LinkStoryboards`, app
+linking, and validation, producing an x86_64 app executable. The same probe
+passed with NullMoth providers enabled through the smoke script's default
+environment. CoreSimulator XPC was unavailable during the run, but was not
+needed for this generic macOS destination.
+
+The real PyManager macOS scheme built successfully twice with the isolated
+candidate runtime, first with NullMoth providers disabled and then enabled.
+The provider-on run compiled and linked `MainMenu.storyboard`, produced
+`MainMenu.storyboardc/MainMenu.nib`, and emitted an x86_64 app executable.
+
+The minimal macOS fixture now also contains an `AccentColor` asset catalog.
+Its Debug and Release smoke builds both completed and the smoke harness
+verified the x86_64 executable, compiled storyboard NIB, and `Assets.car`.
+This verifies macOS asset-catalog processing in both configurations.
+
+An iOS 27.2 generic-device build was also attempted with `ARCHS=arm64` and
+code signing disabled. The first run reached `CompileAssetCatalogVariant`
+after asset-tag discovery; a repeated run remained at
+`actool --print-asset-tag-combinations`. The logs also record that
+CoreSimulatorService and `simdiskimaged` are unavailable on this host. Both
+build attempts were stopped after several minutes without a build result. An
+isolated iOS `actool` compile invocation returned exit 0 and generated
+asset-symbol files, but did not produce `Assets.car`, so this is not counted
+as a passing iOS asset build. Generic iOS build and simulator behavior remain
+unresolved.
+
+#### Fresh iOS tool retest with rebuilt Hao runtime (2026-12-08)
+
+The runtime was rebuilt from the current source with
+`XCODE27_IBTOOL_COMPAT=1` (x86_64 UUID
+`F6D33E18-49A6-395C-8321-7852D98608F6`) and copied only into the isolated
+`.work` Xcode candidate. `actool --print-asset-tag-combinations` completed
+with exit 0 and valid XML using this runtime. A direct asset-symbol generation
+phase also returned exit 0 and emitted valid symbol files, but that phase does
+not create `Assets.car` by itself.
+
+The full iOS `xcodebuild` attempt with this runtime was stopped before
+compilation because Xcode spent several minutes launching version probes for
+separate helper processes. The subsequent direct `actool` `Assets.car` phase
+was interrupted before a result. Thus the fresh-runtime check removes the
+asset-tag discovery failure, but a full iOS asset build and archive are still
+unverified. Reuse an AOT-prewarmed candidate or a warm build service before
+repeating the end-to-end build; do not infer iOS build success from the XML or
+generated symbol outputs.
+
+For a local signing check, the generated macOS fixture app was ad-hoc signed
+with `codesign --sign -` and passed `codesign --verify --deep --strict`; its
+executable is x86_64 and its Info.plist passes `plutil -lint`. This does not
+validate Developer ID or Apple Distribution signing. No App Store upload was
+performed; the tested fixture is not a release candidate and upload requires
+a separately selected product and submission target.
+
+Reproduce the full fixture build with:
+
+```sh
+./scripts/smoke-xcode27-tools.py --only xcodebuild-storyboard-app-build \
+  --include-project-build --project-build-timeout 90
+```
+
+Use `--without-providers` for the provider-off comparison. Candidate
+artifacts and traces remain under `.work/ibtool-candidate.*`. The installed
+Xcode bundle and published release payload were not changed.
+
+#### iOS asset compiler and AOT follow-up (2026-12-08)
+
+The current isolated runtime candidate was used to generate five host-baseline
+AOT files for `actool`, `ibtoold`, iOS `AssetCatalogFoundation`, iOS
+`AssetCatalogCocoaTouchFoundation`, and `SwiftBuild`. Hao's `--aot --check`
+accepted all five against that candidate. They were written only under the
+repository's ignored `.work/aot-candidate-cache/` directory.
+
+These user-owned candidate caches are deliberately not consumed by
+library-validated Xcode processes: the log reports `HAO_CACHE ignored: the
+program requires library validation` (or `guarded process`). Hao requires
+trusted root-owned cache storage for those processes. A later local test
+installed five root-owned cache files under `/private/var/db/hao`; they match
+the previous candidate runtime, not the current runtime described below. Keep
+them intact for rollback, but do not count them as a valid prewarm for this
+runtime.
+
+With this rebuilt runtime, the direct iOS `actool --compile` probe succeeded
+and emitted a valid 18,152-byte `Assets.car`; `/usr/bin/assetutil --info`
+parsed it into two records. `scripts/smoke-xcode27-tools.py` now has an
+optional `--include-ios-asset-compile` probe and supports `--xcode-bundle` and
+`--guest-root` for isolated candidate testing. The candidate smoke probe
+passed with `--only actool-ios-asset-compile`.
+
+An end-to-end generic iOS `xcodebuild` using the same candidate was retried
+with a 120-second limit. It again stopped at
+`actool --print-asset-tag-combinations`; no compile failure was emitted before
+timeout. CoreSimulator XPC was unavailable in the same run. Therefore iOS
+asset compilation itself is now verified, but a full iOS project build and
+archive are still not verified.
+
+#### Bounded iOS rebuild and import regression (2026-12-09)
+
+The import resolver had stopped calling the existing shared-cache data-symbol
+resolver for `_objc_debug_tag60_permutations`. Restored the narrow mapping for
+that exact `/usr/lib/libobjc.A.dylib` data export and declared the resolver in
+`runtime.h`. It points to the verified ARM shared-cache data; it does not
+fabricate tagged-pointer values or load a second Objective-C runtime. A
+candidate build with the same release flags (`MACOS_MIN=26.0`,
+`ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1`, `QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1`,
+`XCODE27_SETTINGS_NIL_RING=1`, `XCODE27_IBTOOL_COMPAT=1`) completed.
+
+The direct iOS asset compile was rerun with a 40-second cap. It no longer
+reported the missing `CoreThemeDefinition` guest path or the unresolved
+tag-60 table, but did not finish before the cap. `dyld_stub_binder` remains an
+unresolved import from `MZXMLMarshalling`; Hao eagerly resolves lazy binds,
+but its use in this image has not yet been proved unreachable, so no fake
+resolver was added.
+
+The generic iOS fixture build was retried with a 45-second hard cap,
+`-skipPackageUpdates`, `-disableAutomaticPackageResolution`, and reused
+DerivedData. It reached `ComputeTargetDependencyGraph`,
+`CreateBuildDescription`, and external `clang -v` probes, then timed out before
+compilation. CoreSimulator XPC again refused the connection and simulator
+support was disabled. The attempt was stopped; no full iOS build or archive
+pass is claimed. The smoke harness now defaults individual probes to 45
+seconds and full fixture builds to 90 seconds, and disables package updates
+and automatic package resolution for its local fixture build.
+
+To separate the compiler from the Xcode build orchestration, invoked that
+same iPhoneOS SDK `clang -v -E -dM` probe through the candidate Hao CLI. It
+returned the expected Apple Clang 21 / arm64 macros within the 20-second cap.
+Thus clang starts and runs; the remaining stall is in the Xcode build flow
+around simulator/package/build-service orchestration, not a basic clang
+startup failure.
+
+The AOT worker previously queried only log events whose process name was
+`Xcode`, which omitted JIT use by `actool`, `ibtoold`, `xcodebuild`, and
+`SWBBuildService`. It now reads all Hao use events and leaves path/root
+filtering to the collector. It also checks that the AOT CLI payload's
+`libhao.dylib` exactly matches the Hao runtime embedded in the selected Xcode;
+on a mismatch it stops before writing incompatible caches. This mismatch
+guard was exercised with a copied older payload and the isolated candidate;
+it returned the expected status before creating a worker lock or cache file.
+
+#### Full iOS SDK build through Hao (2026-12-09)
+
+The earlier iOS build failures had two distinct causes that must not be
+conflated:
+
+1. Both the launcher and `scripts/xcodebuild-hao.sh` had paths that could put
+   `com.apple.dt.IDEiOSPlatformSupportCore` on the process-wide ignore list,
+   which removes an iOS platform plugin needed by iOS builds. The launcher now
+   removes that identifier while retaining the Vision fallback. The wrapper
+   detects iOS device and Simulator SDK/platform arguments, removes the iOS
+   identifier from any inherited ignore list for those invocations, and keeps
+   the Vision fallback. For non-iOS CLI builds the wrapper still ignores the
+   iOS plugin.
+2. A build launched inside Codex's restricted command sandbox cannot create
+   Xcode's nested Swift macro sandbox (`sandbox_apply: Operation not
+   permitted`). Run Xcode builds in a normal host context. The restricted
+   attempt reported `SwiftUIMacros.StateMacro` missing and a malformed
+   `swift-plugin-server` response; those errors did not reproduce in the host
+   context. The iOS `swift-plugin-server` in the isolated candidate already
+   contained Hao's self-contained main image.
+
+With `XCODE_APP_PATH` and `DEVELOPER_DIR` both explicitly set to the isolated
+Xcode 27.2 candidate, the repository's full `HaoStress` SwiftUI fixture built
+successfully twice through `scripts/xcodebuild-hao.sh`:
+
+- `iphoneos`, Debug, `ARCHS=arm64`, no code signing: `BUILD SUCCEEDED`;
+  generated `HaoStress.app/Assets.car` and a Mach-O arm64 app executable.
+- `iphonesimulator`, Debug, `ARCHS=arm64`, no code signing: `BUILD SUCCEEDED`;
+  generated `HaoStress.app/Assets.car` and an arm64 simulator app executable.
+
+Both builds compiled `@State` through `SwiftUIMacros`, the eight Swift worker
+files, an Objective-C++ source, generated asset symbols, and the asset catalog,
+then linked and validated the app. No simulator runtime was launched. This is
+an SDK compilation result, not evidence that a simulator runtime can install
+or boot. These builds used the Hao cache matching macOS 26.7.4 build 25G424
+and the x86_64h host cache UUID `196F330150DA380B8364BE52D4538D1B`.
+
+The launcher and wrapper changes were also checked with an isolated fake Xcode
+bundle: a simulated launcher start removed the iOS plugin from an inherited
+ignore list, the iOS wrapper removed it while retaining other entries, and a
+macOS wrapper invocation continued to ignore it. `launcher.c` passes the
+configured x86_64 `clang -fsyntax-only` check, the wrapper passes `bash -n`,
+and `git diff --check` is clean.
+
+Reproduce on the same host by setting the variables to the selected Xcode app,
+Hao CLI, and guest-cache root, then running:
+
+```sh
+export XCODE_APP_PATH="/path/to/Xcode.app"
+export DEVELOPER_DIR="$XCODE_APP_PATH/Contents/Developer"
+export HAO_BIN="/path/to/hao"
+export HAO_GUEST_ROOT="/path/to/matching/guest-cache"
+
+./scripts/xcodebuild-hao.sh \
+  -project ./source/hao-runtime/tests/xcode-fixtures/Demo/HaoStress.xcodeproj \
+  -scheme HaoStress -sdk iphoneos -configuration Debug -jobs 8 \
+  -derivedDataPath "$PWD/.work/ios-device-derived" \
+  SWIFT_COMPILATION_MODE=incremental SWIFT_ENABLE_EXPLICIT_MODULES=NO \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+
+# Repeat with -sdk iphonesimulator and a separate DerivedData path.
+```
+
+Do not omit `XCODE_APP_PATH` when testing a candidate bundle: otherwise the
+wrapper selects its default Xcode path. The installed Xcode bundle was not
+modified by these tests. The iOS Debug fixture passes; Release/archive signing,
+PyManager's actual iOS scheme, simulator runtime installation, and simulator
+boot are not yet verified.

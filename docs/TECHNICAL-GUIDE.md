@@ -39,6 +39,18 @@ manifest. The installer checks the exact host version/build before downloads,
 and only accepts the exact Xcode version/build from the manifest. The embed
 script checks the remaining identities and refuses a mismatch.
 
+The distributed skeletons are built against the pinned `x86_64h` host-cache
+UUID above. If an install host has another x86 cache UUID, `embed-xcode.sh`
+selects that host's native cache and regenerates the Xcode skeletons locally
+with the bundled Hao embedder and the host's x86_64-capable Apple linker. It
+does this before modifying Xcode, then runs the same complete skeleton
+coverage check. If local linking or coverage fails, the install stops before
+the first Xcode write. This makes an `x86_64`-only cache profile installable in
+principle without shipping another copy of Apple's cache; end-to-end
+validation on an Ivy Bridge / plain-`x86_64` host is still required before
+claiming that profile as accepted. OCLP involvement is not established by a
+cache UUID mismatch alone.
+
 ## 2. What the runtime does
 
 Hao executes guest ARM instructions in the x86_64 process. It is not a
