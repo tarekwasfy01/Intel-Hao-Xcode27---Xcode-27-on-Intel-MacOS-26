@@ -28,3 +28,11 @@ The signed/notarized app ZIP and PKG are published in GitHub Release [`v0.2.0-al
 - App ZIP: `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` — SHA-256 `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577`
 
 The source and documentation are on the `main` branch. The release includes the PKG, app ZIP, and checksum file; GitHub also provides source archives for the release tag. The separately downloaded Hao payload remains pinned to the existing release URL in `releases/prebuilt-tahoe.json`. Refer to [the distribution procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download) before building future binaries.
+
+**The published Alpha 17 package does not include the newer runtime used by
+the passing iOS SDK fixture builds.** Its manifest still points to the older
+Alpha 6 v5 runtime archive, and a resume of an already Hao-embedded Xcode
+keeps that installation's current runtime. The `iosbuild-alpha17` archive is
+only a local candidate; it was not published as the payload for this release.
+Consequently, do not claim that Alpha 17 fixes `actool` build failures. See
+[the runtime comparison](STATUS.md#alpha17-preview3-candidate).

@@ -12,6 +12,8 @@ The Xcode 27 simulator runtime is **not** working: iOS 26.5 remained at Preparin
 
 The **Alpha 17** installer (internal build `0.2.0-alpha17-preview3`) is Developer ID-signed and notarized. The user confirmed that installation succeeded on the second Mac. Download the [PKG, app ZIP, and checksums from GitHub Releases](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-alpha17).
 
+**Build-fix note:** Alpha 17 still pins the older Hao v5 runtime. The newer runtime that passed the recent iOS `actool`/SwiftUI fixture builds was tested separately and was not shipped in Alpha 17. On resume, an already Hao-embedded Xcode also keeps its existing runtime. Do not expect Alpha 17 to fix `actool` failures; see [runtime/build status](docs/STATUS.md).
+
 The release contains the package SHA-256 and the notarized app ZIP. The package is named for the installer's GitHub update mechanism; its contents are the tested preview3 build.
 
 ## What the installer does

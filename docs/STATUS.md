@@ -20,6 +20,8 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | Xcode System Components | PASS once through Xcode's own UI | Not a repeated clean-host acceptance test |
 | iOS SDK builds | PASS for the repository `HaoStress` SwiftUI fixture on `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | Compiles and links SDK products; no simulator runtime was installed or booted; not proof every project builds |
 | Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
+| Hao runtime in Alpha 17 | The packaged manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
+| New iOS-build runtime candidate | Local `iosbuild-alpha17` candidate has `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022` and `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds; it is not in the published PKG or Hao archive |
 | Installer signing | PASS: app signed Developer ID Application; PKG signed Developer ID Installer | Current local candidate only |
 | Notarization | PASS: app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Does not establish successful installation on another Mac |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
@@ -30,6 +32,8 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 ## Alpha17 preview3 candidate
 
 The **Alpha 17** release contains installer build **0.2.0-alpha17-preview3**. The user confirmed the installation succeeded on the second Mac. The app and PKG were signed with Developer ID; Apple's notarization submissions were **Accepted**, the PKG staple validated, and package signature/Gatekeeper checks passed on the maintainer host.
+
+**Important runtime distinction:** The packaged installer manifest still points to `Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-v5.tar.gz` from Alpha 6 (SHA-256 `0c01afa91aa2d4a515eb83fca50caa4fc3752136fa43c42a6b8fb66195c4416b`). The locally tested `iosbuild-alpha17` Hao archive is separate, has SHA-256 `3c365de27ba62a1b953103fdba9479bce46f5679220eb1b20cf3cecd3f1e45ac`, and was not attached to Alpha 17 or selected by its manifest. Therefore the successful iOS fixture builds document a newer candidate runtime, not the runtime delivered by the published release. In addition, `install.sh` resumes an existing Hao-embedded Xcode without replacing its runtime. A pristine-source install of Alpha 17 still selects the old pinned archive.
 
 | Artifact | SHA-256 |
 | --- | --- |
