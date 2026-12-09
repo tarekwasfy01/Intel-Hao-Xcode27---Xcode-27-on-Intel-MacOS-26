@@ -1,80 +1,59 @@
 # Project status
 
-Last updated: 2026-12-09. This is the short acceptance summary. The full
-architecture, implementation details, and diagnostic evidence live in
-[TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md).
+Last updated: 2026-12-09. This page summarizes verified results for the current Intel/Tahoe experiment. The detailed design and evidence are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md).
 
-For project history see [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md), for external
-runtime research see [UPSTREAM-RESEARCH.md](UPSTREAM-RESEARCH.md), and for
-repeatable triage see [DIAGNOSTICS.md](DIAGNOSTICS.md).
+## Target identity
 
-## Verified on the maintainer's machine
+| Component | Tested identity |
+| --- | --- |
+| Host | Intel x86_64; macOS 26.7.4 (25G424) |
+| Xcode | 27.2 (25400.63.5, 27B52) |
+| Native cache in maintainer payload | x86_64h, UUID `196F330150DA380B8364BE52D4538D1B` |
+| Guest cache | macOS 26.6.2 (25G83), Mac14,8, arm64e UUID `F2E86C53-6052-388B-BA71-5A0C9B569413` |
 
-| Area | Evidence | Status |
+## Verified results
+
+| Area | Result | Boundary |
 | --- | --- | --- |
-| Host | Intel x86_64, macOS 26.7.4 build 25G424 | Exact target for the current alpha payload |
-| Native dyld cache | Release skeletons use x86_64h UUID 196F330150DA380B8364BE52D4538D1B; other cache UUIDs now trigger local skeleton generation | Ivy Bridge / plain x86_64 host path awaits reporter validation |
-| Xcode | Xcode 27.2 build 25400.63.5 | Matching pristine XIP was obtained from Apple |
-| Hao embedding | 305 unique ARM image/skeleton pairs, 306 scanned program paths | Prepared for the pinned Xcode/cache identity |
-| GUI launch | Project chooser and project UI appeared through the Hao launcher | Demonstrated on one machine; not a general compatibility claim |
-| System Components | Xcode's own component installation completed through its UI in a prior run | Demonstrated once; regression testing remains open |
-| MCP full-access profile | Preview app and Intel sidecar build with filesystem root `/`, profile switching, file mutation, and shell tools | Built locally; live MCP/tunnel operation and macOS privacy access are not yet accepted |
-| Settings | Settings opened in at least one earlier run; later Settings launches crashed | Intermittent, unresolved |
-| iOS project build | Repository SwiftUI stress app built with Xcode 27.2 via Hao for generic iOS device and iOS Simulator SDK; ARM64 app binaries and `Assets.car` verified | Build pipeline works in this isolated test; simulator runtime boot and real-project acceptance remain separate |
-| NullMoth translation | GUI scan covers ARM-only dylibs in Xcode `Contents` and Developer private frameworks. Hao release/embed scripts include universal executables under `Contents/Applications`; 15 targets across six apps were staged. `simctl` and CoreSimulatorService executable translations remain separate. | Cache v5 signs providers, validates callable export tries, and records translated Swift calling-convention counts. The small C provider returns 73. A CoreSVG provider loaded in an ARM64 Hao guest and `CGSVGAtomFromCString("svg")` returned 61 (exit 0). The v4 Swift-heavy IconComposerFoundation provider crashed `ictool`; v5 now rejects it and the same `ictool --help` command succeeds via JIT. Full Icon Composer functionality and other developer tools remain unverified. Simulator installation remains unresolved |
-| Simulator | iOS 26.5 remained at Preparing/Installing; iOS 27.2 showed unavailable | Not working; excluded from alpha |
-| Distribution | Alpha17 preview2 app and PKG were signed with Developer ID, accepted by Apple's notary service, stapled, and accepted by Gatekeeper on 2026-12-09 | Notarized artifacts are ready for the second-Mac test; no public GitHub release has been made |
-| Clean install / USB | Not completed | Pending |
+| Host preflight | PASS on the maintainer Intel Mac at 26.7.4 / 25G424 | Other Intel models/builds require validation |
+| Xcode GUI | PASS: Xcode reached the project chooser and an opened project through the Hao launcher | Settings later crashed; GUI stability is unresolved |
+| Xcode System Components | PASS once through Xcode's own UI | Not a repeated clean-host acceptance test |
+| iOS SDK builds | PASS for the repository `HaoStress` SwiftUI fixture on `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | Compiles and links SDK products; no simulator runtime was installed or booted; not proof every project builds |
+| Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
+| Installer signing | PASS: app signed Developer ID Application; PKG signed Developer ID Installer | Current local candidate only |
+| Notarization | PASS: app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Does not establish successful installation on another Mac |
+| x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
+| Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable | Excluded from alpha claims |
+| Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
+| Second-Mac installation | PENDING | Required before binary release |
 
-## Current alpha scope
+## Alpha17 preview3 candidate
 
-The current local source candidate has passed isolated command-line iOS Debug
-builds for both the generic iOS device SDK and the iOS Simulator SDK on the
-exact host/build pair above. This validates SwiftUI macro expansion,
-Objective-C++, asset-catalog compilation, linking, and app validation for the
-repository fixture. A local `0.2.0-alpha17-preview2` installer app and PKG
-were built with the updated installer source, launcher, and embedded Python.
-The distributable app and package are Developer ID-signed and notarized. The
-installer intentionally fetches the Hao archive separately; embedding it
-exposes unsigned skeleton Mach-O templates to Apple's scanner and causes
-notarization rejection. The app and PKG pass staple validation and Gatekeeper
-assessment. The builds do not establish that every third-party project
-builds, that an archive can be signed, or that an iOS Simulator runtime can
-be installed or booted. Settings stability and other developer tools remain
-separate acceptance items.
+A local **0.2.0-alpha17-preview3** app and package were built from the current installer sources and signed/notarized on 2026-12-09. Apple notarization returned **Accepted** for both submissions; staples validated and Gatekeeper assessments passed. The binaries remain local under `dist/`; they have not been uploaded as a GitHub Release.
 
-Notarized artifacts:
+| Artifact | SHA-256 |
+| --- | --- |
+| `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.pkg` | `887a30f6e23420d27d6dddd8defc6d44fce3e7f65d6febd0f0b4d313adbad91` |
+| `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` | `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577` |
 
-- `dist/Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview2-DeveloperID-notarized.app.zip`
-  SHA-256: `49f3c7aa01b23dfdd6cc4b09c0c130f36f79163b7517bf1c2dff719933eaafbc`
-- `dist/Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview2-DeveloperID-notarized.pkg`
-  SHA-256: `d84237020a9312d45dba293f7909f91c9003c0ae18459c6520a67bc1dd5b63e7`
+This repository commit is source/documentation only. It does not contain those artifacts, tag a version, or publish a release. Verify checksums against local files before any later upload.
 
-The NullMoth v5 runtime change is built with the macOS 26 release flags and
-validated only in an isolated temporary Xcode-like bundle. The installed
-`/Applications/Xcode-27.2.0.app` still has the earlier runtime. The published
-alpha manifest still identifies the earlier Hao archive. A separate local
-v5 preview bundles the rebuilt runtime and the editable NullMoth sources.
+## Build and translation evidence
 
-The signed and notarized preview is ready for installation testing on the
-second Intel Mac. A public release remains pending that test and review of the
-working-tree changes. See the signing section in the technical guide for the
-repeatable signing and notarization workflow.
+The `HaoStress` fixture successfully built through `scripts/xcodebuild-hao.sh` for both the iOS device and iOS Simulator SDK. The successful commands compiled SwiftUI `@State` macros, eight Swift worker files, Objective-C++, generated asset symbols and the asset catalog, then linked and validated each app. These were SDK builds; the Simulator runtime was not launched. Release/archive signing, PyManager's production scheme and general third-party project compatibility are not established.
+
+NullMoth v5 providers have passed narrow isolated checks, including a C provider and a CoreSVG provider in the ARM guest. A Swift-heavy IconComposerFoundation provider crashed `ictool`; the provider was subsequently rejected by validation and the tested `ictool --help` invocation succeeded through Hao JIT. This does not establish full Icon Composer or general developer-tool functionality. See [diagnostic evidence](DIAGNOSTICS.md#xcode-27-build-and-tool-smoke-tests).
+
+## Host cache UUID fallback
+
+The shipped skeleton manifest records an x86_64h host cache UUID. On a host that has only a plain x86_64 cache, the installer now selects the native cache and regenerates its linker skeletons for that cache before modifying Xcode. It validates image coverage before proceeding. This is designed to avoid rejecting a host solely because its cache UUID differs; it has not yet been confirmed on the issue reporter's MacPro6,1. See [the cache mismatch runbook](DIAGNOSTICS.md#host-dyld-cache-uuid-mismatch) and [issue evidence](EXPERIMENT-LOG.md#x86_64-only-host-cache-fallback).
 
 ## Next acceptance steps
 
-1. Install and launch the current preview package on the second Intel Mac over
-   USB; confirm the GUI installer opens without an AppleScript error.
-2. Verify the in-app Terminal action, resumable checkpoints, and launcher
-   creation on the exact supported host. Do not treat package extraction as a
-   successful installation test.
-3. Test Xcode launch and Settings independently; record each result with the
-   exact build, process parent, runtime UUID, and timestamp.
-4. After the second-Mac test, review the exact source diff before preparing a
-   public GitHub release.
-5. Keep simulator support explicitly out of the alpha until the Xcode 27
-   downloader, Intel host services, runtime registration, and boot all pass.
+1. Complete USB installation and launch testing on the second Intel Mac; record exact OS, Xcode, installer build and first failed command if any.
+2. Verify GUI Terminal handoff, admin authorization, resume behavior and creation/use of the Applications launcher.
+3. Have the issue reporter test the x86_64-only cache path; record generated skeleton coverage and embed outcome without collecting private credentials or raw personal data.
+4. Keep Settings and simulator results marked unresolved until repeatable acceptance passes.
+5. Create a GitHub binary release only after the user explicitly approves it and the second-Mac outcome is reviewed.
 
-Never upload Apple software, private credentials, raw crash reports, or
-unredacted logs. Do not publish the USB handoff before the second-Mac test is
-reviewed.
+Never commit Apple software, private signing material, dyld caches, simulator runtimes, credentials, raw crash reports or unredacted user logs.

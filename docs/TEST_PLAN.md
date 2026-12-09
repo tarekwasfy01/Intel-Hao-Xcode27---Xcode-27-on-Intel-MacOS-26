@@ -37,10 +37,12 @@ limits are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md).
 
 ## Build, CLI, tools, and Simulator
 
-These are not alpha pass conditions today. Run only as separate experiments:
+The repository fixture has now passed bounded unsigned Debug builds for both
+the iOS device and Simulator SDK. That validates SDK compilation and linking,
+not an installed simulator. Remaining acceptance work is:
 
 - CLI: distinguish `xcodebuild -version`/SDK discovery from a real project
-  build. The current sample build failed in `actool`/`ibtoold`.
+  build. The `HaoStress` fixture passes; separately test a production project.
 - Project: record build settings, tool path, first failing command, stderr,
   and exact Hao/runtime UUID.
 - Simulator: verify the Xcode Components status, download completion, runtime
@@ -48,6 +50,11 @@ These are not alpha pass conditions today. Run only as separate experiments:
   not count if Xcode remains at Preparing/Installing or cannot boot it.
 - Icon Composer, Instruments, DeviceHub, SourceKit, previews, signing and XPC
   services each need their own successful end-to-end evidence.
+
+The isolated Swift plug-in server embedding fixture also passes using the
+native Intel Apple Command Line Tools linker and SDK. Re-run it as part of the
+second-Mac installer acceptance test; do not infer installer success from the
+isolated fixture.
 
 ## Release checks
 

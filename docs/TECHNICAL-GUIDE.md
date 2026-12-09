@@ -51,6 +51,13 @@ validation on an Ivy Bridge / plain-`x86_64` host is still required before
 claiming that profile as accepted. OCLP involvement is not established by a
 cache UUID mismatch alone.
 
+For the reported Ivy Bridge MacPro6,1, the mismatch was specifically between
+the release's x86_64h UUID and a host that exposed only a plain x86_64 cache.
+The new path is intended to regenerate compatible skeletons for that host;
+the issue reporter must still run it to establish the actual outcome. The
+CPU's lack of AVX2 is not, on its own, evidence that the x86_64 JIT is
+unsupported. Do not copy or ship another Mac's dyld cache as a workaround.
+
 ## 2. What the runtime does
 
 Hao executes guest ARM instructions in the x86_64 process. It is not a
@@ -111,6 +118,16 @@ patch include:
   `appendFormat:` and `stringByAppendingFormat:`, and retain initializer
   timing/targeted diagnostics for failure analysis.
 - Build the Swift compatibility shim with a private module-cache directory.
+- Before relinking the self-contained iOS Swift plug-in server, probe Apple
+  toolchains for x86_64 clang/linker slices, an available SDK, and a successful
+  minimal link. Prefer Command Line Tools; use the selected Xcode 27 toolchain
+  only if it passes the same probe. This avoids starting the destructive
+  embedding phase with a linker that aborts on the host. A fixture passed with
+  the maintainer host's CLT; second-Mac end-to-end validation remains open.
+- The Swift plug-in embed helper preserves full child-command stdout/stderr,
+  validates the final x86_64 and ARM slices plus `__HAO_MAIN`, and skips the
+  optional server when the iOS platform/server is absent. It rejects symlinks
+  that resolve outside the selected Xcode bundle.
 - For selected host dependencies, avoid taking an ARM-only Xcode private
   framework from `DYLD_VERSIONED_FRAMEWORK_PATH`; preserve the guest Mach-O
   lookup rules for translated images.

@@ -1,73 +1,32 @@
 # Alpha installer
 
-Version `0.2.0-alpha1` is an experimental installer for the exact macOS and
-Xcode builds in `releases/prebuilt-tahoe.json`. It is not a supported Xcode
-port and is not ready for public release.
+The current source is an experimental installer for Xcode 27.2 (25400.63.5, 27B52) on Intel macOS Tahoe 26.7.4 (25G424), using Hao. It is not a supported Xcode port and does not promise broad compatibility with Xcode projects or developer tools.
 
 ## Included
 
-- English SwiftUI installer and a temporary `.command`-to-Terminal path for
-  interactive Apple sign-in and administrator prompts. The app no longer uses
-  `NSAppleScript` or Apple Events to open Terminal.
-- Checkpointed setup scripts that reuse verified downloads and caches where
-  possible.
-- A matching prebuilt Hao runtime/archive, tools, 306 scanned Xcode program
-  paths, and 305 unique skeleton pairs. These skeletons are embedding/layout
-  metadata, not fully translated machine code.
-- A combined project/Hao source tree for review and rebuilding.
-- Xcode's own System Components UI flow; no manual internal package install.
+- English SwiftUI installer with progress, resumable phases, local diagnostics and an interactive Terminal path for Apple and administrator prompts.
+- Matching Hao runtime payload and guest-cache selection for the pinned host/Xcode identity.
+- Hao embedding for the Xcode launcher and scanned ARM program images. Skeletons are image-specific embedding metadata, not pretranslated machine code.
+- Native-linker smoke test and self-contained Swift plug-in server embedding for the iOS macro path. Missing iOS platform/server files are treated as optional; linker failures include child-process diagnostics.
+- Host cache UUID fallback: regenerate and validate local skeletons against the target host's native cache before any Xcode modifications when the distributed cache identity does not match.
+- The user-facing **Xcode 27 via Hao** launcher and a usage-aware AOT workflow. Optional NullMoth provider generation remains experimental and separate from Hao's normal JIT path.
+- Integrated Hao and NullMoth sources, notices and licensing references in this repository.
 
-The installer modifies the Xcode bundle in place and does not create a full
-Xcode backup. Keep the original Apple XIP for restoration. The alpha does not
-install simulator runtimes, Xcode 26 frameworks, extra standalone developer
-tools, local simulator repair scripts, or Apple software. It does not change
-SIP, AMFI, NVRAM, or Xcode's private installer service.
+The installer modifies the Xcode bundle in place. Keep an untouched Apple XIP for restoration. The alpha does not install a simulator runtime, ship Xcode 26 frameworks, alter SIP/AMFI, or repair Apple's private simulator service.
 
-## Evidence and limits
+## Verified build and installer evidence
 
-On one Intel Mac running macOS 26.7.4 build 25G424, Xcode 27.2 build
-25400.63.5 reached the project UI through Hao. Xcode's System Components UI
-completed in one run. Settings opened in at least one earlier run but later
-crashed again. The iOS 26.5 simulator download remains at Preparing/Installing;
-iOS 27.2 was shown as unavailable. A sample project build failed in
-`actool`/`ibtoold`. Icon Composer, Instruments, DeviceHub, and `simctl` have
-also shown separate runtime/dependency failures. None of those areas is
-accepted as working.
+On the maintainer Intel Mac, the `HaoStress` SwiftUI fixture built through Hao for both the generic iOS device SDK and the iOS Simulator SDK (Debug, arm64, unsigned). A separate isolated fixture successfully relinked an ARM Swift plug-in server with the native Intel Apple Command Line Tools linker and validated its universal slices and `__HAO_MAIN` segment. The local Alpha17 preview3 app/PKG passed Developer ID signing, Apple notarization, staple validation and Gatekeeper checks.
 
-The detailed evidence, runtime patch summary, process flow, and failure
-analysis are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md). The current concise
-acceptance record is [STATUS.md](STATUS.md). For a clean app rebuild or a
-custom problem-fix installer, use [BUILDING-INSTALLER.md](BUILDING-INSTALLER.md).
+These results do **not** prove simulator installation/boot, release archives, arbitrary project builds, or a successful second-Mac installation. iOS 26.5 remained at Preparing/Installing, iOS 27.2 appeared Unavailable, and Settings crashed in later runs. See [STATUS.md](STATUS.md) and [DIAGNOSTICS.md](DIAGNOSTICS.md).
 
-## Local package and release signature
+## Local Alpha17 preview3 artifacts
 
-The `0.2.0-alpha17-preview2` installer app and PKG are signed with Developer
-ID, accepted by Apple's notary service, stapled, and accepted by Gatekeeper.
-The notarized app ZIP and PKG are in `dist/`; their SHA-256 values are recorded
-in [STATUS.md](STATUS.md). The Hao archive is intentionally fetched separately
-by the installer because it contains unsigned skeleton Mach-O templates that
-Apple rejects when nested inside the app bundle.
+The signed/notarized app ZIP and PKG are local files in `dist/`, not committed or published as a GitHub Release. Apple accepted both notarization submissions on 2026-12-09; staples and Gatekeeper checks passed.
 
-The package has not yet been installed and exercised on the second Mac. Keep
-the GitHub release unpublished until that installation test and a review of
-the current source changes are complete. See
-[the signing procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download).
+- PKG: `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.pkg` — SHA-256 `887a30f6e23420d27d6dddd8defc6d44fce3e7f65d6febd0f0b4d313adbad91`
+- App ZIP: `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` — SHA-256 `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577`
 
-## Build a local unsigned preview
+The issue-reporter host cache fallback and Swift linker changes are being documented and committed as source; they do not change these existing signed binaries. Rebuild and re-notarize before distributing binaries built from the updated source.
 
-Stage checksum-pinned helper binaries first, then build with an explicit
-unsigned-development opt-in:
-
-```sh
-HAO_PREBUILT_ARCHIVE=/path/to/Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5.tar.gz \
-  ALLOW_UNSIGNED_PKG=YES PKG_VERSION=0.2.0-alpha1-previewN \
-  ./scripts/package-installer-pkg.sh
-```
-
-Place the pinned `xcodes` and `ipsw` executables in `installer/tools/` before
-building. The package build validates their hashes against
-`releases/tools-lock.json`; it does not install Homebrew or fetch unpinned
-helpers.
-
-This local unsigned-build recipe remains available for development. It does
-not describe the signed and notarized Alpha17 preview assets above.
+A public binary release remains pending the second-Mac test and explicit approval. Refer to [the distribution procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download) for rebuilding after source changes.

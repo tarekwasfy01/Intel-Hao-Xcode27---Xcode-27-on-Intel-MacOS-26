@@ -9,9 +9,9 @@ import tempfile
 
 
 def run(command, *, capture=False):
-    result = subprocess.run(command, text=True, capture_output=capture)
+    result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode:
-        detail = (result.stderr or result.stdout).strip() if capture else ""
+        detail = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part.strip())
         raise RuntimeError(f"command failed ({result.returncode}): {' '.join(map(str, command))}\n{detail}")
     return result.stdout if capture else ""
 
@@ -26,6 +26,17 @@ def find_lipo(developer):
     return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
+def find_otool(developer):
+    configured = os.environ.get("INTEL_HAO_OTOOL")
+    candidates = (
+        Path(configured) if configured else None,
+        developer / "Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-otool",
+        Path("/Library/Developer/CommandLineTools/usr/bin/otool"),
+        Path("/usr/bin/otool"),
+    )
+    return next((candidate for candidate in candidates if candidate and candidate.is_file()), None)
+
+
 def main():
     if len(sys.argv) not in (5, 6):
         raise SystemExit("usage: embed-xcode-selfcontained-swift-plugins.py XCODE HAO-EMBED STUB RUNTIME [X86-CACHE-FILE]")
@@ -38,6 +49,9 @@ def main():
     lipo = find_lipo(developer)
     if not lipo:
         raise SystemExit("lipo is unavailable; cannot inspect Swift plug-in server architectures")
+    otool = find_otool(developer)
+    if not otool:
+        raise SystemExit("otool is unavailable; cannot validate Swift plug-in server load commands")
 
     # Swift's generic iOS build invokes this platform helper under the macro
     # sandbox. Keep the compatibility change scoped to the proven path; the
@@ -47,16 +61,28 @@ def main():
     updated = 0
     already_ready = 0
     without_arm_slice = 0
+    unavailable = 0
     for program in candidates:
-        if program.is_symlink() or not program.is_file():
-            raise SystemExit(f"refusing a missing or symbolic-link Swift plug-in server: {program}")
+        if not program.exists():
+            unavailable += 1
+            print(f"SKIP (iOS platform or Swift plug-in server is not installed): {program}", flush=True)
+            continue
+        if program.is_symlink():
+            resolved = program.resolve(strict=True)
+            try:
+                resolved.relative_to(xcode.resolve())
+            except ValueError:
+                raise SystemExit(f"refusing a Swift plug-in server symlink outside Xcode: {program} -> {resolved}")
+            program = resolved
+        if not program.is_file():
+            raise SystemExit(f"Swift plug-in server is not a regular file: {program}")
         archs = set(run([lipo, "-archs", program], capture=True).split())
         if not ({"arm64", "arm64e"} & archs):
             without_arm_slice += 1
             print(f"SKIP (no ARM slice): {program}", flush=True)
             continue
 
-        load_commands = run(["/usr/bin/otool", "-l", program], capture=True)
+        load_commands = run([otool, "-l", program], capture=True)
         if "__HAO_MAIN" in load_commands:
             already_ready += 1
             print(f"SKIP (already self-contained): {program}", flush=True)
@@ -78,7 +104,7 @@ def main():
             result_archs = set(run([lipo, "-archs", output], capture=True).split())
             if "x86_64" not in result_archs or not ({"arm64", "arm64e"} & result_archs):
                 raise RuntimeError(f"unexpected architecture slices after embedding: {sorted(result_archs)}")
-            if "__HAO_MAIN" not in run(["/usr/bin/otool", "-l", output], capture=True):
+            if "__HAO_MAIN" not in run([otool, "-l", output], capture=True):
                 raise RuntimeError("self-contained output is missing its __HAO_MAIN segment")
             os.replace(output, program)
             updated += 1
@@ -88,14 +114,14 @@ def main():
             except FileNotFoundError:
                 pass
 
-    if not updated and not already_ready:
+    if not updated and not already_ready and not unavailable:
         raise SystemExit(
             "no compatible iOS Swift plug-in server was embedded or already ready "
             f"({without_arm_slice} had no ARM slice)"
         )
     print(
         f"Embedded {updated} self-contained iOS Swift plug-in server(s); "
-        f"already ready {already_ready}; no ARM slice {without_arm_slice}."
+        f"already ready {already_ready}; no ARM slice {without_arm_slice}; unavailable {unavailable}."
     )
 
 

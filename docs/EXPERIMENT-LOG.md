@@ -253,3 +253,54 @@ recovery/rerun test, app launch, and source/package checksum verification.
 
 For public distribution: all preceding product claims scoped accurately, valid
 Developer ID signatures, notarization/stapling, and a tested release artifact.
+
+### x86_64-only host cache fallback (2026-12-09)
+
+- **Issue evidence:** Issue #1 reports that a MacPro6,1 / Xeon E5-2697 v2
+  running macOS 26.7.4 has a plain `x86_64` dyld cache UUID
+  `164556E0FBB33F218E754B0A728024FB`, while the distributed skeleton set is
+  pinned to `x86_64h` UUID `196F330150DA380B8364BE52D4538D1B`.
+- **Change:** The embed stage now uses the host's native cache identity. When
+  the release payload does not match, it regenerates host-specific linker
+  skeletons locally and validates coverage before the first Xcode write. It
+  does not copy Apple's dyld cache into the project or package.
+- **Status:** The mismatch fallback is implemented and described in the
+  runbook. The maintainer machine has the pinned x86_64h cache; the issue
+  reporter's Ivy Bridge / plain-x86_64 end-to-end embedding result is not yet
+  available. This is not yet a claim that the reporter's Mac is fixed. OCLP
+  root patches are not shown to cause the UUID mismatch.
+
+### Swift plug-in server linker and embedding repair (2026-12-09)
+
+- **Failure:** A second-Mac installer run stopped during Swift plug-in server
+  embedding. Investigation showed that relinking this self-contained helper
+  requires a native Intel Apple linker and SDK. Selecting tools implicitly
+  through Xcode shims could pick an unsuitable toolchain.
+- **Change:** `scripts/embed-xcode.sh` now explicitly tries the installed
+  Command Line Tools first and the selected Xcode 27 toolchain second. It
+  requires x86_64 clang and linker slices, a matching SDK, and a successful
+  small native link before it changes the Xcode bundle. On the tested host,
+  the Command Line Tools linker passed this smoke test; the Xcode 27 linker
+  had aborted in the earlier direct attempt. If no candidate passes, the
+  phase exits before Xcode mutation and asks for Apple's Command Line Tools.
+- **Change:** The specialized Python embed step now emits complete child
+  stdout/stderr on errors, handles an absent optional iOS platform/server,
+  rejects symlinks escaping the Xcode bundle, and validates both the final
+  architecture slices and the `__HAO_MAIN` segment.
+- **Test:** In an isolated Xcode-like fixture, native CLT clang/SDK embedded
+  a Swift plug-in server containing an ARM slice; the result had x86_64 and
+  ARM slices and the expected self-contained segment. Shell syntax, Python
+  compilation and `git diff --check` passed. A clean second-Mac installer
+  acceptance run remains pending.
+
+### Alpha17 preview3 local signing and notarization (2026-12-09)
+
+- **Observed:** The local preview3 app was signed with Developer ID
+  Application and its package with Developer ID Installer. Apple returned
+  Accepted for both notarization submissions; stapling validation passed.
+  `pkgutil --check-signature`, Gatekeeper package assessment, and app execute
+  assessment passed on the maintainer host.
+- **Boundary:** These checks establish signing and notarization of those local
+  artifacts only. They are not committed here, are not a GitHub Release, and
+  have not yet passed the second-Mac installation test. Source changes after
+  that build require a fresh package, signature and notarization.

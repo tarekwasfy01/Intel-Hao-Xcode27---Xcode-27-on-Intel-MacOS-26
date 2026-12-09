@@ -81,6 +81,31 @@ the image path and SHA-256; restore a pristine Xcode from the cached Apple XIP
 or rebuild the payload from the exact Xcode image set. Do not retry embedding
 against a partially translated Xcode bundle.
 
+### `Swift plug-in server embedding failed` during install
+
+The iOS Swift macro server is embedded as a self-contained Hao executable so
+the macOS sandbox does not have to reopen its signed ARM image after launch.
+That specialized relink needs a working native Intel Apple linker. The
+privileged embed phase smoke-tests candidate toolchains before modifying
+Xcode, preferring the installed Command Line Tools and their SDK, then trying
+the selected Xcode 27 toolchain. It does not silently select Xcode 26.
+
+If the log says `No native Intel Apple linker passed the smoke test`, install
+Apple Command Line Tools and resume the installer. If the embed still fails,
+the log now includes Hao's complete linker diagnostic and command; capture
+those lines with the diagnostic report. Do not replace the original Swift
+plug-in server by hand. Xcode installations without the iOS platform/server
+skip this optional embedding step instead of failing the entire installation.
+
+The linker preflight is deliberately before the first Xcode mutation. It
+checks that clang and `ld` contain an x86_64 slice, that the selected SDK
+exists, and that a tiny x86_64 executable can be linked. The current
+preference order is Apple Command Line Tools, then the selected Xcode 27
+toolchain. This passed in an isolated fixture using the maintainer host's
+Command Line Tools; it is not yet a clean install result from the second Mac.
+If the preflight fails, preserve the diagnostic and resume only after the
+native linker prerequisite is corrected.
+
 Collect the ARM-only and universal executable lists before the first embed.
 Create ML in the original Xcode 27.2 bundle is ARM-only. After the first
 embed it has an Intel slice, so a fresh universal scan would select it again
@@ -444,7 +469,7 @@ unresolved import from `MZXMLMarshalling`; Hao eagerly resolves lazy binds,
 but its use in this image has not yet been proved unreachable, so no fake
 resolver was added.
 
-The generic iOS fixture build was retried with a 45-second hard cap,
+The first generic iOS fixture build was retried with a 45-second hard cap,
 `-skipPackageUpdates`, `-disableAutomaticPackageResolution`, and reused
 DerivedData. It reached `ComputeTargetDependencyGraph`,
 `CreateBuildDescription`, and external `clang -v` probes, then timed out before

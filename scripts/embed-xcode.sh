@@ -8,6 +8,49 @@ prebuilt=${2:-"$root/.work/prebuilt-hao"}
 manifest="$prebuilt/manifest.json"
 [[ -d "$xcode" ]] || { echo "Usage: $0 /path/to/Xcode.app [prebuilt-Hao-directory]" >&2; exit 64; }
 [[ -f "$manifest" ]] || { echo "Prebuilt manifest missing: $manifest" >&2; exit 69; }
+developer="$xcode/Contents/Developer"
+
+# Hao relinks x86_64 stubs while Xcode is still pristine. Xcode's shims can
+# resolve through an unrelated xcode-select target, and Xcode 27's linker may
+# abort on Intel. Choose an Apple toolchain and SDK explicitly, then smoke-link
+# before any Xcode file is changed. Command Line Tools are independent of
+# Xcode 26 and are preferred; Xcode 27 is a fallback only if its linker passes.
+toolchain_bin=""
+toolchain_sdk=""
+for candidate_bin in \
+    /Library/Developer/CommandLineTools/usr/bin \
+    "$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"; do
+    candidate_sdk=""
+    if [[ "$candidate_bin" == /Library/Developer/CommandLineTools/* ]]; then
+        candidate_sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+    else
+        candidate_sdk="$developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+    fi
+    [[ -x "$candidate_bin/clang" && -x "$candidate_bin/ld" && -d "$candidate_sdk" ]] || continue
+    /usr/bin/lipo -archs "$candidate_bin/clang" 2>/dev/null | /usr/bin/grep -qw x86_64 || continue
+    /usr/bin/lipo -archs "$candidate_bin/ld" 2>/dev/null | /usr/bin/grep -qw x86_64 || continue
+    probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/intel-hao-linker-probe.XXXXXX")
+    printf 'int main(void) { return 0; }\n' > "$probe_dir/probe.c"
+    if SDKROOT="$candidate_sdk" PATH="$candidate_bin:$PATH" \
+       "$candidate_bin/clang" -arch x86_64 -mmacosx-version-min=10.13 \
+       "$probe_dir/probe.c" -o "$probe_dir/probe" >/dev/null 2>&1; then
+        toolchain_bin=$candidate_bin
+        toolchain_sdk=$candidate_sdk
+        rm -rf "$probe_dir"
+        break
+    fi
+    rm -rf "$probe_dir"
+done
+if [[ -z "$toolchain_bin" ]]; then
+    echo "No native Intel Apple linker passed the smoke test. Install Apple's Command Line Tools, then resume; Xcode 27 will remain unchanged." >&2
+    exit 69
+fi
+export PATH="$toolchain_bin:$PATH"
+export SDKROOT="$toolchain_sdk"
+if [[ -x "$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-otool" ]]; then
+    export INTEL_HAO_OTOOL="$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-otool"
+fi
+echo "Using smoke-tested x86_64 linker: $toolchain_bin (SDK: $toolchain_sdk)"
 embed=${HAO_EMBED_TOOL:-"$prebuilt/tools/hao-embed"}
 stub="$prebuilt/bin/hao-stub"
 [[ -x "$prebuilt/bin/hao" && -f "$stub" && -f "$embed" ]] || {

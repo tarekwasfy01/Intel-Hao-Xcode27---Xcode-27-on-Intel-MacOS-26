@@ -17,15 +17,25 @@ The complete phase-by-phase implementation and recovery notes are in the
 4. Reuse a compatible local arm64e guest sysroot or fetch only the needed
    restore-image extents through the bundled `ipsw` helper; validate the guest
    dyld cache before modifying Xcode.
-5. Embed Hao into the universal Xcode launcher and all scanned ARM-only
+5. Before embedding, compare the host dyld cache identity with the skeleton
+   payload. If it differs, regenerate skeletons against the host's native
+   x86_64 cache and validate complete image coverage. A cache UUID mismatch
+   alone no longer rejects the host; local skeleton generation or coverage
+   failure stops before Xcode is modified.
+6. Smoke-test a native Intel Apple linker before the specialized Swift
+   plug-in-server relink. Prefer Command Line Tools, then try the selected
+   Xcode 27 toolchain. If neither can link a small x86_64 executable, stop
+   before embedding and ask for Command Line Tools. The Swift server is
+   optional when its iOS platform is not installed.
+7. Embed Hao into the universal Xcode launcher and all scanned ARM-only
    program images, preserving library validation. This modifies Xcode in
    place; the original Apple XIP is the recovery source.
-6. Preserve optional unsupported platforms outside the Xcode bundle, install
+8. Preserve optional unsupported platforms outside the Xcode bundle, install
    the visible launcher, register it, hide the embedded Xcode app, and start
    it via launchd in the logged-in GUI session.
-7. Leave Xcode System Components to Xcode's UI. The alpha does not install
+9. Leave Xcode System Components to Xcode's UI. The alpha does not install
    simulator runtimes or additional developer tools.
-8. Start the resumable usage-aware Hao AOT cache worker after GUI launch. It
+10. Start the resumable usage-aware Hao AOT cache worker after GUI launch. It
    polls Hao JIT-use records every 30 seconds while Xcode is running, queues
    eligible images into Hao's trusted system cache, and preserves per-image
    completion state for later plugin activity and resume.
