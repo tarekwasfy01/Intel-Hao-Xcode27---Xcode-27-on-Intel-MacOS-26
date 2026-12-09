@@ -10,12 +10,9 @@ The Xcode 27 simulator runtime is **not** working: iOS 26.5 remained at Preparin
 
 ## Latest local installer candidate
 
-The locally built **0.2.0-alpha17-preview3** app and PKG were signed with Developer ID, accepted by Apple's notarization service, stapled, and passed the recorded Gatekeeper/signature checks on 2026-12-09. They are local test artifacts, **not a published GitHub Release**. A second-Mac installation test remains outstanding.
+The **Alpha 17** installer (internal build `0.2.0-alpha17-preview3`) is Developer ID-signed and notarized. The user confirmed that installation succeeded on the second Mac. Download the [PKG, app ZIP, and checksums from GitHub Releases](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-alpha17).
 
-- PKG SHA-256: `887a30f6e23420d27d6dddd8defc6d44fce3e7f65d6febd0f0b4d313adbad91`
-- App ZIP SHA-256: `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577`
-
-The corresponding files are in the maintainer's local `dist/` folder and are intentionally not committed. Do not treat this repository update as publication of that candidate.
+The release contains the package SHA-256 and the notarized app ZIP. The package is named for the installer's GitHub update mechanism; its contents are the tested preview3 build.
 
 ## What the installer does
 
@@ -56,4 +53,4 @@ Start with [the build guide](docs/BUILDING-INSTALLER.md). It documents the pinne
 
 ## Release policy
 
-This update refreshes source and documentation only. It does not create a tag or GitHub Release. Alpha status and unresolved acceptance items must be reviewed before publishing a binary.
+Alpha 17 is an experimental release. Its passing installer result does not imply that Settings or the iOS Simulator works; consult the status matrix before relying on those features.

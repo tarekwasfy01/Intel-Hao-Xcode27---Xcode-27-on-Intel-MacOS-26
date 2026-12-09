@@ -22,11 +22,9 @@ These results do **not** prove simulator installation/boot, release archives, ar
 
 ## Local Alpha17 preview3 artifacts
 
-The signed/notarized app ZIP and PKG are local files in `dist/`, not committed or published as a GitHub Release. Apple accepted both notarization submissions on 2026-12-09; staples and Gatekeeper checks passed.
+The signed/notarized app ZIP and PKG are published in GitHub Release [`v0.2.0-alpha17`](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-alpha17). The package asset is named for the installer's self-update lookup and contains the tested preview3 build. Apple accepted both notarization submissions on 2026-12-09; the PKG staple and Gatekeeper checks passed. The user confirmed that installation succeeded on the second Mac.
 
 - PKG: `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.pkg` — SHA-256 `887a30f6e23420d27d6dddd8defc6d44fce3e7f65d6febd0f0b4d313adbad91`
 - App ZIP: `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` — SHA-256 `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577`
 
-The issue-reporter host cache fallback and Swift linker changes are being documented and committed as source; they do not change these existing signed binaries. Rebuild and re-notarize before distributing binaries built from the updated source.
-
-A public binary release remains pending the second-Mac test and explicit approval. Refer to [the distribution procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download) for rebuilding after source changes.
+The source and documentation are on the `main` branch. The release includes the PKG, app ZIP, and checksum file; GitHub also provides source archives for the release tag. The separately downloaded Hao payload remains pinned to the existing release URL in `releases/prebuilt-tahoe.json`. Refer to [the distribution procedure](TECHNICAL-GUIDE.md#11-signing-and-notarization-for-a-github-download) before building future binaries.

@@ -25,18 +25,18 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
 | Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable | Excluded from alpha claims |
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
-| Second-Mac installation | PENDING | Required before binary release |
+| Second-Mac installation | PASS: user confirmed the Alpha17 preview3 installer completed successfully on the other Mac | User-reported acceptance; no detailed second-host diagnostics supplied |
 
 ## Alpha17 preview3 candidate
 
-A local **0.2.0-alpha17-preview3** app and package were built from the current installer sources and signed/notarized on 2026-12-09. Apple notarization returned **Accepted** for both submissions; staples validated and Gatekeeper assessments passed. The binaries remain local under `dist/`; they have not been uploaded as a GitHub Release.
+The **Alpha 17** release contains installer build **0.2.0-alpha17-preview3**. The user confirmed the installation succeeded on the second Mac. The app and PKG were signed with Developer ID; Apple's notarization submissions were **Accepted**, the PKG staple validated, and package signature/Gatekeeper checks passed on the maintainer host.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.pkg` | `887a30f6e23420d27d6dddd8defc6d44fce3e7f65d6febd0f0b4d313adbad91` |
 | `Intel-Hao-Xcode27-Installer-0.2.0-alpha17-preview3-DeveloperID-notarized.app.zip` | `6ab19ad5a613ea013a24630af88bccb562a35966ee884ac8f12bfeda1b45d577` |
 
-This repository commit is source/documentation only. It does not contain those artifacts, tag a version, or publish a release. Verify checksums against local files before any later upload.
+The GitHub release is tagged `v0.2.0-alpha17`. The PKG asset uses the versioned filename expected by the installer's self-update feature. It is the same byte-for-byte package as the local preview3 artifact; verify its checksum after downloading. The app ZIP is the notarization-accepted preview3 app archive. GitHub also provides source archives for the release tag.
 
 ## Build and translation evidence
 
@@ -54,6 +54,6 @@ The shipped skeleton manifest records an x86_64h host cache UUID. On a host that
 2. Verify GUI Terminal handoff, admin authorization, resume behavior and creation/use of the Applications launcher.
 3. Have the issue reporter test the x86_64-only cache path; record generated skeleton coverage and embed outcome without collecting private credentials or raw personal data.
 4. Keep Settings and simulator results marked unresolved until repeatable acceptance passes.
-5. Create a GitHub binary release only after the user explicitly approves it and the second-Mac outcome is reviewed.
+5. Keep simulator support and Settings stability marked unresolved; neither was covered by the second-Mac installer success.
 
 Never commit Apple software, private signing material, dyld caches, simulator runtimes, credentials, raw crash reports or unredacted user logs.
