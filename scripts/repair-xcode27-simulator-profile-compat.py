@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Back up, add legacy screen fields to Xcode 27 simulator profiles, or restore.
+
+CoreSimulator 1051.54 reads screen dimensions from profile.plist. Xcode 27
+stores the same values in capabilities.plist. This compatibility step copies
+only values present in each profile; it does not depend on Xcode 26 payloads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_ROOT = pathlib.Path("/Library/Developer/CoreSimulator/Profiles/DeviceTypes")
+HOST_FRAMEWORK_INFO = pathlib.Path(
+    "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist"
+)
+LEGACY_TO_CURRENT = {
+    "mainScreenWidth": "main-screen-width",
+    "mainScreenHeight": "main-screen-height",
+    "mainScreenScale": "main-screen-scale",
+    "mainScreenWidthDPI": "main-screen-pitch",
+    "mainScreenHeightDPI": "main-screen-pitch",
+}
+ACTIVE_PROCESSES = ("Xcode", "CoreSimulatorService", "simdiskimaged", "Simulator", "simctl")
+
+
+def fail(message: str, code: int = 1) -> "NoReturn":
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def ensure_quiescent() -> None:
+    for name in ACTIVE_PROCESSES:
+        result = subprocess.run(["/usr/bin/killall", "-0", name], capture_output=True)
+        if result.returncode == 0:
+            fail(f"{name} is running; close Xcode and simulator services before changing profiles.", 75)
+        if result.returncode != 1:
+            fail(f"Could not confirm {name} is stopped (killall status {result.returncode}).", 75)
+
+
+def load_plist(path: pathlib.Path) -> dict:
+    try:
+        with path.open("rb") as stream:
+            value = plistlib.load(stream)
+    except Exception as exc:
+        fail(f"Cannot read plist {path}: {exc}", 65)
+    if not isinstance(value, dict):
+        fail(f"Expected a dictionary plist: {path}", 65)
+    return value
+
+
+def profile_candidates(root: pathlib.Path):
+    yield from sorted(root.glob("*.simdevicetype/Contents/Resources/profile.plist"))
+
+
+def additions(profile: pathlib.Path) -> dict:
+    current = profile.with_name("capabilities.plist")
+    if not current.is_file():
+        return {}
+    profile_data = load_plist(profile)
+    current_data = load_plist(current)
+    screen = current_data.get("capabilities", {}).get("ScreenDimensionsCapability", {})
+    if not isinstance(screen, dict):
+        return {}
+    result = {}
+    for legacy, modern in LEGACY_TO_CURRENT.items():
+        value = screen.get(modern)
+        if legacy not in profile_data and isinstance(value, (int, float)) and value > 0:
+            result[legacy] = value
+    return result
+
+
+def atomic_write(profile: pathlib.Path, data: dict) -> None:
+    old_stat = profile.stat()
+    fd, temp_name = tempfile.mkstemp(prefix=".profile-compat-", dir=profile.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            plistlib.dump(data, stream, fmt=plistlib.FMT_XML, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp_name, stat.S_IMODE(old_stat.st_mode))
+        os.chown(temp_name, old_stat.st_uid, old_stat.st_gid)
+        os.replace(temp_name, profile)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def restore(backup: pathlib.Path, root: pathlib.Path) -> None:
+    manifest_path = backup / "manifest.json"
+    if not manifest_path.is_file():
+        fail(f"Profile backup manifest is missing: {manifest_path}", 69)
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("root") != str(root):
+        fail(f"Backup belongs to a different profile root: {manifest.get('root')}", 65)
+    for item in manifest.get("files", []):
+        target = root / item["relative"]
+        source = backup / "files" / item["backup"]
+        if not target.parent.is_dir() or not source.is_file():
+            fail(f"Cannot restore profile file: {target}", 69)
+        shutil.copy2(source, target)
+        if os.geteuid() == 0:
+            os.chown(target, item["uid"], item["gid"])
+    print(f"Restored {len(manifest.get('files', []))} profile files from {backup}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profiles-root", type=pathlib.Path, default=DEFAULT_ROOT)
+    parser.add_argument("--apply", action="store_true", help="write changes; default is a dry run")
+    parser.add_argument("--restore", nargs="?", const=pathlib.Path("AUTO"), type=pathlib.Path,
+                        help="restore files from a dated backup (defaults to latest backup)")
+    args = parser.parse_args()
+    root = args.profiles_root.resolve()
+    if not root.is_dir():
+        fail(f"Simulator profile directory not found: {root}", 69)
+    system_target = root == DEFAULT_ROOT.resolve()
+    if args.apply or args.restore:
+        if system_target:
+            if os.geteuid() != 0:
+                fail("System profile changes require sudo. No change was made.", 77)
+            ensure_quiescent()
+            version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
+            if version != "1051.54":
+                fail(f"This compatibility mapping targets CoreSimulator 1051.54; found {version!r}.", 65)
+    if args.restore:
+        backup = args.restore
+        if str(backup) == "AUTO":
+            candidates = sorted(root.glob(".Intel-Hao-Xcode27-profile-schema-*"))
+            if not candidates:
+                fail("No Xcode 27 profile compatibility backup found.", 69)
+            backup = candidates[-1]
+        restore(backup.resolve(), root)
+        return 0
+
+    changes = []
+    for profile in profile_candidates(root):
+        added = additions(profile)
+        if added:
+            changes.append((profile, added))
+    print(f"Profiles needing legacy screen fields: {len(changes)}")
+    if not changes:
+        print("No profile changes are needed.")
+        return 0
+    if not args.apply:
+        print("Dry run only. Re-run with --apply to create a backup and write these fields.")
+        for profile, fields in changes[:8]:
+            print(f"  {profile.parent.parent.parent.name}: {', '.join(sorted(fields))}")
+        if len(changes) > 8:
+            print(f"  … and {len(changes) - 8} more")
+        return 0
+
+    stamp = dt.datetime.now().strftime("%Y%m%d%H%M%S")
+    backup = root / f".Intel-Hao-Xcode27-profile-schema-{stamp}"
+    backup_files = backup / "files"
+    backup_files.mkdir(parents=True, mode=0o700)
+    manifest = {"root": str(root), "host_framework_version": None, "files": []}
+    if system_target:
+        manifest["host_framework_version"] = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
+    try:
+        for profile, fields in changes:
+            rel = str(profile.relative_to(root))
+            flat_name = f"{len(manifest['files']):04d}.profile.plist"
+            shutil.copy2(profile, backup_files / flat_name)
+            st = profile.stat()
+            manifest["files"].append({"relative": rel, "backup": flat_name, "uid": st.st_uid, "gid": st.st_gid})
+            data = load_plist(profile)
+            data.update(fields)
+            atomic_write(profile, data)
+        (backup / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    except BaseException:
+        for item in manifest["files"]:
+            target = root / item["relative"]
+            source = backup_files / item["backup"]
+            if source.is_file():
+                shutil.copy2(source, target)
+                if os.geteuid() == 0:
+                    os.chown(target, item["uid"], item["gid"])
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    print(f"Added legacy screen fields to {len(changes)} profiles.")
+    print(f"Original profile files retained at: {backup}")
+    print("Restart CoreSimulator before checking device discovery.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

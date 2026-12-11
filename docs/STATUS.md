@@ -10,6 +10,9 @@ there are no newer upstream commits to merge. The Tahoe integration patch was
 regenerated from the current vendored source and now applies cleanly to that
 exact upstream base. Its current SHA-256 is recorded in
 [`source/hao-runtime/UPSTREAM.md`](../source/hao-runtime/UPSTREAM.md).
+The current session's additional `git ls-remote` refresh could not resolve
+`github.com`; therefore the last successful upstream check remains the
+2026-12-11 check above, not a new verification of remote state.
 
 The local source compiles, but this is not a runtime release. The current
 candidate's isolated storyboard compile passes with the installer's exact
@@ -45,7 +48,7 @@ source compilation or patch-application checks alone.
 | Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
 | Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Notarization did not catch the update-checker crash |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
-| Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable. Host frameworks contain Intel slices and the user CoreSimulatorService re-registered at 1051.54, but live device profiles lack fields present in all 124 eligible Xcode 26.5 donor profiles and the Xcode 27 wrapper still expects 1174.21. `simdiskimaged` is active but simulator discovery still fails | Excluded from alpha claims; profile and wrapper repair plus post-repair iOS build remain unverified |
+| Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable. Host framework is 1051.54 and native `simctl` reports an invalid CoreSimulatorService connection, cannot kickstart `simdiskimaged`, and cannot discover runtimes or device types. Xcode 27 profiles store screen values in `capabilities.plist`, while 1051.54 expects legacy `profile.plist` keys. A reversible same-profile converter was added; a dry run found 124 affected profiles and a three-profile fixture passed apply/validation/restore. It has not been applied to system profiles, and no simulator or iOS build pass is established. | Excluded from alpha claims; system profile conversion, healthy service discovery, simulator boot, and post-repair iOS build remain unverified. See [SIMULATOR-PROFILE-COMPAT.md](SIMULATOR-PROFILE-COMPAT.md). |
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
 | Second-Mac installation | PASS: user confirmed the Alpha17 preview3 installer completed successfully on the other Mac | User-reported acceptance; no detailed second-host diagnostics supplied |
 

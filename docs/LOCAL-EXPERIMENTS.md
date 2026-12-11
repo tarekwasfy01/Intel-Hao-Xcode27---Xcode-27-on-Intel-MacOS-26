@@ -23,10 +23,11 @@ without a new end-to-end acceptance plan and licensing review.
 | `scripts/restore-xcode27-simulator-host-frameworks.sh` | Restores system frameworks from the recorded backup and keeps the Intel donor set in a dated folder. | Used to restore during the experiment; inspect backup/marker before relying on it. |
 | `scripts/install-xcode26-simulator-device-profiles.sh` | Requires root and Xcode 26.5; copies eligible legacy device profiles into `/Library/Developer/CoreSimulator/Profiles/DeviceTypes`, keeping replaced profiles in a backup folder. | 124 profiles were copied in one run; this did not make runtime installation succeed. |
 | `scripts/restore-xcode27-simulator-device-profiles.sh` | Restores the matching original device profiles using the recorded backup lists. | Recovery helper; not part of product acceptance. |
+| `scripts/repair-xcode27-simulator-profile-compat.py` | Adds legacy screen fields to current Xcode 27 profiles from each profile's own `capabilities.plist`; supports dry-run, dated per-file backup, and restore. | Dry-run found 124 profiles. Three copied fixtures passed apply/field-check/restore. Not yet applied to `/Library` or validated by a healthy CoreSimulatorService. |
 | `scripts/patch-xcode27-simulator-version-guards.sh` | Edits `simctl`/`devicectl` wrapper `EXPECTED_VERSION` strings in Xcode 27 and stores copies/metadata under the system private-framework tree. | Set wrapper versions to observed host versions (simctl 1051.54, devicectl 518.31); did not solve runtime install. |
 | `scripts/restore-xcode27-simulator-version-guards.sh` | Restores the saved wrappers and removes the active marker. | Recovery helper. |
-| `scripts/repair-local-intel-simulator.sh` | Runs the framework overlay, profile copy, and wrapper edit in sequence. | Convenience orchestrator only; inherits every risk and failure of those steps. |
-| `scripts/restore-local-intel-simulator.sh` | Runs the three corresponding restore helpers. | Not proof that the host is restored; independently inspect the current files and backups. |
+| `scripts/repair-local-intel-simulator.sh` | Runs the framework overlay, same-Xcode profile schema conversion, and wrapper edit in sequence. | Convenience orchestrator only; the schema conversion is tested on fixtures, but service discovery and simulator install remain unverified. |
+| `scripts/restore-local-intel-simulator.sh` | Runs the corresponding restore helpers, including the newest profile-schema backup when present. | Not proof that the host is restored; independently inspect the current files and backups. |
 
 The framework installer does not change the Xcode 27 System Resources receipt,
 but it does change system-wide framework files used by developer tools. It
