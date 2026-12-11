@@ -60,6 +60,15 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(hao_ifunit.match(str(self.units), str(self.cache / 'dyld_shared_cache_x86_64'))[1],
                          {LIB_UUID: '/usr/lib/libfixture.dylib'})
 
+    def test_x86_64h_cache_discovered_in_directory(self):
+        hcache = self.d / 'x86_64h-only'
+        hcache.mkdir()
+        cache_file(hcache / 'dyld_shared_cache_x86_64h', LIB_UUID, arch=b'x86_64h', cpu=0x01000007)
+        unit(self.units / LIB_UUID, LIB_UUID)
+        r = self.run_match(hcache)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(CACHE_UUID.upper(), r.stdout)
+
     def test_unit_of_another_library(self):
         other = 'f' * 32
         unit(self.units / LIB_UUID, LIB_UUID)

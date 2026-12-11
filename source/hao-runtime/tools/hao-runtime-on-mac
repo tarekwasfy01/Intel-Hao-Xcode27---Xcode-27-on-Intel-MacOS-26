@@ -188,7 +188,7 @@ rewritten. With --system DIR the install goes into DIR. Without it, on the runni
 protection must be off (csrutil authenticated-root disable, from Recovery); the booted system volume is mounted
 writable at a private mount point, updated, and blessed as a new boot snapshot; one reboot is needed. --dry-run
 writes nothing: it prints the changes and the commands it would run. --x86-cache names the directory of the
-dyld_shared_cache_x86_64 to identify (default: the system's). --booted DIR reads the running system from DIR
+dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h to identify (default: the system's). --booted DIR reads the running system from DIR
 instead of / (tests)."""
 
 LIVE_CACHES = ('System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', 'System/Cryptexes/OS/System/Library/dyld',
@@ -239,10 +239,11 @@ def installed_identity(inst, system, booted, x86):
         raise Refused('cannot read the installed os_build (System/Library/CoreServices/SystemVersion.plist: %s)' % e)
     dirs = [x86] if x86 else [os.path.join(booted, d) for d in LIVE_CACHES]
     for d in dirs:
-        f = os.path.join(d, 'dyld_shared_cache_x86_64')
-        if os.path.isfile(f):
-            return build, cache_uuid(f)
-    raise Refused('no dyld_shared_cache_x86_64 found to identify the installed cache (%s); name it with --x86-cache DIR'
+        for name in ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h'):
+            f = os.path.join(d, name)
+            if os.path.isfile(f):
+                return build, cache_uuid(f)
+    raise Refused('no x86_64 or x86_64h dyld shared cache found to identify the installed cache (%s); name it with --x86-cache DIR'
                   % ', '.join(dirs))
 
 

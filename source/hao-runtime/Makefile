@@ -425,7 +425,7 @@ aot: all
 # The checks an x86_64 shared cache with prespecialized Swift metadata must pass before hao runs on it
 # (docs/swift-metadata.md): make catalog-gate CACHE=DIR [BASE_CACHE=DIR [ACCEPT_EDITS=RECIPE.json]] [UNITS=DIR]
 catalog-gate:
-	@test -n "$(CACHE)" || { echo 'catalog-gate: CACHE=dyld directory or dyld_shared_cache_x86_64 needed' >&2; exit 2; }
+	@test -n "$(CACHE)" || { echo 'catalog-gate: CACHE=dyld directory or x86_64/x86_64h cache file needed' >&2; exit 2; }
 	python3.14 -I -B tools/hao_catalog_gate.py "$(CACHE)" $(if $(BASE_CACHE),--base-cache "$(BASE_CACHE)") $(if $(UNITS),--units "$(UNITS)") $(if $(ACCEPT_EDITS),--accept-edits "$(ACCEPT_EDITS)")
 
 async-contract-test: all

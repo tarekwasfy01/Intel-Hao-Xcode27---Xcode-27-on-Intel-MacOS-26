@@ -65,7 +65,7 @@
 #   on a 27.x ROOT, where PID 1 needs the fix, and with --require-dyld-fix in
 #   any mode (the build then needs "fixed" or "not affected"); otherwise a
 #   warning.
-#   --x86-cache names the directory of the release's dyld_shared_cache_x86_64 (RosettaOS, or the
+#   --x86-cache names the directory of the release's dyld_shared_cache_x86_64 or _x86_64h (RosettaOS, or the
 #   OS cryptex): every stub links the program's dependencies that load natively (that cache's
 #   install names, or files under ROOT with an x86_64 slice; tools/hao-embed), so the images
 #   present at launch are the native program's. Default: the cache under ROOT;
@@ -299,9 +299,13 @@ if [ -n "$UNITS" ]; then
     # build's (or the _x86_64h cache's) library is never used
     UCACHE=$X86C
     for d in System/Library/dyld System/Cryptexes/OS/System/Library/dyld System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld; do
-        [ -n "$UCACHE" ] || { [ -f "$ROOT/$d/dyld_shared_cache_x86_64" ] && UCACHE=$ROOT/$d; }
+        [ -n "$UCACHE" ] || {
+            if [ -f "$ROOT/$d/dyld_shared_cache_x86_64" ] || [ -f "$ROOT/$d/dyld_shared_cache_x86_64h" ]; then
+                UCACHE=$ROOT/$d
+            fi
+        }
     done
-    [ -n "$UCACHE" ] || { echo "hao-image-payload: --units: no dyld_shared_cache_x86_64 under ROOT to check the units against (give --x86-cache)" >&2; exit 1; }
+    [ -n "$UCACHE" ] || { echo "hao-image-payload: --units: no x86_64 or x86_64h dyld cache under ROOT to check the units against (give --x86-cache)" >&2; exit 1; }
     if ! python3 -I "$H/tools/hao_ifunit.py" match "$OUT/root/usr/lib/hao/if" "$UCACHE" > "$OUT/units-match.txt"; then
         head -20 "$OUT/units-match.txt" >&2
         echo "hao-image-payload: interface units that name no library of $UCACHE (see $OUT/units-match.txt)" >&2

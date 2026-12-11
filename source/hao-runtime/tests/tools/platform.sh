@@ -25,7 +25,7 @@ EMBED=${EMBED:-$repo/tools/hao-embed}
 fails=0
 X86=${X86_CACHE:-}
 for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
+    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
 done
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }

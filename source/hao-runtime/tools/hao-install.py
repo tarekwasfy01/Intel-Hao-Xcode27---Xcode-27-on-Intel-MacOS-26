@@ -1103,10 +1103,11 @@ def system_identity(system, x86=None):
     build = os_build(system)
     dirs = [x86] if x86 else [os.path.join(system, d) for d in CACHE_DIRS]
     for d in dirs:
-        f = os.path.join(d, "dyld_shared_cache_x86_64")
-        if os.path.isfile(f):
-            return build, x86_cache_uuid(f)
-    raise Unsafe("no dyld_shared_cache_x86_64 in %s; name its directory with --x86-cache" % ", ".join(dirs))
+        for name in ("dyld_shared_cache_x86_64", "dyld_shared_cache_x86_64h"):
+            f = os.path.join(d, name)
+            if os.path.isfile(f):
+                return build, x86_cache_uuid(f)
+    raise Unsafe("no x86_64 or x86_64h dyld shared cache in %s; name its directory with --x86-cache" % ", ".join(dirs))
 
 
 def read_record(system):

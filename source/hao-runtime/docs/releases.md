@@ -126,9 +126,10 @@ descriptor against the input System's build and stages them beside
 
 A unit is used only for a loaded library with its UUID. `hao-image-payload
 --units` therefore fails if a unit names no image of the image's
-`dyld_shared_cache_x86_64` (`tools/hao_ifunit.py match UNITDIR CACHE`, which
-also checks an installed `/usr/lib/hao/if` copy against a cache). Units
-generated for another build, or for `dyld_shared_cache_x86_64h`, are refused.
+`dyld_shared_cache_x86_64` or `dyld_shared_cache_x86_64h` (`tools/hao_ifunit.py
+match UNITDIR CACHE`, which also checks an installed `/usr/lib/hao/if` copy
+against a cache). Both cache flavors are accepted, but units generated for
+another build or a different cache UUID are refused.
 
 ## Allowlist
 

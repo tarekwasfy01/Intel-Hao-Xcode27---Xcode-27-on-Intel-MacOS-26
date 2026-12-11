@@ -156,9 +156,11 @@ both ARM-only images and universal developer tools.
 
 The current `releases/prebuilt-tahoe.json` pins the native `x86_64h` cache
 UUID `196F330150DA380B8364BE52D4538D1B`. Cache discovery and the embedder
-accept either `x86_64` or `x86_64h`, and the embed phase can locally relink Hao
-skeletons against the selected host cache before changing Xcode. No Apple
-cache file is copied into the installer. This does **not** make the current
+accept either `x86_64` or `x86_64h`. The same two-name discovery is used by
+interface-unit validation, payload creation, live identity checks, and the
+release catalog gate. The embed phase can locally relink Hao skeletons against
+the selected host cache before changing Xcode. No Apple cache file is copied
+into the installer. This does **not** make the current
 runtime compatible with every cache: Hao also has compiled-in ABI tables tied
 to particular macOS/cache inputs. The release builder checks those tables
 before compiling or generating skeletons and exits if they do not match.

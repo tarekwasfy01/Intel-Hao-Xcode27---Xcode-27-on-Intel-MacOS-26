@@ -4,8 +4,8 @@
 The checks an x86_64 shared cache with prespecialized Swift metadata (a
 libswiftPrespecialized catalog) must pass before hao runs on it
 (docs/swift-metadata.md, "Requirements a cache with prespecialized metadata
-must meet"). CACHE is the main dyld_shared_cache_x86_64 file or its
-directory; subcaches are read next to it.
+must meet"). CACHE is the main dyld_shared_cache_x86_64 or
+dyld_shared_cache_x86_64h file or its directory; subcaches are read next to it.
 
 1. Optional witnesses (fails closed). Every prespecialized Optional in the
    catalog must use libswiftCore's generic Optional value witnesses, the ones
@@ -62,7 +62,7 @@ sys.path.insert(0, HERE)
 
 PRESPECIALIZED = '/usr/lib/libswiftPrespecialized.dylib'
 SWIFTCORE = '/usr/lib/swift/libswiftCore.dylib'
-X86_CACHE_FILE = 'dyld_shared_cache_x86_64'
+X86_CACHE_FILES = ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h')
 OPTIONAL_SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13)
 KIND_STRUCT, KIND_ENUM, KIND_OPTIONAL = 0x200, 0x201, 0x202
 KIND_NAMES = {0x200: 'struct', 0x201: 'enum', 0x202: 'optional', 0x300: 'foreign-class', 0x301: 'opaque',
@@ -141,7 +141,10 @@ class View:
 def open_cache(path):
     """View of the x86_64 shared cache at PATH (file or directory)"""
     import hao_macho
-    if os.path.isdir(path): path = os.path.join(path, X86_CACHE_FILE)
+    if os.path.isdir(path):
+        path = next((os.path.join(path, name) for name in X86_CACHE_FILES
+                     if os.path.isfile(os.path.join(path, name))),
+                    os.path.join(path, X86_CACHE_FILES[0]))
     try:
         c = hao_macho.Cache(path)
     except (OSError, ValueError) as e:

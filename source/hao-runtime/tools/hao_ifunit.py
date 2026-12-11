@@ -13,14 +13,15 @@ both enforce the same rules.
   hao_ifunit.py match UNITDIR CACHE  each unit in UNITDIR (the files named by 32 hex digits, as
                                     installed in /usr/lib/hao/if) against the images of the x86_64
                                     shared cache CACHE (the file, or its directory's
-                                    dyld_shared_cache_x86_64; refused unless it is an x86_64 cache,
+                                    dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h; refused unless it is an x86_64 cache,
                                     and only x86_64 images count); exit 1 if a unit names no image
                                     of it or is not valid under its name
 
 A unit is used only for a loaded library with its UUID, so a unit that names no image of the
 cache the target loads is never used, and that library's calls go unbound by it. The UUIDs differ
 between releases and between dyld_shared_cache_x86_64 and _x86_64h (Haswell and later), whose
-libraries are built separately.
+libraries are built separately. Either cache flavor can be discovered; units remain bound to the
+exact image UUIDs and are never interchangeable across caches.
 
 RECORDS.tsv, one exported symbol per line ('#' comments; '-' for an empty field):
   name     Mach-O symbol name with its leading '_'
@@ -296,14 +297,19 @@ def read(data, want_uuid=None, *, allow_legacy_code=False):
     return uuid.hex(), out
 
 
-X86_CACHE_FILE = 'dyld_shared_cache_x86_64'
+X86_CACHE_FILES = ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h')
 
 
 def match(unitdir, cache):
     """(cache uuid, {unit name: install path}, [(unit name, why)]) for the units in UNITDIR
     against the images of the x86_64 shared cache CACHE (file or directory)"""
     import hao_macho
-    path = os.path.join(cache, X86_CACHE_FILE) if os.path.isdir(cache) else cache
+    if os.path.isdir(cache):
+        path = next((os.path.join(cache, name) for name in X86_CACHE_FILES
+                     if os.path.isfile(os.path.join(cache, name))),
+                    os.path.join(cache, X86_CACHE_FILES[0]))
+    else:
+        path = cache
     try:
         c = hao_macho.Cache(path)
     except (OSError, ValueError) as e:

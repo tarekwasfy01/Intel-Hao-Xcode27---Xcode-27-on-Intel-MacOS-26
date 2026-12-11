@@ -67,7 +67,7 @@ dyld has initialised when libSystem starts (libsecinit sets up the app
 sandbox then, and grants launchservicesd only if CoreFoundation is among
 them) are the native program's. A dependency loads natively when, as
 src/runtime.c binds it, it is an install name of the target's x86_64 shared
-cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64;
+cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h;
 default with --stubs the one under --root, else this host's) or a file under
 ROOT with an x86_64 slice; an @rpath one resolves through the program's LC_RPATHs (which
 every stub carries). Not linked: arm64-only libraries (guest images), missing ones,

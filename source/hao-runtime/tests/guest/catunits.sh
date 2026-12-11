@@ -31,12 +31,14 @@ done
 mkdir emb
 python3 -I "$repo/tools/hao-embed" --host-test --stub "$B/hao-stub" -o emb catunits.arm64e >embed.log 2>&1
 CACHE=
-for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld/dyld_shared_cache_x86_64 \
-         /System/Library/dyld/dyld_shared_cache_x86_64 \
-         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64; do
-    [ -f "$c" ] && { CACHE=$c; break; }
+for d in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld \
+         /System/Library/dyld \
+         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld; do
+    for n in dyld_shared_cache_x86_64 dyld_shared_cache_x86_64h; do
+        [ -f "$d/$n" ] && { CACHE=$d/$n; break 2; }
+    done
 done
-[ -n "$CACHE" ] || { echo "catunits: no x86_64 shared cache on this host"; exit 1; }
+[ -n "$CACHE" ] || { echo "catunits: no x86_64/x86_64h shared cache on this host"; exit 1; }
 N=$(python3 -I - "$repo/tools" "$CACHE" "$here/catunits.tsv" "$OUT/if" <<'EOF'
 import os, subprocess, sys
 tools, cache, tsv, out = sys.argv[1:5]
