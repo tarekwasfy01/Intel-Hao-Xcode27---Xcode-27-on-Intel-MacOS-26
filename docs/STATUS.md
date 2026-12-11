@@ -54,6 +54,42 @@ source compilation or patch-application checks alone.
 
 ## Latest bounded build diagnosis (2026-12-11)
 
+### Native cache/table mismatch found
+
+The source-built Tahoe runtime compiles with the installer flags, but its
+cache-derived ABI tables do not match this host. `tools/hao_catalog_gate.py`
+against `/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64h`
+reported host cache UUID `196F330150DA380B8364BE52D4538D1B` and **16 of 16
+cache-bound tables made for other UUIDs** (`262FA161F25B34F2B18BC7ED4369D620`
+and `954AA5DE1C5D3D479921AF7AF681D333`). `generated.lock` identifies those
+tables as generated for macOS 27.2.1 / build 26B131, while the installer target
+is macOS 26.7.4 / build 25G424. The upstream architecture guide says the
+generators for compiled-in tables are not part of the repository. Do not
+publish or install the current source-built runtime as a Tahoe fix until those
+tables are regenerated and pass the cache gate.
+
+The pinned installer manifest still describes the older Beta 1 archive and
+patch digest. The vendored source pin is d25585f7d4ad1215953fc0ee2fe9876c339e5944
+with patch SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`;
+its current exact-flags runtime build is SHA-256
+`6dc12d9421f71d11db2b21bff42bb1cc98ac9e07fa4888e23f6c95e8012336c9`. These
+are source/build identities only, not a validated runtime release. The release
+builder now runs the cache gate before skeleton generation and stops early on
+this mismatch.
+
+The root AOT cache currently contains format 8 files; this source expects
+format 10. The newer runtime cannot use those old cache files, so it falls
+back to JIT until a matching runtime-bound cache is generated. This explains
+additional cold-start/build delay but does not, by itself, explain the
+CoreSimulator/Objective-C crash during iOS asset compilation.
+
+A source `make aot` run built the runtime but did not pass its AOT test target:
+the macOS host lacks GNU `timeout`, and a temporary local wrapper let the
+suite continue only far enough to encounter restricted `chmod`/set-ID cases,
+host-cache mismatch checks, and integration-sensitive expectations. Treat
+that run as blocked/inconclusive, not as a runtime test pass. The release
+builder's new cache gate is a separate, successful fail-fast check.
+
 The current-source local runtime was embedded into an isolated copy of Xcode;
 the installed Xcode and system frameworks were not changed. With providers both
 enabled and disabled, `actool --version` and asset-tag discovery exceeded a

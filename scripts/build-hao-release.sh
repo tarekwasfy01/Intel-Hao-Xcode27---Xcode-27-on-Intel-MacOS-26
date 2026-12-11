@@ -8,7 +8,7 @@ xcode=${XCODE_APP_PATH:-}
 vendored_source="${HAO_SOURCE_DIR:-"$root/source/hao-runtime"}"
 base_commit=$(tr -d '\r\n' < "$root/patches/hao-runtime/BASE_COMMIT")
 out=${HAO_RELEASE_STAGE:-"$root/dist/prebuilt-tahoe"}
-jobs=${JOBS:-$(/usr/sbin/sysctl -n hw.ncpu)}
+jobs=${JOBS:-$(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || /usr/bin/getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 
 [[ -f "$vendored_source/Makefile" && -f "$vendored_source/src/nullmoth_exports.c" ]] || {
     echo "Missing integrated Hao source: $vendored_source" >&2
@@ -20,6 +20,36 @@ work=$(mktemp -d "$root/.work/hao-source-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 /usr/bin/rsync -a --exclude=.git --exclude=/build --exclude=.DS_Store --exclude=__pycache__ \
     "$vendored_source/" "$work/"
+
+# The compiled-in ABI tables in Hao are generated against one exact native
+# dyld shared cache. Do this before compiling or generating Xcode skeletons:
+# a runtime that merely compiles against a different cache can still call
+# native Swift/Objective-C APIs with the wrong layouts.
+cache_input=${X86_CACHE_DIR:-}
+cache_file=$(/usr/bin/python3 - "$cache_input" <<'PY'
+import os,sys
+given=sys.argv[1]
+names=('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h')
+if given and os.path.isfile(given) and os.path.basename(given) in names:
+    print(os.path.realpath(given))
+    raise SystemExit
+dirs=(given,) if given else (
+    '/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
+    '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
+for d in dirs:
+    for name in names:
+        path=os.path.join(d,name)
+        if os.path.isfile(path):
+            print(os.path.realpath(path))
+            raise SystemExit
+PY
+)
+[[ -n "$cache_file" ]] || { echo "No target x86_64/x86_64h shared cache found." >&2; exit 69; }
+echo "Checking Hao's generated ABI tables against the selected host dyld cache: $cache_file"
+python3 "$vendored_source/tools/hao_catalog_gate.py" "$cache_file" || {
+    echo "Hao release blocked: regenerate every cache-bound ABI table for this exact host cache before building." >&2
+    exit 65
+}
 
 compat_flags=()
 if [[ "${HAO_ENABLE_XCODE27_IBTOOL_COMPAT:-YES}" == YES ]]; then
@@ -50,28 +80,8 @@ os_version=$(/usr/bin/sw_vers -productVersion)
 os_build=$(/usr/bin/sw_vers -buildVersion)
 xcode_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode/Contents/Info.plist")
 xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
-cache_input=${X86_CACHE_DIR:-}
-cache_file=$(/usr/bin/python3 - "$cache_input" <<'PY'
-import os,sys
-given=sys.argv[1]
-names=('dyld_shared_cache_x86_64','dyld_shared_cache_x86_64h')
-if given and os.path.isfile(given) and os.path.basename(given) in names:
-    print(os.path.realpath(given))
-    raise SystemExit
-dirs=(given,) if given else (
-    '/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld',
-    '/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', '/System/Library/dyld')
-for d in dirs:
-    for name in names:
-        path=os.path.join(d,name)
-        if os.path.isfile(path):
-            print(os.path.realpath(path))
-            raise SystemExit
-PY
-)
-[[ -n "$cache_file" ]] || { echo "No target x86_64/x86_64h shared cache found." >&2; exit 69; }
 cache_dir=$(dirname "$cache_file")
-cache_uuid=$(/usr/bin/python3 - "$out/tools" "$cache_file" <<'PY'
+cache_uuid=$(/usr/bin/python3 - "$vendored_source/tools" "$cache_file" <<'PY'
 import os,sys
 sys.path.insert(0,sys.argv[1])
 import hao_macho

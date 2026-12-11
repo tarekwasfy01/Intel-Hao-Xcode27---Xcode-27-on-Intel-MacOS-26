@@ -5,6 +5,37 @@ guessing from one screenshot. Most commands below are read-only. Running
 Xcode, `xcodebuild`, `xcrun`, or a simulator can have side effects and should
 be treated as a separate test action.
 
+## 0. Check runtime tables before spending time on a build
+
+Hao's compiled-in ABI tables are bound to an exact native dyld cache UUID.
+Run the upstream catalog gate against the cache selected for the target before
+building or publishing a runtime:
+
+```sh
+python3 source/hao-runtime/tools/hao_catalog_gate.py \
+  /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64h
+```
+
+The host-specific build script runs this automatically before it generates
+Xcode skeletons. A nonzero result means the runtime is not validated for that
+host; do not bypass the gate by editing `generated.lock` or changing only the
+cache UUID. The upstream source documents that generators for the compiled-in
+tables are not included. Regeneration needs the real generator process and
+matching Apple cache inputs, followed by this gate.
+
+For the maintainer host at macOS 26.7.4 / 25G424, the native cache UUID is
+`196F330150DA380B8364BE52D4538D1B`. The current vendored source has 16
+cache-bound tables tied to other UUIDs, including `262FA161F25B34F2B18BC7ED4369D620`
+(macOS 27.2.1 / 26B131). The source compiles, but this mismatch blocks a valid
+Tahoe runtime candidate.
+
+Also compare AOT format versions when investigating long cold builds. The
+current source expects format 10; the root-owned cache files left by the
+previous installed runtime are format 8. Old files are rejected and JIT is
+used until caches are regenerated for the embedded runtime. Do not edit AOT
+headers or make an old cache appear current; AOT code is runtime- and
+image-bound.
+
 ## 1. Record the test identity
 
 Set paths for the instance actually being tested. Do not assume `/Applications/Xcode.app`
