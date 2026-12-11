@@ -4,7 +4,7 @@ An experimental, source-available project for launching **Xcode 27.2 (27B52)** o
 
 ## Current state
 
-The installer has reached and launched Xcode's project UI on the maintainer's Intel Mac. Xcode's own System Components installation succeeded once. A repository SwiftUI fixture now builds for both the generic iOS device SDK and the iOS Simulator SDK through Hao, including Swift macros and asset catalogs. A separate isolated test successfully embedded a self-contained Swift plug-in server using Apple's native Intel Command Line Tools linker.
+The installer has reached and launched Xcode's project UI on the maintainer's Intel Mac. Xcode's own System Components installation succeeded once. A repository SwiftUI fixture passed iOS device and Simulator SDK builds in an earlier run, and a separate isolated test embedded a self-contained Swift plug-in server using Apple's native Intel Command Line Tools linker. These older fixture results are not reproducible with the current source-built runtime: recent bounded storyboard and project probes timed out. No current real-project build pass is established.
 
 The Xcode 27 simulator runtime is **not** working: iOS 26.5 remained at Preparing/Installing, and iOS 27.2 appeared Unavailable. Settings have opened in an earlier run but later crashed again. These are unresolved; an SDK build does not install or boot a simulator. See the [acceptance matrix](docs/STATUS.md) and [test evidence](docs/DIAGNOSTICS.md).
 
@@ -57,4 +57,4 @@ Start with [the build guide](docs/BUILDING-INSTALLER.md). It documents the pinne
 
 ## Release policy
 
-Alpha 17 is an experimental release and contains the older Hao runtime, so it does not include the iOS build compatibility fix. Beta 1 used the separately published `hao-v0.2.0-beta1-runtime` and passed signing/notarization, but a crash in its update-version parser prevents launch; do not use it. Beta 2 fixes the parser and adds a runtime-prerelease updater that detects replaced assets under the same tag. Beta 2 still requires build and runtime-update smoke validation before distribution. Neither installer release establishes that the iOS Simulator runtime installs or boots; consult the status matrix before relying on those features.
+Alpha 17 is an experimental release and contains the older Hao runtime. Beta 1 used the separately published `hao-v0.2.0-beta1-runtime` and must not be used because its update-version parser crashed. Beta 2 fixes that parser and adds a runtime-prerelease updater that detects replaced assets under the same tag. The current source-built Hao runtime has not passed the recent bounded storyboard and project-build probes, so the GitHub runtime asset has not been refreshed. Neither installer release establishes that the iOS Simulator runtime installs or boots; consult the status matrix before relying on those features.

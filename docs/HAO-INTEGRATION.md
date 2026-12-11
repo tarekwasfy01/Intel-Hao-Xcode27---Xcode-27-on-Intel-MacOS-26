@@ -9,7 +9,7 @@ in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md#2-what-the-runtime-does) and its
 ## Source and provenance
 
 The complete source used by the Hao build is in `source/hao-runtime/`.
-The vendored source now tracks upstream commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`, with the project integration applied in place. The reproducible local delta is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `b02179952559c7faf7ce27c3ceab100c4fd3778e19dabfea5248fd9bc2f548b1`). The source compiled successfully with the project’s Tahoe/Xcode 27 build flags. This source refresh does not replace the already published prebuilt payload; `releases/prebuilt-tahoe.json` remains pinned to the older runtime until a new payload is built and released. The upstream license and notice remain beside the source.
+The vendored source records upstream commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`, with the project integration applied in place. The integration patch is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `556bdf33f5670a52d6637750e649d40c99e62a81f7a101e40635ffe766b99cfc`). Reapplying it to the pinned commit has not been validated because that commit is not available in the local Git object store; the complete integrated source tree is the buildable source of truth. It compiles with the project's Tahoe/Xcode 27 flags, but the latest bounded `ibtoold` and project probes timed out; this runtime is not ready to replace the published payload. The upstream license and notice remain beside the source.
 
 ## Key boundaries
 

@@ -407,6 +407,9 @@ uint64_t hao_dsc_selector_base(void);
 extern uint64_t hao_dsc_sel_lo, hao_dsc_sel_span, hao_dsc_sels_mapped;
 uint64_t hao_dsc_sel_map(uint64_t x1);
 const char *hao_dsc_method_encoding(const char *path, const char *cls, bool meta, const char *selector, const char *symbol);
+/* Resolve data-only exports from the ARM shared cache when no native host
+ * slice exists (never dlopen a second copy of runtime-owned data). */
+bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address);
 uint64_t hao_dsc_load_ptr(uint64_t a);
 bool hao_dsc_foreign(uint64_t a);
 void hao_dsc_writable(uint64_t a, uint64_t n);

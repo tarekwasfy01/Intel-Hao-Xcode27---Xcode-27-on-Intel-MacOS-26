@@ -1222,6 +1222,28 @@ static void make_plan(hao_plan *p, uint64_t native, const char *gname, const hao
  * Swift async narrow result). */
 static int table_type(const char *gname, char *kind, const char **enc)
 {
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+    /* JavaScriptCore's non-trivial Expected/RetainPtr returns use AAPCS64 x8
+     * and SysV's hidden first argument. These three exact imports are reached
+     * by ibtoold's WebKitLegacy schema initialization. Preserve the observed
+     * 24-byte result area so the signature bridge shifts `self` to x86_64's
+     * correct register and writes the result to the guest x8 buffer. */
+    static const struct { const char *name, *encoding; } ibtool_jsc_signatures[] = {
+        {"__ZN3WTF10StringImpl28createWithoutCopyingNonEmptyENSt3__14spanIKhLm18446744073709551615EEE", "{?=QQQ}{?=^cQ}"},
+        {"__ZN3WTF10StringImpl14createNSStringEv", "{?=QQQ}^v"},
+        {"__ZN3WTF10StringImpl14createCFStringEv", "{?=QQQ}^v"},
+    };
+    if (!strcmp(getprogname(), "ibtoold")) {
+        for (size_t i = 0; i < sizeof ibtool_jsc_signatures / sizeof ibtool_jsc_signatures[0]; i++) {
+            if (!strcmp(gname, ibtool_jsc_signatures[i].name)) {
+                *kind = 'A';
+                *enc = ibtool_jsc_signatures[i].encoding;
+                if (hao_verbose) fprintf(stderr, "hao: ibtoold: using signature bridge for %s\n", gname);
+                return HAO_BRS_SIGDB;
+            }
+        }
+    }
+#endif
     int src = hao_tables_plan(gname, kind, enc);
     if (src) return src;
     char sk = hao_swift_async_result_kind(gname);
@@ -2031,14 +2053,13 @@ const char *hao_not_host_code(uint64_t pc)
     __atomic_fetch_add(ie >= 0 ? &st_host_by_image : &st_host_by_kernel, 1, __ATOMIC_RELAXED);
     if (ie == 1) return NULL;
     if (ie == 0) return "the target is not executable host memory (guest code outside a loaded image, such as arm64 generated at run time, or data)";
-    /* The leaf entry: the shared cache is a submap whose outer entry reads r--.
-     * Permissions need no per-page statistics from the full region query. */
-    vm_region_submap_short_info_data_64_t info;
+    /* the leaf entry: the shared cache is a submap whose outer entry reads r-- */
+    vm_region_submap_info_data_64_t info;
     natural_t depth = 0;
     for (;;) {
         mach_vm_address_t a = pc;
         mach_vm_size_t size = 0;
-        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
         kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &cnt);
         if (kr != KERN_SUCCESS || a > pc) return "nothing is mapped at the target";
         if (!info.is_submap || depth >= 8) break;

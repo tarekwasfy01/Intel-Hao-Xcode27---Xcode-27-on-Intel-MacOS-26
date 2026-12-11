@@ -22,8 +22,9 @@ def main():
     parser.add_argument("--without-providers", action="store_true", help="compare Hao with NullMoth providers disabled")
     parser.add_argument("--only", action="append", help="run only the named probe (may be repeated)")
     parser.add_argument("--storyboard", type=Path, help="compile this storyboard instead of the bundled minimal fixture")
+    parser.add_argument("--asset-catalog", type=Path, help="probe a real project's asset catalog instead of the bundled minimal fixture")
     parser.add_argument("--include-project-build", action="store_true", help="also build the repository's minimal macOS app with xcodebuild")
-    parser.add_argument("--include-ios-asset-compile", action="store_true", help="compile the fixture asset catalog for generic iOS and verify Assets.car")
+    parser.add_argument("--include-ios-asset-compile", action="store_true", help="compile the selected asset catalog for generic iOS and verify Assets.car")
     parser.add_argument("--project-build-timeout", type=int, default=90, help="seconds allowed for the full app build")
     parser.add_argument("--configuration", choices=("Debug", "Release"), default="Debug", help="configuration for the fixture app build")
     args = parser.parse_args()
@@ -49,10 +50,18 @@ def main():
     tools = developer / "usr/bin"
     sdk = developer / "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
     out = Path(tempfile.mkdtemp(prefix="xcode27-tools-"))
-    assets = out / "Assets.xcassets"
-    shutil.copytree(root / "source/hao-runtime/tests/xcode-fixtures/Demo/Assets.xcassets", assets)
+    if args.asset_catalog:
+        assets = args.asset_catalog.resolve(strict=True)
+    else:
+        assets = out / "Assets.xcassets"
+        shutil.copytree(root / "source/hao-runtime/tests/xcode-fixtures/Demo/Assets.xcassets", assets)
     env = dict(os.environ, DEVELOPER_DIR=str(developer), HAO_GUEST_ROOT=guest)
     env["DYLD_INSERT_LIBRARIES"] = str(runtime)
+    # The release runtime compiles the Xcode 27 ibtoold compatibility bridge
+    # behind this process-scoped runtime gate. Keep the smoke environment
+    # aligned with the installer's launcher; without it, the bridge is never
+    # exercised and actool/ibtoold results are not representative.
+    env["HAO_XCODE27_IBTOOL_COMPAT"] = "1"
     env["HAO_NULLMOTH_CACHE"] = str(Path.home() / "Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache")
     env["HAO_NULLMOTH_ENABLE_PROVIDERS"] = "0" if args.without_providers else "1"
     env["HAO_NULLMOTH_PREFER_PROVIDER"] = env["HAO_NULLMOTH_ENABLE_PROVIDERS"]
@@ -99,6 +108,7 @@ def main():
         ("altool-find", [tools / "xcodebuild", "-sdk", sdk, "-find", "altool"], env, False),
         ("actool-version-configured", [tools / "actool", "--version", "--output-format", "xml1"], env, True),
         ("actool-version-clean-env", [tools / "actool", "--version", "--output-format", "xml1"], clean_env, True),
+        ("actool-tags-configured", [tools / "actool", "--print-asset-tag-combinations", "--output-format", "xml1", assets], env, True),
         ("actool-tags-clean-env", [tools / "actool", "--print-asset-tag-combinations", "--output-format", "xml1", assets], clean_env, True),
     ]
     if args.include_ios_asset_compile:
@@ -135,7 +145,10 @@ def main():
             parser.error("unknown probe name(s): " + ", ".join(sorted(unknown)))
         probes = [item for item in probes if item[0] in args.only]
     failed = False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+    # Xcode tools share the ibtoold daemon and related per-user services.
+    # Serial probes avoid manufacturing contention that does not occur in
+    # the user's intended one-command workflow and make failures attributable.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         futures = [executor.submit(probe, *item) for item in probes]
         for future in concurrent.futures.as_completed(futures):
             name, result, ok = future.result()

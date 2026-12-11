@@ -125,7 +125,9 @@ else
     python3 "$out/tools/hao-embed" --translate --x86-cache "$cache_file" --out "$tmp_main" --stub "$out/bin/hao-stub" \
         --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
     rm -f "$tmp_main"
-    python3 "$out/tools/hao-embed" --x86-cache "$cache_file" --scan "$xcode" > "$out/tmp/programs.absolute.txt"
+    # --scan ROOT is a dedicated listing mode, not the normal --stubs mode;
+    # it intentionally takes no --x86-cache argument.
+    python3 "$out/tools/hao-embed" --scan "$xcode" > "$out/tmp/programs.absolute.txt"
     "$root/scripts/list-xcode-universal-tools.sh" "$xcode" >> "$out/tmp/programs.absolute.txt"
     python3 - "$out/tools/hao-embed" "$out/bin/hao-stub" "$out/skeletons" "$out/tmp" "$out/tmp/programs.absolute.txt" "$xcode" "$root/scripts/list-xcode-universal-tools.sh" "$cache_file" <<'PY'
 import os, subprocess, sys

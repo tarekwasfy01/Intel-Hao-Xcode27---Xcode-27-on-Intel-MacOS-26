@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-09. This page summarizes verified results for the current Intel/Tahoe experiment. The detailed design and evidence are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md).
+Last updated: 2026-12-11. This page summarizes verified results for the current Intel/Tahoe experiment. The detailed design and evidence are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md).
 
 ## Target identity
 
@@ -18,18 +18,65 @@ Last updated: 2026-12-09. This page summarizes verified results for the current 
 | Host preflight | PASS on the maintainer Intel Mac at 26.7.4 / 25G424 | Other Intel models/builds require validation |
 | Xcode GUI | PASS: Xcode reached the project chooser and an opened project through the Hao launcher | Settings later crashed; GUI stability is unresolved |
 | Xcode System Components | PASS once through Xcode's own UI | Not a repeated clean-host acceptance test |
-| iOS SDK builds | PASS for the repository `HaoStress` SwiftUI fixture on `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | Compiles and links SDK products; no simulator runtime was installed or booted; not proof every project builds |
+| iOS SDK builds | A historical `HaoStress` fixture build passed for `iphoneos` and `iphonesimulator`, Debug, arm64, unsigned | It is not currently reproducible with the source-built runtime; `actool`/`ibtoold` and minimal project probes have timed out. No current real-project build pass is established |
 | Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
 | Hao runtime in Alpha 17 | The published Alpha 17 manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
-| Beta 1 Hao runtime candidate | Prerelease `hao-v0.2.0-beta1-runtime` contains the iOS-build runtime; `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `features.xcode27_ibtoold_compat=true` | Passed isolated device and simulator SDK fixture builds; installer Beta 2 updater now discovers compatible prerelease assets, but its user-facing end-to-end install still needs validation |
+| Beta 1 Hao runtime candidate | Latest compatible prerelease asset `Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1.tar.gz`, SHA-256 `3c365de27ba62a1b953103fdba9479bce46f5679220eb1b20cf3cecd3f1e45ac`; embedded `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `xcode27_ibtoold_compat=true` | Historical SDK fixture builds passed; bounded tests on real ChemSplash and PyManager catalogs and a ChemSplash device build timed out at actool/ibtoold startup. Do not claim real-project build support yet |
+| Current-source runtime build | `DDF1CA04-6B81-3C8F-9992-FA91CE9BE4D5` (x86_64), SHA-256 `3df915ac81307acf18f8d1f1191779c486d1a13ae33d43ddcf7ecb166e0e2570`; source build is up to date | Isolated storyboard compile timed out at 20s; minimal macOS storyboard app build timed out at 45s. Not release-ready; no archive promoted |
 | Resume runtime replacement | Beta 1 source detects a runtime hash mismatch and restores pristine Xcode from the cached Apple XIP before embedding the pinned runtime | Requires Xcode to be closed; not yet confirmed on a second Mac |
 | Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Beta 2 is published as the latest installer release; verify updater behavior against live assets on another Mac |
 | Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
 | Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Notarization did not catch the update-checker crash |
 | x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
-| Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable | Excluded from alpha claims |
+| Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable. Host frameworks contain Intel slices and the user CoreSimulatorService re-registered at 1051.54, but live device profiles lack fields present in all 124 eligible Xcode 26.5 donor profiles and the Xcode 27 wrapper still expects 1174.21. `simdiskimaged` is active but simulator discovery still fails | Excluded from alpha claims; profile and wrapper repair plus post-repair iOS build remain unverified |
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
 | Second-Mac installation | PASS: user confirmed the Alpha17 preview3 installer completed successfully on the other Mac | User-reported acceptance; no detailed second-host diagnostics supplied |
+
+## Latest bounded build diagnosis (2026-12-11)
+
+The current-source local runtime was embedded into an isolated copy of Xcode;
+the installed Xcode and system frameworks were not changed. With providers both
+enabled and disabled, `actool --version` and asset-tag discovery exceeded a
+20-second limit. Running `actool` without Hao exited immediately because
+Xcode's ARM-only `CoreThemeDefinition` is unavailable to a native Intel
+process. A direct Hao-loaded `clang -v -E -dM` invocation completed in 2.3
+seconds, while a bounded minimal macOS `xcodebuild` stopped after external-tool
+discovery and timed out at 35 seconds. Its log reported CoreSimulatorService
+connections refused and simulator discovery disabled. These results narrow
+the problem to the Xcode/Hao tool-service path, but do not yet identify a safe
+runtime fix or establish that CoreSimulator is the only cause.
+
+The runtime updater's local `PREPARE_ONLY` path accepted the staged candidate
+archive and generated a compatible selected manifest after checking its
+GitHub-style SHA-256, archive paths and pinned target/Xcode/cache identities.
+This verifies the updater's local preparation logic only: no GitHub asset was
+published, no live GitHub release-selection check was performed, and the
+candidate was not installed into the user's Xcode.
+
+The latest source build was already up to date. Its embedded runtime identity
+and checksum are listed in the acceptance matrix. In a separate bounded run,
+the isolated Xcode candidate timed out during storyboard compilation at 20
+seconds and a minimal macOS project build at 45 seconds. The project log shows
+the still-missing legacy device-profile fields and then stalls at `ibtool
+--version`. These outcomes mean neither the current source runtime nor its
+installer archive is ready to replace the GitHub prerelease asset. See the
+dated evidence and exact repair state in [DIAGNOSTICS](DIAGNOSTICS.md).
+
+## Follow-up runtime check (2026-12-11)
+
+The upstream source refresh dropped the three `ibtoold` JavaScriptCore
+signature bridge entries; they are restored in the working tree and the
+runtime builds. The exact JSC cache callback still fails at the native/guest
+bridge boundary. An experimental no-op was removed because it moved the
+storyboard crash into native `libobjc` initialization. Restoring the former
+full Mach-VM region query did not resolve the refusal.
+
+There is a recorded earlier `HaoStress` Simulator SDK build pass in
+`.work/ios-build-simulator-sdk.log`, but it is not reproducible with the
+archived runtime today: storyboard, asset-tag, and direct iPhoneOS asset
+probes time out. Current logs show CoreSimulatorService XPC failures and an
+unavailable `simdiskimaged`. The candidate is not verified for full builds and
+must not be published as a replacement runtime.
 
 ## Alpha17 preview3 installed release
 

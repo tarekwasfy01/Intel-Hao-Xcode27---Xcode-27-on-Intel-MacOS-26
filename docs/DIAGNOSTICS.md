@@ -311,10 +311,14 @@ a Hao x86_64 entry point.
 The rejected address was identified as JavaScriptCore's optional
 `JITOperationList::populateDisassemblyLabelsInEmbedder` callback. The pinned
 ARM cache exports it, while the paired Intel cache lacks that export. The
-Xcode-specific Hao build can supply an empty implementation for this debug
-label callback when the native lookup fails. It is scoped to `ibtoold`,
-the pinned ARM cache UUID, the exact library and the exact symbol. It
-does not change JIT validation or redirect other unresolved functions.
+Earlier project notes described an empty fallback implementation for this
+debug-label callback. A source audit after the upstream refresh found that no
+such fallback exists in the current resolver. Do not treat the callback as
+implemented or claim it is covered by the current runtime. The three signature
+bridges below are present. A later source addition now recognizes the exact
+pinned JSC callback and routes it to a no-op; smoke testing confirms that
+route is reached, but a separate direct Objective-C `+initialize` call still
+reaches the original ARM address.
 
 `scripts/build-hao-release.sh` enables this compatibility code by default.
 Set `HAO_ENABLE_XCODE27_IBTOOL_COMPAT=NO` only to produce a comparison build.
@@ -350,6 +354,87 @@ Pass `--storyboard /path/to/MainMenu.storyboard` to exercise a real input.
 Both the bundled fixture and PyManager's macOS `MainMenu.storyboard` passed
 against the rebuilt candidate runtime and emitted the expected `.nib` files
 and `Info.plist`.
+
+#### Follow-up diagnosis (2026-12-11)
+
+After updating vendored Hao to upstream, source inspection found that the
+`HAO_XCODE27_IBTOOL_COMPAT` build flag remained enabled while its three
+JavaScriptCore signature-table entries had been removed. Restoring those
+entries makes the candidate build compile and logs confirm that `ibtoold`
+selects the `createNSString` and `createWithoutCopyingNonEmpty` bridges.
+The exact cache export is
+`JSC::JITOperationList::populateDisassemblyLabelsInEmbedder`. The direct
+guest-cache callback still fails at the native/guest bridge boundary. An
+experimental process-scoped no-op was removed after it only moved the
+storyboard failure to SIGBUS in native `libobjc` during `+initialize`.
+Restoring the pre-refresh full Mach-VM region query did not fix the refusal.
+Setting `JSC_useJIT=false` also did not prevent the failure.
+
+A prior log, `.work/ios-build-simulator-sdk.log`, records a complete
+`HaoStress` iOS Simulator SDK build ending in `BUILD SUCCEEDED`; it used the
+isolated Xcode copy and earlier fixed runtime artifacts. Retesting that
+archived runtime on 2026-12-11 did not reproduce the result: the storyboard
+probe timed out and the repeated iOS Simulator build stalled at
+`actool --print-asset-tag-combinations`. Direct iPhoneOS asset compilation
+also timed out. Current tool logs report invalid CoreSimulatorService XPC
+connections and unavailable `simdiskimaged`. This is a plausible contributor
+to the current asset-tool stall, but does not explain the separate JSC bridge
+refusal. No complete current-source build is verified; do not publish this
+runtime as a replacement.
+
+An additional 2026-12-11 reproduction temporarily placed archived runtime
+`F6D33E18-49A6-395C-8321-7852D98608F6` in the isolated Xcode copy and reran
+the same `HaoStress` Simulator SDK build. It again stopped at
+`actool --print-asset-tag-combinations` and was interrupted at the 90-second
+bound. The candidate bundle's original runtime was restored afterward; the
+installed Xcode was not modified.
+
+The user subsequently applied the reversible repair using Xcode 26.5 build
+24943. Live `lipo` checks now show `x86_64 arm64e` for CoreSimulator,
+CoreDevice, CoreDeviceUtilities, ROCKit and the CoreSimulatorService, and
+`x86_64 arm64 arm64e` for DVTDownloads. The user removed the stale user
+launchd registration with `sudo launchctl bootout
+user/501/com.apple.CoreSimulator.CoreSimulatorService`. After that, the user
+service re-registered as 1051.54, matching the repaired host `simctl`, but
+`simctl list runtimes` still fails with an invalid CoreSimulatorService XPC
+connection, missing device-type main-screen keys, and an unavailable
+`simdiskimaged` connection. The system `simdiskimaged` job remains running
+after the framework replacement. The Intel slices and user-service version
+are verified; simulator-service startup is not yet healthy, so no post-repair
+iOS build result is claimed.
+
+Further inspection of Xcode 26.5's local System Resources payload found 124
+eligible device profiles containing the legacy `mainScreenWidth/Height`,
+scale and DPI fields required by the 1051.54 host framework. All 124 names
+exist in the live profile directory, but none of those current files contain
+the required fields, indicating that the earlier profile overlay is no
+longer active. The Xcode 27 `simctl` wrapper also currently expects 1174.21
+while the active host framework is 1051.54; invoking it can trigger
+`xcodebuild -runFirstLaunch`, which risks replacing the local host overlay.
+The pending local repair reruns profile installation and aligns the wrapper
+version before another simulator test.
+
+After the user installed the Xcode 26.5 host frameworks on 2026-12-11, the
+combined profile and wrapper repair had not yet run. A read-only check still
+found zero live device profiles with the five legacy screen keys, and the
+Xcode 27 `simctl` wrapper still expected 1174.21. The user had booted out the
+per-user CoreSimulatorService, but launchd started it again at 1051.54; the
+system `simdiskimaged` job also remained active. Do not copy profiles or edit
+wrappers while those consumers are running. The next local repair must first
+quiesce both services, then install the 124 donor profiles and align wrappers;
+verify the actual files and service versions before an SDK build retry.
+
+The current source-built runtime is `DDF1CA04-6B81-3C8F-9992-FA91CE9BE4D5`
+(x86_64), SHA-256
+`3df915ac81307acf18f8d1f1191779c486d1a13ae33d43ddcf7ecb166e0e2570`. The
+source build is up to date, but this runtime is not release-ready: with it in
+the isolated Xcode candidate, `ibtoold --compile` timed out at 20 seconds and
+a minimal macOS storyboard project build timed out at 45 seconds. The latter
+log emitted CoreSimulator profile errors because the live profiles lack the
+required screen keys, then stalled at `ibtool --version`. The storyboard
+timeout has no demonstrated connection to those profile errors, so both
+runtime/tool compatibility and the simulator host repair remain open. No
+runtime archive was promoted or published from this run.
 
 A first full-project attempt used the repository's iOS-only fixture with
 `ARCHS=x86_64`, which Xcode 27 rejects for iOS. The follow-up PyManager macOS
@@ -563,3 +648,128 @@ wrapper selects its default Xcode path. The installed Xcode bundle was not
 modified by these tests. The iOS Debug fixture passes; Release/archive signing,
 PyManager's actual iOS scheme, simulator runtime installation, and simulator
 boot are not yet verified.
+
+### Real-project retest with the verified GitHub runtime (2026-12-09)
+
+The current compatible GitHub prerelease was checked through its published
+asset digest before testing:
+
+- Asset: `Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1.tar.gz`
+- Archive SHA-256: `3c365de27ba62a1b953103fdba9479bce46f5679220eb1b20cf3cecd3f1e45ac`
+- Embedded `libhao.dylib` SHA-256: `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`
+- Manifest target: Intel x86_64, macOS 26.7.4 build 25G424, Xcode 27.2 build
+  25400.63.5, with `xcode27_ibtoold_compat=true`.
+
+The runtime was copied only into the existing ignored `.work/ibtool-candidate`
+Xcode test bundle; `/Applications/Xcode-27.2.0.app` and system frameworks
+were not modified. The exact runtime was exercised through the test bundle's
+embedded `@loader_path` dependency. Supplying only `DYLD_INSERT_LIBRARIES`
+does not replace this dependency and is not a valid runtime-update test.
+
+Bounded results:
+
+- A real unsigned generic-iOS ChemSplash build via `scripts/xcodebuild-hao.sh`
+  reached `actool --print-asset-tag-combinations` and timed out at 90 seconds.
+- Direct `actool` version, ChemSplash and PyManager asset-tag queries, a real
+  ChemSplash LaunchScreen storyboard compile through `ibtool`, and a direct
+  ChemSplash iOS `Assets.car` compile each timed out at 15–45 seconds.
+- The logs contain CoreSimulatorService connection failures, an unavailable
+  `simdiskimaged`, and report-only Hao Swift representation audits. No
+  successful real-project iOS build or Assets.car result is claimed.
+- On this Intel host the system
+  `/Library/Developer/PrivateFrameworks/CoreSimulator.framework/.../com.apple.CoreSimulator.CoreSimulatorService`
+  executable is arm64e-only, and launchd reports the CoreSimulator and
+  simdiskimaged services as unavailable. This is a strong host-side lead for
+  the hang, but the evidence does not prove it is the only cause.
+
+Source comparison also found that the latest vendored upstream refresh left
+`hao_dsc_data_symbol` in `dsc.c` but removed its declaration and its narrow
+`_objc_debug_tag60_permutations` import-resolution call site. The published
+Beta 1 binary still contains that resolver. The Xcode/Tahoe source now restores
+the exact `/usr/lib/libobjc.A.dylib` shared-cache lookup so a future rebuilt
+runtime retains the behavior. A local candidate runtime compiled with the
+release build flags; its `libhao.dylib` SHA-256 is
+`b249e39009a31f590c844e96e7a04dab45c6cf6519d806d35407ca6cb8210213`.
+That source fix does not clear the CoreSimulator-related tool timeouts.
+
+The smoke harness now accepts `--asset-catalog` for real project catalogs and
+runs probes serially to avoid sharing the `ibtoold` daemon concurrently. For
+example, use `--asset-catalog /path/to/Assets.xcassets --include-ios-asset-compile`
+with an isolated Xcode bundle whose embedded Hao runtime is the candidate
+being tested.
+
+### Current-source runtime package candidate (2026-12-09)
+
+A local replacement-runtime candidate was built from the vendored Hao source
+after restoring the ARM-only `_objc_debug_tag60_permutations` shared-cache
+resolver and fixing exact-file dyld-cache selection in `hao-embed`. The release
+builder also no longer passes `--x86-cache` to `hao-embed --scan`, which is a
+separate listing mode. The local archive is:
+
+- `dist/Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1-fixed-local.tar.gz`
+- Archive SHA-256: `bdaa1c99a9acd7e941639ba2cc5fb0c53c35a61ae1423b0a38bacf6025d27eeb`
+- `libhao.dylib` SHA-256: `8be4f55de322175323863d2080d6946e09ad470f78d4ca51ee26d54b47f37678`
+- Target profile: macOS 26.7.4 / 25G424, Xcode 27.2 / 25400.63.5,
+  x86_64h cache UUID `196F330150DA380B8364BE52D4538D1B`.
+
+Its 16 skeleton pairs cover the exact 16 paths reported by this Xcode's
+pre-embed coverage pass. `scripts/embed-xcode.sh` completed against an isolated
+Xcode copy using the staged payload, embedding Xcode, 15 universal developer
+tool executables, and confirming the Swift plug-in server was already
+self-contained. A test-only local manifest and the normal
+`fetch-prebuilt-hao.sh` extraction/manifest validation path also passed. The
+incremental source patch was applied to clean tracked-source copies and
+reproduced the vendored files byte-for-byte.
+
+This verifies the local installer embedding and runtime-payload replacement
+mechanics, not the iOS build outcome. With the new runtime in the isolated
+candidate, `xcodebuild -version` passed, but real-project `actool --version`,
+ChemSplash asset-tag discovery, and the ChemSplash LaunchScreen storyboard
+compile each timed out at 20 seconds. CoreSimulatorService/simdiskimaged
+remained unavailable. No real-project iOS build pass is established, so this
+archive remains `staged`, is not yet a publishable GitHub runtime asset, and
+has not replaced the published Beta 1 asset.
+
+#### Follow-up bounded probes (2026-12-09)
+
+The candidate was retested with the serial smoke harness and the same isolated
+Xcode bundle:
+
+- `actool --version --output-format xml1` timed out at 20 seconds with normal
+  Hao providers enabled and also with `HAO_NULLMOTH_ENABLE_PROVIDERS=0`.
+- `actool --print-asset-tag-combinations` against the small fixture catalog
+  also timed out at 20 seconds. Without Hao injection, `actool` exited with
+  status `-6` because dyld could not load Xcode's ARM-only
+  `CoreThemeDefinition.framework` on Intel.
+- The stderr captured during the bounded Hao probes contains some report-only
+  WebKit selector and VFX Swift-metadata diagnostics, but no success output;
+  these warnings alone do not identify the blocking call.
+- A separate direct `clang -v -E -dM` probe using the same Hao runtime and
+  Xcode 27.2 SDK returned exit 0 in about 2.3 seconds. The minimal macOS
+  `xcodebuild` fixture nevertheless timed out at 35 seconds after its
+  `ExecuteExternalTool ... clang` discovery stage. Its logs report that
+  CoreSimulatorService connections were refused and simulator discovery was
+  disabled. The system `CoreSimulator` and `simctl` binaries inspected on this
+  host are arm64e-only.
+- With the staged archive copied into a temporary local cache,
+  `install-runtime-update.sh` completed successfully in
+  `INTEL_HAO_RUNTIME_PREPARE_ONLY=YES` mode. It wrote a selected manifest with
+  the pinned host, Xcode, x86_64h cache and arm64e guest-cache identities and
+  53 inventoried payload files. This did not call GitHub, perform a live
+  prerelease selection, install the runtime or alter Xcode.
+- As a regression comparison, the earlier `iosbuild-alpha17` runtime
+  (`libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`)
+  was temporarily swapped into the same isolated Xcode candidate, then
+  restored. Its fixture asset-tag query also timed out at 20 seconds, with no
+  stderr output. This comparison does not reproduce the earlier successful
+  run's complete environment or AOT state, so it cannot establish that the
+  old runtime is broken or exonerate the new source.
+
+The combined evidence verifies that the installer can parse and prepare this
+runtime-only archive locally, but does not yet verify a GitHub asset swap on a
+second Mac or a successful Xcode build with the candidate. Keep the candidate
+staged and do not describe the iOS build failure as fixed. The direct compiler
+probe passing while `xcodebuild` and `actool` hang means the next useful
+diagnostic should trace the xcodebuild-to-tool/service handoff, including the
+CoreSimulator XPC dependency, rather than changing the translator based only
+on report-only Swift audit messages.

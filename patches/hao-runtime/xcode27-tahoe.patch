@@ -1066,3 +1066,86 @@ index 5f682f7..829eabb 100755
                      write_like(dst, merged, p, in_place=a.in_place, target=target)
                  print(f"{'translated' if translate else 'ok'}\t{p}\t{ident}\tlinks {len(links)}" +
                        (f" (not {len(skipped)})" if skipped else "") +
+diff --git a/include/hao/runtime.h b/include/hao/runtime.h
+index 0db79a2..026fe6b 100644
+--- a/include/hao/runtime.h
++++ b/include/hao/runtime.h
+@@ -409,0 +410,3 @@ const char *hao_dsc_method_encoding(const char *path, const char *cls, bool meta
++/* Resolve data-only exports from the ARM shared cache when no native host
++ * slice exists (never dlopen a second copy of runtime-owned data). */
++bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address);
+diff --git a/src/bridge.c b/src/bridge.c
+index b9fca6a..6be747a 100644
+--- a/src/bridge.c
++++ b/src/bridge.c
+@@ -1224,0 +1225,22 @@ static int table_type(const char *gname, char *kind, const char **enc)
++#ifdef HAO_XCODE27_IBTOOL_COMPAT
++    /* JavaScriptCore's non-trivial Expected/RetainPtr returns use AAPCS64 x8
++     * and SysV's hidden first argument. These three exact imports are reached
++     * by ibtoold's WebKitLegacy schema initialization. Preserve the observed
++     * 24-byte result area so the signature bridge shifts `self` to x86_64's
++     * correct register and writes the result to the guest x8 buffer. */
++    static const struct { const char *name, *encoding; } ibtool_jsc_signatures[] = {
++        {"__ZN3WTF10StringImpl28createWithoutCopyingNonEmptyENSt3__14spanIKhLm18446744073709551615EEE", "{?=QQQ}{?=^cQ}"},
++        {"__ZN3WTF10StringImpl14createNSStringEv", "{?=QQQ}^v"},
++        {"__ZN3WTF10StringImpl14createCFStringEv", "{?=QQQ}^v"},
++    };
++    if (!strcmp(getprogname(), "ibtoold")) {
++        for (size_t i = 0; i < sizeof ibtool_jsc_signatures / sizeof ibtool_jsc_signatures[0]; i++) {
++            if (!strcmp(gname, ibtool_jsc_signatures[i].name)) {
++                *kind = 'A';
++                *enc = ibtool_jsc_signatures[i].encoding;
++                if (hao_verbose) fprintf(stderr, "hao: ibtoold: using signature bridge for %s\n", gname);
++                return HAO_BRS_SIGDB;
++            }
++        }
++    }
++#endif
+@@ -2034,3 +2056,2 @@ const char *hao_not_host_code(uint64_t pc)
+-    /* The leaf entry: the shared cache is a submap whose outer entry reads r--.
+-     * Permissions need no per-page statistics from the full region query. */
+-    vm_region_submap_short_info_data_64_t info;
++    /* the leaf entry: the shared cache is a submap whose outer entry reads r-- */
++    vm_region_submap_info_data_64_t info;
+@@ -2041 +2062 @@ const char *hao_not_host_code(uint64_t pc)
+-        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
++        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+diff --git a/src/runtime.c b/src/runtime.c
+index 44284a3..6e9ffb3 100644
+--- a/src/runtime.c
++++ b/src/runtime.c
+@@ -5901,0 +5902,10 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
++        /* Newer ARM-only libobjc exports this tagged-pointer permutation
++         * table as data. It is intentionally not present in Intel libobjc;
++         * point at the guest shared-cache copy instead of inventing a table
++         * or loading a second Objective-C runtime. */
++        else if (!strcmp(img->deps[ordinal - 1], "/usr/lib/libobjc.A.dylib") &&
++                 !strcmp(name, "_objc_debug_tag60_permutations") &&
++                 hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, &a)) {
++            if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest shared cache\n", name);
++            goto out;
++        }
+diff --git a/tools/hao-embed b/tools/hao-embed
+index 829eabb..fce8b57 100755
+--- a/tools/hao-embed
++++ b/tools/hao-embed
+@@ -696,3 +696,3 @@ class X86Libraries:
+-        self.cache_dir = cache_dir
+-        cache_path = next((os.path.join(cache_dir, name) for name in X86_CACHE_FILES
+-                           if os.path.isfile(os.path.join(cache_dir, name))), None)
++        cache_path = cache_dir if os.path.isfile(cache_dir) and os.path.basename(cache_dir) in X86_CACHE_FILES else \
++            next((os.path.join(cache_dir, name) for name in X86_CACHE_FILES
++                  if os.path.isfile(os.path.join(cache_dir, name))), None)
+@@ -700,0 +701 @@ class X86Libraries:
++        self.cache_dir = os.path.dirname(cache_path)
+@@ -1459 +1460 @@ def x86_cache_dir(a):
+-    """--x86-cache, else (--stubs) the x86_64 cache under --root, else this host's."""
++    """An exact --x86-cache file or directory; otherwise the root/host cache."""
+@@ -1463,0 +1465,2 @@ def x86_cache_dir(a):
++        if os.path.isfile(d) and os.path.basename(d) in X86_CACHE_FILES:
++            return d
+@@ -1593,2 +1596,2 @@ def main():
+-    ap.add_argument("--x86-cache", metavar="DIR",
+-                    help="directory of the dyld_shared_cache_x86_64 the stubs run with (default: with --stubs, "
++    ap.add_argument("--x86-cache", metavar="FILE_OR_DIR",
++                    help="exact dyld_shared_cache_x86_64/x86_64h file or its directory (default: with --stubs, "
