@@ -604,6 +604,28 @@ static const char *rev_vtable_interior(uint32_t idx, uint64_t a, uint64_t *off)
 
 /* ----------------------------------------------------------- binding */
 
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+/* This optional callback only adds JSC disassembly labels. Xcode's pinned
+ * arm64e JSC exports it, but the paired Intel system cache does not. Its
+ * void return has no program value, so ibtoold can use a native no-op. Keep
+ * the substitution limited to the exact guest cache, image and symbol. */
+static void ibtool_skip_disassembly_labels(const void *begin, const void *end)
+{
+    (void)begin;
+    (void)end;
+}
+
+static uint64_t ibtool_disassembly_fallback(const char *image, const char *name)
+{
+    if (strcmp(getprogname(), "ibtoold") ||
+        strcmp(image, "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/JavaScriptCore") ||
+        strcmp(name, "__ZN3JSC16JITOperationList35populateDisassemblyLabelsInEmbedderEPKNS_22JITOperationAnnotationES3_"))
+        return 0;
+    if (hao_verbose) fprintf(stderr, "hao: ibtoold: omitting unavailable JavaScriptCore disassembly labels\n");
+    return (uint64_t)(uintptr_t)&ibtool_skip_disassembly_labels;
+}
+#endif
+
 /* What an unslid cache address becomes in this process. */
 static uint64_t resolve_target(uint64_t target)
 {
@@ -620,6 +642,12 @@ static uint64_t resolve_target(uint64_t target)
     bool ok = true;
     uint64_t v = D.bind(D.images[o].path, name, &ok);
     if (!ok) {
+#ifdef HAO_XCODE27_IBTOOL_COMPAT
+        if (!off) {
+            v = ibtool_disassembly_fallback(D.images[o].path, name);
+            if (v) { D.n_bound++; return v; }
+        }
+#endif
         D.n_unbound++;
         if (hao_verbose > 1) fprintf(stderr, "hao: dsc: %s from %s not bound\n", name, D.images[o].path);
         return target + (uint64_t)D.slide;

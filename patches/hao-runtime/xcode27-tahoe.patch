@@ -170,7 +170,7 @@ index b9fca6adecaa318c5c84bf8f68ceaa0c12dfabb7..6be747ac15d0658d1125eb77b51379ff
          if (kr != KERN_SUCCESS || a > pc) return "nothing is mapped at the target";
          if (!info.is_submap || depth >= 8) break;
 diff --git a/src/dsc.c b/src/dsc.c
-index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..921f58db71401236de5bb56507faeb386193d06b 100644
+index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e2822020c 100644
 --- a/src/dsc.c
 +++ b/src/dsc.c
 @@ -510,28 +510,33 @@ static int rev_cmp(const void *a, const void *b)
@@ -258,7 +258,49 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..921f58db71401236de5bb56507faeb38
  /* An address inside a vtable another cache image exports: the vtable's
   * name and the offset (*off). A class's vtable is laid out by the Itanium
   * C++ ABI (2.5: offset to top, RTTI pointer, then one pointer per virtual
-@@ -889,6 +920,10 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
+@@ -573,6 +604,28 @@ static const char *rev_vtable_interior(uint32_t idx, uint64_t a, uint64_t *off)
+ 
+ /* ----------------------------------------------------------- binding */
+ 
++#ifdef HAO_XCODE27_IBTOOL_COMPAT
++/* This optional callback only adds JSC disassembly labels. Xcode's pinned
++ * arm64e JSC exports it, but the paired Intel system cache does not. Its
++ * void return has no program value, so ibtoold can use a native no-op. Keep
++ * the substitution limited to the exact guest cache, image and symbol. */
++static void ibtool_skip_disassembly_labels(const void *begin, const void *end)
++{
++    (void)begin;
++    (void)end;
++}
++
++static uint64_t ibtool_disassembly_fallback(const char *image, const char *name)
++{
++    if (strcmp(getprogname(), "ibtoold") ||
++        strcmp(image, "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/JavaScriptCore") ||
++        strcmp(name, "__ZN3JSC16JITOperationList35populateDisassemblyLabelsInEmbedderEPKNS_22JITOperationAnnotationES3_"))
++        return 0;
++    if (hao_verbose) fprintf(stderr, "hao: ibtoold: omitting unavailable JavaScriptCore disassembly labels\n");
++    return (uint64_t)(uintptr_t)&ibtool_skip_disassembly_labels;
++}
++#endif
++
+ /* What an unslid cache address becomes in this process. */
+ static uint64_t resolve_target(uint64_t target)
+ {
+@@ -589,6 +642,12 @@ static uint64_t resolve_target(uint64_t target)
+     bool ok = true;
+     uint64_t v = D.bind(D.images[o].path, name, &ok);
+     if (!ok) {
++#ifdef HAO_XCODE27_IBTOOL_COMPAT
++        if (!off) {
++            v = ibtool_disassembly_fallback(D.images[o].path, name);
++            if (v) { D.n_bound++; return v; }
++        }
++#endif
+         D.n_unbound++;
+         if (hao_verbose > 1) fprintf(stderr, "hao: dsc: %s from %s not bound\n", name, D.images[o].path);
+         return target + (uint64_t)D.slide;
+@@ -889,6 +948,10 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
          k = npool++;
          at_ = 0;
      }
@@ -269,7 +311,7 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..921f58db71401236de5bb56507faeb38
      pool[k].used = at_ + 8ull * n;
      return pool[k].page + at_;
  }
-@@ -2278,6 +2313,46 @@ bool hao_dsc_covers(uint64_t pc)
+@@ -2278,6 +2341,46 @@ bool hao_dsc_covers(uint64_t pc)
      return t >= D.start && t - D.start < D.size;
  }
  

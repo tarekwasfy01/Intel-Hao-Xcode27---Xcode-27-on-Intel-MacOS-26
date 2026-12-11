@@ -11,13 +11,13 @@ regenerated from the current vendored source and now applies cleanly to that
 exact upstream base. Its current SHA-256 is recorded in
 [`source/hao-runtime/UPSTREAM.md`](../source/hao-runtime/UPSTREAM.md).
 
-The local source compiles, but this refresh is not a runtime release: a bounded
-`ibtoold` probe did not reach the previously observed JSC refusal because the
-isolated test's guest cache was ignored under library validation and
-`CoreThemeDefinition` could not be loaded. The reported `ibtoold`/`actool`
-problem therefore remains unresolved. Do not publish this candidate runtime
-archive or replace the current release payload based on source compilation or
-patch-application checks alone.
+The local source compiles, but this is not a runtime release. The current
+candidate's isolated storyboard compile passes with the installer's exact
+release flags. Its iOS asset compile still crashes after CoreSimulator cannot
+discover valid device profiles and loses its `simdiskimaged` connection. The
+reported iOS build problem therefore remains unresolved. Do not publish this
+candidate runtime archive or replace the current release payload based on
+source compilation or patch-application checks alone.
 
 ## Target identity
 
@@ -39,7 +39,7 @@ patch-application checks alone.
 | Swift plug-in server | PASS in an isolated Xcode-like fixture: native Intel CLT clang/SDK relinked an ARM Swift plug-in server; output had x86_64 + ARM and `__HAO_MAIN` | Isolated linker/embedding test, not yet a second-Mac installer acceptance result |
 | Hao runtime in Alpha 17 | The published Alpha 17 manifest pins the older Alpha 6 v5 archive; its `libhao.dylib` SHA-256 is `d8f888e5d1443a784562c4b8a19c8b177a3f0353814d7e57a4c4046197e647f6` | It does not contain the newer runtime used by the passing iOS build fixture |
 | Beta 1 Hao runtime candidate | Latest compatible prerelease asset `Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta1.tar.gz`, SHA-256 `3c365de27ba62a1b953103fdba9479bce46f5679220eb1b20cf3cecd3f1e45ac`; embedded `libhao.dylib` SHA-256 `20aa759da805832133647b05449f2221713d6243cd93666eba12d0cd12dc3022`; `xcode27_ibtoold_compat=true` | Historical SDK fixture builds passed; bounded tests on real ChemSplash and PyManager catalogs and a ChemSplash device build timed out at actool/ibtoold startup. Do not claim real-project build support yet |
-| Current-source runtime build | `DDF1CA04-6B81-3C8F-9992-FA91CE9BE4D5` (x86_64), SHA-256 `3df915ac81307acf18f8d1f1191779c486d1a13ae33d43ddcf7ecb166e0e2570`; source build is up to date | Isolated storyboard compile timed out at 20s; minimal macOS storyboard app build timed out at 45s. Not release-ready; no archive promoted |
+| Current diagnostic runtime candidate | SHA-256 `6dc12d9421f71d11db2b21bff42bb1cc98ac9e07fa4888e23f6c95e8012336c9` (x86_64); built with the installer release flags | Isolated storyboard compile passes; iOS `actool` asset compile crashes in CoreSimulator/ObjC formatting after simulator discovery errors. Not release-ready; no archive promoted |
 | Resume runtime replacement | Beta 1 source detects a runtime hash mismatch and restores pristine Xcode from the cached Apple XIP before embedding the pinned runtime | Requires Xcode to be closed; not yet confirmed on a second Mac |
 | Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Beta 2 is published as the latest installer release; verify updater behavior against live assets on another Mac |
 | Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
@@ -70,6 +70,36 @@ This verifies the updater's local preparation logic only: no GitHub asset was
 published, no live GitHub release-selection check was performed, and the
 candidate was not installed into the user's Xcode.
 
+## Release-flag Interface Builder and iOS asset probes (2026-12-11)
+
+An earlier comparison used a candidate built without the installer definitions
+`ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1`,
+`QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1`,
+`XCODE27_SETTINGS_NIL_RING=1`, and `XCODE27_IBTOOL_COMPAT=1`. That test was not
+representative: Library Validation ignored its guest root and the tool stopped
+on `CoreThemeDefinition` before reaching the Interface Builder code under
+investigation.
+
+The candidate was rebuilt with the exact flags from `scripts/build-hao-release.sh`
+and tested only in `.work/ibtool-candidate.qlBjeI/Xcode.app`; the installed Xcode
+was not changed. Its runtime SHA-256 is
+`6dc12d9421f71d11db2b21bff42bb1cc98ac9e07fa4888e23f6c95e8012336c9`. The
+release-gated, exact-symbol JavaScriptCore disassembly-label fallback now lets
+the minimal storyboard compile pass. This fallback only skips an optional
+diagnostic callback in `ibtoold`; it is not evidence that general JSC or
+Interface Builder ABI gaps are fixed.
+
+The bounded iOS `actool` asset-compile probe still fails. Its stderr reports
+missing CoreSimulator device-profile screen keys, failure to discover device
+types/runtimes, and a disconnected `simdiskimaged`. The subsequent `ibtoold`
+crash occurs while CoreFoundation formats an Objective-C argument; it is a
+separate runtime/ABI failure and has not been fixed. The complete bounded log
+is retained locally at
+`/var/folders/rd/cp4858bx67bffxkk4lx_t6r40000gn/T/xcode27-tools-c78vh1jx/actool-ios-asset-compile.stderr`;
+this user-specific temporary path is evidence for this run, not a distributable
+artifact. No iOS application build, archive, runtime release, or GitHub asset
+replacement is claimed.
+
 The latest source build was already up to date. Its embedded runtime identity
 and checksum are listed in the acceptance matrix. In a separate bounded run,
 the isolated Xcode candidate timed out during storyboard compilation at 20
@@ -81,19 +111,21 @@ dated evidence and exact repair state in [DIAGNOSTICS](DIAGNOSTICS.md).
 
 ## Follow-up runtime check (2026-12-11)
 
-The upstream source refresh dropped the three `ibtoold` JavaScriptCore
-signature bridge entries; they are restored in the working tree and the
-runtime builds. The exact JSC cache callback still fails at the native/guest
-bridge boundary. An experimental no-op was removed because it moved the
-storyboard crash into native `libobjc` initialization. Restoring the former
-full Mach-VM region query did not resolve the refusal.
+The upstream source refresh dropped three `ibtoold` JavaScriptCore signature
+bridge entries; they are restored in the working tree. A broad experimental
+fallback was previously rejected after it moved a storyboard crash into native
+`libobjc` initialization. The current patch uses a narrower exact-process,
+image, and symbol fallback for an optional JSC diagnostic callback. With the
+installer's exact release flags, the isolated minimal storyboard compile now
+passes. This does not resolve the later iOS asset-compile crash.
 
 There is a recorded earlier `HaoStress` Simulator SDK build pass in
 `.work/ios-build-simulator-sdk.log`, but it is not reproducible with the
-archived runtime today: storyboard, asset-tag, and direct iPhoneOS asset
-probes time out. Current logs show CoreSimulatorService XPC failures and an
-unavailable `simdiskimaged`. The candidate is not verified for full builds and
-must not be published as a replacement runtime.
+archived runtime today. The current exact-flags candidate passes the minimal
+storyboard probe, while direct iOS asset compilation still crashes after
+CoreSimulatorService reports invalid/missing device profiles and
+`simdiskimaged` disconnects. The candidate is not verified for full builds
+and must not be published as a replacement runtime.
 
 ## Alpha17 preview3 installed release
 

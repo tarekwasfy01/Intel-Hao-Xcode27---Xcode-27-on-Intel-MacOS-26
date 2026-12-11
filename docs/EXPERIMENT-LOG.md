@@ -35,6 +35,26 @@ machine before making any system-state claim.
 
 ## Chronology
 
+### Release-flag Interface Builder and iOS asset probes (2026-12-11)
+
+- **Observed:** A prior local candidate was built without the installer's full
+  set of runtime definitions, so Library Validation ignored its guest cache
+  and the process stopped at `CoreThemeDefinition`. That result did not test
+  the later JSC/Interface Builder path.
+- **Observed:** Rebuilding with
+  `ALLOW_SIGNED_GUEST_ROOT_WITH_LV=1`,
+  `QUARANTINE_UNCERTIFIED_SWIFT_STORAGE=1`,
+  `XCODE27_SETTINGS_NIL_RING=1`, and `XCODE27_IBTOOL_COMPAT=1` allowed the
+  isolated minimal storyboard compile to pass. The candidate runtime SHA-256
+  was `6dc12d9421f71d11db2b21bff42bb1cc98ac9e07fa4888e23f6c95e8012336c9`.
+- **Observed:** An isolated iOS `actool` compile still failed. CoreSimulator
+  reported missing device profile screen keys, no discoverable simulator
+  device types/runtimes, and a disconnected `simdiskimaged`; `ibtoold` then
+  faulted while CoreFoundation formatted an Objective-C argument.
+- **Limit:** The storyboard result is a narrow pass only. The iOS asset
+  compiler/runtime crash remains unresolved; no real iOS project build, archive,
+  or updated runtime release has passed. The installed Xcode was not modified.
+
 ### Initial Xcode launch and GUI session
 
 - **Observed:** Directly starting Xcode as a child of a headless agent/terminal

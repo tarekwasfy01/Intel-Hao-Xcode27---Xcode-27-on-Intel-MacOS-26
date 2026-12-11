@@ -24,7 +24,7 @@ The exact prebuilt payload is valid only for this matrix:
 | Native host dyld cache | x86_64h, UUID 196F330150DA380B8364BE52D4538D1B |
 | Hao guest dyld cache | arm64e from macOS 26.6.2 build 25G83, device Mac14,8, UUID F2E86C53-6052-388B-BA71-5A0C9B569413 |
 | Current vendored Hao source | lythka/hao-runtime commit d25585f7d4ad1215953fc0ee2fe9876c339e5944 |
-| Current Tahoe integration patch | `patches/hao-runtime/xcode27-tahoe.patch`, SHA-256 `68b21aad4a5f10d57cbf678956ac1c8db30695cd906c23e520c68afb1e7bda96`; regenerated from the exact pinned commit and `git apply --check` passes |
+| Current Tahoe integration patch | `patches/hao-runtime/xcode27-tahoe.patch`, SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`; regenerated from the exact pinned commit and `git apply --check` passes |
 | Existing prebuilt release base | f3abab48c2a6022c2bd1a24aede6ba42fdb7076e (see `releases/prebuilt-tahoe.json`) |
 
 The full vendored source is updated independently from released binaries. The

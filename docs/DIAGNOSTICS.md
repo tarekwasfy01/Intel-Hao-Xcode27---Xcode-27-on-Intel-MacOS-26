@@ -363,24 +363,29 @@ JavaScriptCore signature-table entries had been removed. Restoring those
 entries makes the candidate build compile and logs confirm that `ibtoold`
 selects the `createNSString` and `createWithoutCopyingNonEmpty` bridges.
 The exact cache export is
-`JSC::JITOperationList::populateDisassemblyLabelsInEmbedder`. The direct
-guest-cache callback still fails at the native/guest bridge boundary. An
-experimental process-scoped no-op was removed after it only moved the
-storyboard failure to SIGBUS in native `libobjc` during `+initialize`.
-Restoring the pre-refresh full Mach-VM region query did not fix the refusal.
-Setting `JSC_useJIT=false` also did not prevent the failure.
+`JSC::JITOperationList::populateDisassemblyLabelsInEmbedder`. A broad earlier
+fallback was rejected after it only moved one storyboard failure to SIGBUS in
+native `libobjc` during `+initialize`. A later bounded probe exposed a test
+configuration error: the runtime had not been built with all installer release
+flags, so Library Validation ignored the guest root and the tool stopped at
+`CoreThemeDefinition` before reaching this export. The current patch uses a
+narrow process/image/exact-symbol no-op for this void diagnostic callback. With
+the exact installer flags, the isolated minimal storyboard compile passes.
+This does not prove that other JSC calls or general Interface Builder ABI
+paths are safe.
 
 A prior log, `.work/ios-build-simulator-sdk.log`, records a complete
 `HaoStress` iOS Simulator SDK build ending in `BUILD SUCCEEDED`; it used the
 isolated Xcode copy and earlier fixed runtime artifacts. Retesting that
 archived runtime on 2026-12-11 did not reproduce the result: the storyboard
 probe timed out and the repeated iOS Simulator build stalled at
-`actool --print-asset-tag-combinations`. Direct iPhoneOS asset compilation
-also timed out. Current tool logs report invalid CoreSimulatorService XPC
-connections and unavailable `simdiskimaged`. This is a plausible contributor
-to the current asset-tool stall, but does not explain the separate JSC bridge
-refusal. No complete current-source build is verified; do not publish this
-runtime as a replacement.
+`actool --print-asset-tag-combinations`. A new iOS device asset compile using
+the exact release-flags candidate also failed: CoreSimulator reported
+unusable device profiles and lost its `simdiskimaged` connection; afterward,
+`ibtoold` crashed while CoreFoundation formatted an Objective-C argument. The
+simulator service failures and the crash are observed together, but a causal
+link is not established. No complete current-source build is verified; do not
+publish this runtime as a replacement.
 
 An additional 2026-12-11 reproduction temporarily placed archived runtime
 `F6D33E18-49A6-395C-8321-7852D98608F6` in the isolated Xcode copy and reran
