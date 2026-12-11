@@ -8,6 +8,14 @@ The installer has reached and launched Xcode's project UI on the maintainer's In
 
 The Xcode 27 simulator runtime is **not** working: iOS 26.5 remained at Preparing/Installing, and iOS 27.2 appeared Unavailable. Settings have opened in an earlier run but later crashed again. These are unresolved; an SDK build does not install or boot a simulator. See the [acceptance matrix](docs/STATUS.md) and [test evidence](docs/DIAGNOSTICS.md).
 
+The refreshed Hao source is present on the local `main` branch, but no new
+runtime archive is ready to publish. Its 16 compiled-in ABI tables target
+macOS 27.2.1 / 26B131, not the installer's Tahoe 26.7.4 / 25G424 cache. The
+release build now stops at this check before compiling or embedding. Plain
+`x86_64` cache discovery works, but support for Macs without an `x86_64h` cache
+is not validated until matching ABI tables and a runtime build are available.
+See [status and build evidence](docs/STATUS.md).
+
 ## Latest local installer candidate
 
 The **Alpha 17** installer (internal build `0.2.0-alpha17-preview3`) is Developer ID-signed and notarized. The user confirmed that installation succeeded on the second Mac. Download the [PKG, app ZIP, and checksums from GitHub Releases](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/v0.2.0-alpha17).

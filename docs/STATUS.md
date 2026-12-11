@@ -47,7 +47,7 @@ source compilation or patch-application checks alone.
 | Runtime prerelease updater | Beta 2 source queries GitHub prereleases, orders compatible runtime assets by upload time and asset ID, and compares GitHub's published digest; replacing an asset under the same tag is designed to trigger an update | Beta 2 is published as the latest installer release; verify updater behavior against live assets on another Mac |
 | Installer signing | PASS: Beta 1 app signed Developer ID Application; PKG signed Developer ID Installer | Beta 1 has a confirmed app-launch crash; do not use it for testing |
 | Notarization | PASS: Beta 1 app and PKG Accepted, stapled and validated; `pkgutil` signature and Gatekeeper install/execute assessments passed | Notarization did not catch the update-checker crash |
-| x86-only host cache path | Implemented: detect cache UUID mismatch, regenerate host-specific skeletons, verify coverage before any Xcode write | Reporter MacPro6,1 / Ivy Bridge result is still unverified |
+| x86-only host cache path | Cache discovery and skeleton relinking accept a plain `x86_64` cache; end-to-end support is blocked because the current runtime's compiled ABI tables target different macOS/cache inputs | Reporter MacPro6,1 / Ivy Bridge is not yet supported by a validated release; skeleton relinking alone is insufficient |
 | Simulator runtime | FAIL / unresolved: iOS 26.5 stuck at Preparing/Installing; iOS 27.2 Unavailable. Host framework is 1051.54 and native `simctl` reports an invalid CoreSimulatorService connection, cannot kickstart `simdiskimaged`, and cannot discover runtimes or device types. Xcode 27 profiles store screen values in `capabilities.plist`, while 1051.54 expects legacy `profile.plist` keys. A reversible same-profile converter was added; a dry run found 124 affected profiles and a three-profile fixture passed apply/validation/restore. It has not been applied to system profiles, and no simulator or iOS build pass is established. | Excluded from alpha claims; system profile conversion, healthy service discovery, simulator boot, and post-repair iOS build remain unverified. See [SIMULATOR-PROFILE-COMPAT.md](SIMULATOR-PROFILE-COMPAT.md). |
 | Settings | UNRESOLVED: opened in an earlier run; later opening caused Xcode crash | No fix accepted |
 | Second-Mac installation | PASS: user confirmed the Alpha17 preview3 installer completed successfully on the other Mac | User-reported acceptance; no detailed second-host diagnostics supplied |
@@ -67,6 +67,15 @@ is macOS 26.7.4 / build 25G424. The upstream architecture guide says the
 generators for compiled-in tables are not part of the repository. Do not
 publish or install the current source-built runtime as a Tahoe fix until those
 tables are regenerated and pass the cache gate.
+
+This is also the blocker for the issue reporter's x86_64-only cache. The
+embedder accepts both x86_64 and x86_64h caches and can relink Xcode skeletons
+against the selected cache, but that does not regenerate the runtime's
+compiled-in ABI tables. The current build now prints the selected cache subtype
+and UUID and exits before compilation or skeleton work when those tables are
+stale. A plain x86_64 cache is a supported CPU subtype in Hao's documented
+floor; it still needs ABI tables generated and validated for its actual Tahoe
+cache before the installer can claim support.
 
 The pinned installer manifest still describes the older Beta 1 archive and
 patch digest. The vendored source pin is d25585f7d4ad1215953fc0ee2fe9876c339e5944
@@ -208,7 +217,14 @@ NullMoth v5 providers have passed narrow isolated checks, including a C provider
 
 ## Host cache UUID fallback
 
-The shipped skeleton manifest records an x86_64h host cache UUID. On a host that has only a plain x86_64 cache, the installer now selects the native cache and regenerates its linker skeletons for that cache before modifying Xcode. It validates image coverage before proceeding. This is designed to avoid rejecting a host solely because its cache UUID differs; it has not yet been confirmed on the issue reporter's MacPro6,1. See [the cache mismatch runbook](DIAGNOSTICS.md#host-dyld-cache-uuid-mismatch) and [issue evidence](EXPERIMENT-LOG.md#x86_64-only-host-cache-fallback).
+The embedder can select either an `x86_64` or `x86_64h` native dyld cache and
+regenerate Xcode linker skeletons for it. The source-built runtime also
+contains cache-derived ABI tables; those currently target a different OS/cache
+identity, so the build gate correctly stops before producing an incompatible
+runtime. A release supporting the reporter's x86_64-only cache still requires
+matching ABI tables and validation on that cache. See [the cache mismatch
+runbook](DIAGNOSTICS.md#host-dyld-cache-uuid-mismatch) and [issue
+evidence](EXPERIMENT-LOG.md#x86_64-only-host-cache-fallback).
 
 ## Next acceptance steps
 

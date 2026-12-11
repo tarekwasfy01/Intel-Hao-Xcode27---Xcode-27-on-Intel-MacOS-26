@@ -44,15 +44,15 @@ script checks the remaining identities and refuses a mismatch.
 
 The distributed skeletons are built against the pinned `x86_64h` host-cache
 UUID above. If an install host has another x86 cache UUID, `embed-xcode.sh`
-selects that host's native cache and regenerates the Xcode skeletons locally
-with the bundled Hao embedder and the host's x86_64-capable Apple linker. It
-does this before modifying Xcode, then runs the same complete skeleton
-coverage check. If local linking or coverage fails, the install stops before
-the first Xcode write. This makes an `x86_64`-only cache profile installable in
-principle without shipping another copy of Apple's cache; end-to-end
-validation on an Ivy Bridge / plain-`x86_64` host is still required before
-claiming that profile as accepted. OCLP involvement is not established by a
-cache UUID mismatch alone.
+selects that host's native cache and can regenerate Xcode linker skeletons
+locally before the first Xcode write. This covers the embedding inputs only.
+The runtime itself also contains cache-derived ABI tables, which must match
+the target OS/cache; the currently vendored tables do not match Tahoe 25G424.
+Therefore an x86_64-only cache is recognized, but the current source build
+cannot produce a validated compatible runtime until those ABI tables are
+regenerated. Do not describe the Ivy Bridge/plain-`x86_64` profile as
+installable yet. OCLP involvement is not established by a cache UUID mismatch
+alone.
 
 For the reported Ivy Bridge MacPro6,1, the mismatch was specifically between
 the release's x86_64h UUID and a host that exposed only a plain x86_64 cache.

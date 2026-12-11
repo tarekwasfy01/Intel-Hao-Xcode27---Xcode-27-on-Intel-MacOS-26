@@ -45,9 +45,27 @@ for d in dirs:
 PY
 )
 [[ -n "$cache_file" ]] || { echo "No target x86_64/x86_64h shared cache found." >&2; exit 69; }
-echo "Checking Hao's generated ABI tables against the selected host dyld cache: $cache_file"
+cache_info=$(/usr/bin/python3 - "$vendored_source/tools" "$cache_file" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import hao_macho
+cache = hao_macho.Cache(sys.argv[2])
+magic = bytes(cache.files[0][:16]).split(b'\0')[0].decode('ascii', 'replace')
+arch = magic.split()[-1]
+if arch not in ('x86_64', 'x86_64h'):
+    raise SystemExit('selected native cache is not x86_64/x86_64h: ' + magic)
+print(arch, cache.uuid)
+PY
+)
+read -r cache_arch cache_uuid <<< "$cache_info"
+echo "Selected native cache: architecture=$cache_arch UUID=$cache_uuid path=$cache_file"
+if [[ "$cache_arch" == x86_64 ]]; then
+    echo "Plain x86_64 cache detected (no x86_64h slice); this is a supported Intel CPU subtype."
+fi
+echo "Checking Hao's generated ABI tables against the selected host dyld cache."
 python3 "$vendored_source/tools/hao_catalog_gate.py" "$cache_file" || {
-    echo "Hao release blocked: regenerate every cache-bound ABI table for this exact host cache before building." >&2
+    echo "Hao release blocked: the runtime's cache-bound ABI tables do not match this host cache." >&2
+    echo "Relinking Xcode skeletons alone cannot fix this mismatch; regenerate and validate the ABI tables for the target macOS build/cache first." >&2
     exit 65
 }
 
@@ -80,15 +98,6 @@ os_version=$(/usr/bin/sw_vers -productVersion)
 os_build=$(/usr/bin/sw_vers -buildVersion)
 xcode_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode/Contents/Info.plist")
 xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
-cache_dir=$(dirname "$cache_file")
-cache_uuid=$(/usr/bin/python3 - "$vendored_source/tools" "$cache_file" <<'PY'
-import os,sys
-sys.path.insert(0,sys.argv[1])
-import hao_macho
-print(hao_macho.Cache(sys.argv[2]).uuid)
-PY
-)
-
 main="$xcode/Contents/MacOS/Xcode"
 tmp_main="$out/tmp/Xcode-main.tmp"
 reuse_skeletons=${HAO_REUSE_SKELETONS_FROM:-}

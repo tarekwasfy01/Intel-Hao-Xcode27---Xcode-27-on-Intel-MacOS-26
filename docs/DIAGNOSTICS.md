@@ -155,23 +155,25 @@ both ARM-only images and universal developer tools.
 ### Host dyld cache UUID mismatch
 
 The current `releases/prebuilt-tahoe.json` pins the native `x86_64h` cache
-UUID `196F330150DA380B8364BE52D4538D1B`. When no installed cache matches, the
-embed phase now selects the host's native cache and locally relinks the Hao
-skeletons against it before changing Xcode. This uses the bundled embedder,
-the actual host dyld cache, and the macOS Intel-capable Apple linker; no Apple
-cache file is copied into the installer. A local linker or coverage failure
-still stops before Xcode is modified. The new fallback has not yet been
-validated on the reporting MacPro6,1, so capture the first resulting log and
-report whether it passes `Validated Hao skeleton coverage` or which link step
-fails. A UUID mismatch alone is not evidence that OCLP caused it; no
-patch-revert experiment is currently needed.
+UUID `196F330150DA380B8364BE52D4538D1B`. Cache discovery and the embedder
+accept either `x86_64` or `x86_64h`, and the embed phase can locally relink Hao
+skeletons against the selected host cache before changing Xcode. No Apple
+cache file is copied into the installer. This does **not** make the current
+runtime compatible with every cache: Hao also has compiled-in ABI tables tied
+to particular macOS/cache inputs. The release builder checks those tables
+before compiling or generating skeletons and exits if they do not match.
+Relinking skeletons alone cannot correct stale ABI data.
 
 Issue #1 reports this condition on a MacPro6,1 / Xeon E5-2697 v2, macOS
 26.7.4 (25G424), with only an `x86_64` shared cache. Hao's documented CPU
 floor is AVX (Sandy Bridge or later), so lack of AVX2 alone does not disqualify
-this Ivy Bridge CPU. The locally generated skeleton path is intended to
-support this host; runtime compatibility and the full embed/launch path remain
-to be confirmed on the reporter's hardware.
+this Ivy Bridge CPU. However, the currently vendored ABI tables are generated
+for macOS 27.2.1 / 26B131, while this installer targets Tahoe 25G424.
+End-to-end support for the reporter's x86_64-only cache remains blocked until
+matching tables are generated and validated. The builder reports the selected
+cache subtype and UUID, then fails fast with this distinction. A cache UUID
+mismatch alone does not implicate OCLP; no patch-revert experiment is currently
+needed.
 
 ## 4. Capture process and GUI launch context
 

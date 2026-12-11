@@ -100,10 +100,17 @@ curl --fail --location --retry 3 "$HAO_URL" --output "$HAO_ARCHIVE"
 printf '%s  %s\n' "$HAO_SHA256" "$HAO_ARCHIVE" | shasum -a 256 --check
 ```
 
-To build a fresh local Hao payload instead, use an untouched copy of the
-pinned Xcode release on the matching Intel Tahoe host. The source at
-`source/hao-runtime` already includes the project changes. Each build
-uses a temporary source copy, so it does not depend on prior build files.
+The current vendored Hao source is newer than the released runtime, but it is
+not yet a valid Tahoe payload. Its cache-derived ABI tables target macOS
+27.2.1 / 26B131, so on this Tahoe 25G424 host `build-hao-release.sh` exits 65
+at the cache gate before compilation. Do not set `HAO_LOCAL_ALPHA=YES` to
+bypass that gate: it protects against emitting a runtime with mismatched ABI
+data. First regenerate and validate the tables against the target Tahoe cache;
+the required upstream generators are not included in the vendored source.
+
+After the gate passes, build a fresh local Hao payload from an untouched copy
+of the pinned Xcode release on the matching Intel Tahoe host. Each build uses
+a temporary source copy, so it does not depend on prior build files.
 
 ```sh
 HAO_ARCHIVE="$PWD/.work/hao-custom.tar.gz"
