@@ -393,6 +393,9 @@ int hao_dsc_share_type_names(hao_image *img, hao_dsc_binder bind, const char *na
 bool hao_dsc_redirect(uint64_t pc, uint64_t *native, uint64_t *x1);
 /* pc lies where hao_dsc_redirect looks: a guest cache image is loaded and pc is in the cache */
 bool hao_dsc_covers(uint64_t pc);
+/* Path of an unloaded, eligible arm64e cache dylib whose executable segment
+ * contains pc. The caller may load it as guest code before dispatching pc. */
+bool hao_dsc_guest_code_path(uint64_t pc, char *path, size_t pathlen);
 /* Pre-optimised ObjC metadata of cache images (objc.c): the runtime address
  * of the selector buffer that direct relative method lists are offsets
  * from (0 without one); a pointer-sized field anywhere in the cache, decoded

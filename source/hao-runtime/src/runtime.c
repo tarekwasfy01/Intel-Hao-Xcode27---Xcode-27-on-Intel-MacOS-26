@@ -63,6 +63,7 @@ static void *runtime_dlopen(const char *path, int flags)
 }
 int hao_verbose;
 int hao_use_jit = 1;
+static bool load_guest_cache_code(uint64_t pc);
 
 /* Per-thread state is reached through two TSD keys: the hao_thread, and the
  * thread's critical-section depth (a plain integer, so entering a section
@@ -1253,6 +1254,13 @@ static void run_loop(void *arg)
                     else if (!chain_from) chain_x1 = 0;
                     if (!chain_from) chain_from = pc;
                     c->pc = g;
+                    continue;
+                }
+                /* An unexported function pointer can land directly in an
+                 * unloaded cache dylib. If native redirection cannot map it,
+                 * load a safe guest image so the normal JIT handles the PC. */
+                if (load_guest_cache_code(pc)) {
+                    chain_from = 0;
                     continue;
                 }
                 /* remembered unless the redirect could still find a target later, or pc is hao's own code */
@@ -4599,6 +4607,27 @@ static hao_image *load_cache_image(hao_image *loader, const char *path)
     for (int d = 0; d < im->ndeps; d++) (void)dep_handle(im, d + 1);
     hao_dsc_bind(im, dsc_bind_native);
     return im;
+}
+
+/* A guest branch can point directly at an unexported function in an arm64e
+ * cache dylib. If native redirection cannot resolve it, load that eligible
+ * image through the normal cache loader; run_loop will then dispatch the
+ * same PC through the regular JIT. */
+static bool load_guest_cache_code(uint64_t pc)
+{
+    char path[PATH_MAX];
+    if (!hao_dsc_guest_code_path(pc, path, sizeof path)) return false;
+    lock_loads();
+    load_operation op;
+    begin_load_operation(&op);
+    hao_image *im = load_cache_image(NULL, path);
+    bool consistent = end_load_operation(&op, NULL, 0);
+    unlock_loads();
+    if (!consistent || !im || hao_image_for_code(pc) != im) return false;
+    if (hao_verbose)
+        fprintf(stderr, "hao: dsc: lazily loaded guest code target %#llx from %s\n",
+                (unsigned long long)pc, path);
+    return true;
 }
 
 /* A guest framework is not a dyld image, so CoreFoundation never makes its

@@ -2313,6 +2313,46 @@ bool hao_dsc_covers(uint64_t pc)
     return t >= D.start && t - D.start < D.size;
 }
 
+/* A direct guest branch can land in a cache dylib without going through a
+ * dyld import (for example, a framework's internal function pointer). The
+ * redirect path below can translate exported references to native symbols,
+ * but an unexported function must remain guest code. Tell runtime.c which
+ * eligible cache image to map so the ordinary JIT can own that address. */
+bool hao_dsc_guest_code_path(uint64_t pc, char *path, size_t pathlen)
+{
+    if (!path || !pathlen || !hao_dsc_covers(pc)) return false;
+    path[0] = 0;
+    const uint64_t unslid = pc - (uint64_t)D.slide;
+    hao_crit_enter();
+    pthread_mutex_lock(&dsc_lock);
+    int idx = owner_of(unslid);
+    bool executable = false;
+    if (idx >= 0 && !D.images[idx].img) {
+        const struct mach_header_64 *mh = image_header((uint32_t)idx);
+        if (mh && mh->filetype == MH_DYLIB && mh->cputype == CPU_TYPE_ARM64) {
+            FOR_EACH_CMD(mh, lc) {
+                if (lc->cmd != LC_SEGMENT_64) continue;
+                const struct segment_command_64 *sg = (const void *)lc;
+                if ((sg->initprot & VM_PROT_EXECUTE) && unslid >= sg->vmaddr && unslid - sg->vmaddr < sg->vmsize) {
+                    executable = true;
+                    break;
+                }
+            }
+            if (executable && strlcpy(path, D.images[idx].path, pathlen) >= pathlen) executable = false;
+        }
+    }
+    pthread_mutex_unlock(&dsc_lock);
+    hao_crit_leave();
+    if (!executable) return false;
+    char why[256] = "";
+    if (hao_dsc_eligible(path, why, sizeof why)) return true;
+    if (hao_verbose)
+        fprintf(stderr, "hao: dsc: won't lazy-load code target %#llx from %s: %s\n",
+                (unsigned long long)pc, path, why[0] ? why : "not eligible as a guest cache image");
+    path[0] = 0;
+    return false;
+}
+
 bool hao_dsc_redirect(uint64_t pc, uint64_t *native, uint64_t *x1)
 {
     *x1 = 0;

@@ -61,7 +61,10 @@ def main():
     # behind this process-scoped runtime gate. Keep the smoke environment
     # aligned with the installer's launcher; without it, the bridge is never
     # exercised and actool/ibtoold results are not representative.
-    env["HAO_XCODE27_IBTOOL_COMPAT"] = "1"
+    # Allow A/B runs to disable the bridge without editing this script. A
+    # diagnostic caller can also opt into HAO_VERBOSE to see which signature
+    # plans and import resolutions were actually exercised.
+    env.setdefault("HAO_XCODE27_IBTOOL_COMPAT", "1")
     env["HAO_NULLMOTH_CACHE"] = str(Path.home() / "Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache")
     env["HAO_NULLMOTH_ENABLE_PROVIDERS"] = "0" if args.without_providers else "1"
     env["HAO_NULLMOTH_PREFER_PROVIDER"] = env["HAO_NULLMOTH_ENABLE_PROVIDERS"]
@@ -110,6 +113,7 @@ def main():
         ("actool-version-clean-env", [tools / "actool", "--version", "--output-format", "xml1"], clean_env, True),
         ("actool-tags-configured", [tools / "actool", "--print-asset-tag-combinations", "--output-format", "xml1", assets], env, True),
         ("actool-tags-clean-env", [tools / "actool", "--print-asset-tag-combinations", "--output-format", "xml1", assets], clean_env, True),
+        ("ibtool-version", [tools / "ibtool", "--version", "--output-format", "xml1"], env, True),
     ]
     if args.include_ios_asset_compile:
         ios_assets = out / "iOSAssetCatalog.app"

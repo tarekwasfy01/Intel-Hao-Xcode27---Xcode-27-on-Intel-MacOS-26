@@ -2,6 +2,23 @@
 
 Last updated: 2026-12-11. This page summarizes verified results for the current Intel/Tahoe experiment. The detailed design and evidence are in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md).
 
+## Hao upstream refresh (2026-12-11)
+
+The public `lythka/hao-runtime` `main` branch was checked against the vendored
+base and still resolves to commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`;
+there are no newer upstream commits to merge. The Tahoe integration patch was
+regenerated from the current vendored source and now applies cleanly to that
+exact upstream base. Its current SHA-256 is recorded in
+[`source/hao-runtime/UPSTREAM.md`](../source/hao-runtime/UPSTREAM.md).
+
+The local source compiles, but this refresh is not a runtime release: a bounded
+`ibtoold` probe did not reach the previously observed JSC refusal because the
+isolated test's guest cache was ignored under library validation and
+`CoreThemeDefinition` could not be loaded. The reported `ibtoold`/`actool`
+problem therefore remains unresolved. Do not publish this candidate runtime
+archive or replace the current release payload based on source compilation or
+patch-application checks alone.
+
 ## Target identity
 
 | Component | Tested identity |
