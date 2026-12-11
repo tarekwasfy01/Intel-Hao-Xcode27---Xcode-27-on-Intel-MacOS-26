@@ -1,6 +1,13 @@
 # Alpha and Beta installer status
 
-The current source is an experimental installer for Xcode 27.2 (25400.63.5, 27B52) on Intel macOS Tahoe 26.7.4 (25G424), using Hao. It is not a supported Xcode port and does not promise broad compatibility with Xcode projects or developer tools.
+This page describes the alpha installer and the scope proven so far. The
+project's purpose is to keep Intel Macs useful as modern iOS SDK build hosts
+by running Xcode 27 through Hao. A SwiftUI fixture has already built for both
+the iOS device and Simulator SDKs, so this has progressed beyond launching the
+Xcode GUI. The current published installer does not include that fixture's
+newer runtime, and repeatable builds, production archives, Simulator use, and
+distribution are not yet established. It is not a supported, general-purpose
+Xcode port; check the evidence below before adopting it for a release pipeline.
 
 ## Included
 

@@ -1,20 +1,33 @@
-# Intel-Hao-Xcode27
+# Xcode 27 on Intel — iOS 27 SDK Builds for Intel Macs
 
-An experimental, source-available project for launching **Xcode 27.2 (27B52)** on an **Intel Mac running macOS Tahoe 26.7.4 (25G424)** with the Hao ARM compatibility runtime. The current evidence supports a narrow prototype, not a general Xcode-on-Intel port.
+**Keep an Intel Mac in the modern iOS build pipeline.** Intel-Hao-Xcode27 combines Xcode 27 with Hao so an Intel Mac can run Apple's ARM-only Xcode tools. The goal is practical: preserve Intel hardware as a host for compiling iOS apps with current SDKs. A device-and-Simulator-SDK fixture has built before; the current runtime regression and exact release scope are documented below.
 
-## Current state
+Apple says that, starting in **April 2027**, apps uploaded to App Store Connect must be built with the iOS 27 and iPadOS 27 SDKs or later ([Apple Developer announcement](https://developer.apple.com/news/?id=k1mtkt1k)). This project targets developers who want to keep an existing Intel Mac involved in that transition instead of replacing it solely to obtain a newer Xcode build host.
 
-The installer has reached and launched Xcode's project UI on the maintainer's Intel Mac. Xcode's own System Components installation succeeded once. A repository SwiftUI fixture passed iOS device and Simulator SDK builds in an earlier run, and a separate isolated test embedded a self-contained Swift plug-in server using Apple's native Intel Command Line Tools linker. These older fixture results are not reproducible with the current source-built runtime: recent bounded storyboard and project probes timed out. No current real-project build pass is established.
+The practical goal is an **Intel SDK build machine**. Simulator execution, device testing, signing, and upload are separate pipeline stages and can be performed with a physical iPhone, another Mac, or compatible distribution tools. This project does not claim that those stages are all integrated or validated here.
 
-The Xcode 27 simulator runtime is **not** working: iOS 26.5 remained at Preparing/Installing, and iOS 27.2 appeared Unavailable. Settings have opened in an earlier run but later crashed again. These are unresolved; an SDK build does not install or boot a simulator. See the [acceptance matrix](docs/STATUS.md) and [test evidence](docs/DIAGNOSTICS.md).
+## What has been demonstrated
 
-The refreshed Hao source is present on the local `main` branch, but no new
-runtime archive is ready to publish. Its 16 compiled-in ABI tables target
-macOS 27.2.1 / 26B131, not the installer's Tahoe 26.7.4 / 25G424 cache. The
-release build now stops at this check before compiling or embedding. Plain
-`x86_64` cache discovery works, but support for Macs without an `x86_64h` cache
-is not validated until matching ABI tables and a runtime build are available.
-See [status and build evidence](docs/STATUS.md).
+- Xcode 27.2 has launched through Hao on an Intel Mac running macOS Tahoe 26.7.4, reached the project UI, and opened projects.
+- Xcode's own System Components installation completed once through the GUI.
+- A `HaoStress` SwiftUI fixture previously built and linked for both the iOS device SDK and iOS Simulator SDK. That run compiled SwiftUI state macros, Swift workers, Objective-C++, generated asset symbols, and the asset catalog.
+- An isolated plug-in-server embedding check also passed using Apple's native Intel Command Line Tools linker.
+
+These are real technical milestones, beyond merely opening Xcode. The fixture result came from a separate runtime candidate, however; it is **not currently reproducible with the source-built runtime or the runtime in the published installer**. No current real-project build, production archive, signing, upload, or App Store submission has been verified. See the [evidence and acceptance matrix](docs/STATUS.md) and [detailed build logs](docs/DIAGNOSTICS.md).
+
+## Pipeline status
+
+| Pipeline stage | Current status | Practical route |
+| --- | --- | --- |
+| Build with the iOS 27 SDK | Previously passed on the `HaoStress` fixture; current runtime regression is unresolved | Build on Intel after a compatible runtime is available |
+| Simulator runtime | Unavailable or stuck during installation | Test on a physical iPhone, another Mac, or a remote Mac |
+| Device testing | Not part of the verified installer result | Use a connected iPhone or a separate test host |
+| Archive, signing, and export | Production project flow not verified | Xcode 27 / `xcodebuild` plus a compatible signing setup |
+| Upload and distribution | Not verified by this project | Transporter or the App Store Connect API, then TestFlight/App Store Connect |
+
+The lack of a local Simulator does not by itself prevent an SDK device build. The current blocker is that the newer runtime candidate does not yet pass repeatable builds; the released installer still uses an older runtime. The refreshed Hao source is on the local `main` branch, but a new runtime archive is not ready to publish: its 16 compiled-in ABI tables target macOS 27.2.1 / 26B131 rather than Tahoe 26.7.4 / 25G424. The release builder now detects this mismatch and stops before producing an incompatible payload. See [runtime and cache status](docs/STATUS.md).
+
+For Macs with only a plain `x86_64` dyld cache and no `x86_64h` cache, the installer can identify the cache and relink Xcode skeletons, but a matching runtime has not been validated yet.
 
 ## Latest local installer candidate
 
