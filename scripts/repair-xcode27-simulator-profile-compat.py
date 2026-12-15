@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -25,6 +26,18 @@ HOST_FRAMEWORK_INFO = pathlib.Path(
     "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist"
 )
 ACTIVE_PROCESSES = ("Xcode", "CoreSimulatorService", "simdiskimaged", "Simulator", "simctl")
+
+
+def profile_policy(version: object) -> str:
+    """Only apply the legacy schema conversion to the host it was tested on."""
+    if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+)*", version):
+        fail(f"Cannot identify the CoreSimulator framework version: {version!r}.", 65)
+    parts = tuple(int(part) for part in version.split("."))
+    if parts[:2] == (1051, 54):
+        return "legacy"
+    if parts[:2] >= (1174, 21):
+        return "native"
+    fail(f"Unsupported CoreSimulator version {version!r}; no profile changes were made.", 65)
 
 
 def fail(message: str, code: int = 1) -> "NoReturn":
@@ -175,10 +188,15 @@ def main() -> int:
         if system_target:
             if os.geteuid() != 0:
                 fail("System profile operations require sudo. No change was made.", 77)
-            ensure_quiescent()
             version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
-            if version != "1051.54":
-                fail(f"This compatibility mapping targets CoreSimulator 1051.54; found {version!r}.", 65)
+            policy = profile_policy(version)
+            if policy == "native" and not args.restore:
+                print(f"CoreSimulator {version} uses the current profile schema; legacy mapping skipped.")
+                if args.apply:
+                    print("Profiles needing legacy screen fields: 0")
+                    print("No profile changes are needed.")
+                return 0
+            ensure_quiescent()
     if args.preflight:
         if not system_target:
             fail("--preflight is only valid for the system profile directory.", 64)

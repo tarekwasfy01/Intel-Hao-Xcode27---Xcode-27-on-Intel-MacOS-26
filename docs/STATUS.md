@@ -1,5 +1,13 @@
 # Project status
 
+## Installer Beta 3.1 — CoreSimulator profile policy
+
+Fixes an installation failure after license review when the host reports
+CoreSimulator 1174.21. The legacy 1051.54 profile migration now runs only on
+that host version. Native 1174.21 profiles are left unchanged. This change
+does not validate Simulator boot or change the Beta 3 runtime payload.
+Regression tests cover both version branches and unsupported versions.
+
 ## Beta 3 runtime and repeat builds — 2026-12-15
 
 The published [Beta 3 runtime](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/hao-v0.2.0-beta3-runtime) reuses the tested libhao SHA-256 `1f5bd79e39cfbd23679d8ae9641f9463ecb0d6c28e9c0f49d3b74e65774fb9b0`.

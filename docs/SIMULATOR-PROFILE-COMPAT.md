@@ -1,5 +1,17 @@
 # CoreSimulator profile compatibility experiment
 
+## Host version selection — 2026-12-15
+
+The installer applies the legacy screen-field migration only to CoreSimulator
+1051.54. For 1174.21 and newer, it preserves native profiles and skips the
+legacy migration. Unrecognized intermediate versions stop safely with a
+diagnostic. The native path does not require simulator processes to be idle
+because it makes no profile changes. Run
+`python3 scripts/tests/test_simulator_profile_policy.py` for policy regression
+tests. This check does not establish Simulator boot compatibility.
+
+# CoreSimulator profile compatibility experiment
+
 ## Finding
 
 The host currently has CoreSimulator 1051.54. Device profiles can store screen

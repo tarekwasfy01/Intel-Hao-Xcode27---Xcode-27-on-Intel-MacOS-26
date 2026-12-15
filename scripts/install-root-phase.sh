@@ -41,7 +41,7 @@ embedded_marker="$support/embedded-xcode-path"
 expected_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
 # Check that the host profile repair can run before embedding modifies Xcode.
 # If simulator services are active, stop here with the Xcode bundle untouched.
-echo "[simulator-profiles] Checking CoreSimulator 1051.54 and confirming simulator services are idle before installation changes."
+echo "[simulator-profiles] Checking the host schema policy before installation changes."
 installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --preflight
 embedded_ok=NO
 runtime_matches_payload=NO
@@ -111,11 +111,9 @@ else
     echo "[privileged] A completed Hao embed for this exact Xcode build is recorded; keeping the existing runtime."
 fi
 
-# Xcode 27 stores simulator screen dimensions in capabilities.plist while the
-# Tahoe CoreSimulator host (1051.54) still reads the legacy profile.plist
-# fields. Repair the host's profiles from their existing capabilities data,
-# with a dated rollback copy, before xcodebuild or the launcher probes them.
-echo "[simulator-profiles] Adding legacy screen fields required by the Tahoe CoreSimulator host; originals are backed up."
+# Only the legacy 1051.54 host needs screen fields copied from capabilities.
+# Current CoreSimulator hosts retain their native profiles unchanged.
+echo "[simulator-profiles] Applying the host-specific profile policy; legacy changes are backed up."
 installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --apply
 profile_status=$(installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py")
 echo "$profile_status"
