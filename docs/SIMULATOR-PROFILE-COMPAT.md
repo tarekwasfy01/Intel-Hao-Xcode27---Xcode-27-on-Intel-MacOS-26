@@ -4,7 +4,10 @@
 
 The installer applies the legacy screen-field migration only to CoreSimulator
 1051.54. For 1174.21 and newer, it preserves native profiles and skips the
-legacy migration. Unrecognized intermediate versions stop safely with a
+legacy migration. Preflight, apply, verification and dry-run use the same
+policy. Earlier installers could apply the native policy and then incorrectly
+verify against legacy fields, reporting missing fields after a successful
+no-op. Unrecognized intermediate versions stop safely with a
 diagnostic. The native path does not require simulator processes to be idle
 because it makes no profile changes. Run
 `python3 scripts/tests/test_simulator_profile_policy.py` for policy regression

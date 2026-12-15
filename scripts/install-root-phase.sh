@@ -104,6 +104,13 @@ if [[ "$embedded_ok" != YES ]]; then
         }
     fi
     installer_python "$payload/scripts/validate-xcode-tool-stubs.py" "$xcode"
+    # Embedding is complete even if a later profile or launcher step fails.
+    # Record it now so a retry can reuse the verified bundle.
+    marker_tmp=$(/usr/bin/mktemp "$support/.embedded-xcode-path.XXXXXX")
+    /usr/bin/printf '%s\n%s\n' "$xcode" "$expected_build" > "$marker_tmp"
+    /usr/sbin/chown "$(/usr/bin/stat -f '%u:%g' "$user_home")" "$marker_tmp"
+    /bin/chmod 644 "$marker_tmp"
+    /bin/mv -f "$marker_tmp" "$embedded_marker"
     /bin/rm -rf "$tmp"
     trap - EXIT
     echo "[privileged] Hao embedding completed."
@@ -115,7 +122,10 @@ fi
 # Current CoreSimulator hosts retain their native profiles unchanged.
 echo "[simulator-profiles] Applying the host-specific profile policy; legacy changes are backed up."
 installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --apply
-profile_status=$(installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py")
+if ! profile_status=$(installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --verify); then
+    echo "[simulator-profiles] Profile verification failed; stopping before launcher deployment." >&2
+    exit 69
+fi
 echo "$profile_status"
 if ! /usr/bin/printf '%s\n' "$profile_status" | /usr/bin/grep -q '^Profiles needing legacy screen fields: 0$'; then
     echo "[simulator-profiles] Profile verification found fields still missing; stopping before launcher deployment." >&2

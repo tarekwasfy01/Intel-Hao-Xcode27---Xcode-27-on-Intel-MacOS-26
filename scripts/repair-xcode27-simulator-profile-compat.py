@@ -177,6 +177,8 @@ def main() -> int:
     operation.add_argument("--preflight", action="store_true",
                            help="check system profile host and simulator quiescence without changing files")
     operation.add_argument("--apply", action="store_true", help="write changes; default is a dry run")
+    operation.add_argument("--verify", action="store_true",
+                           help="verify the host-specific policy without changing files")
     operation.add_argument("--restore", nargs="?", const=pathlib.Path("AUTO"), type=pathlib.Path,
                            help="restore files from a dated backup (defaults to latest backup)")
     args = parser.parse_args()
@@ -184,18 +186,18 @@ def main() -> int:
     if not root.is_dir():
         fail(f"Simulator profile directory not found: {root}", 69)
     system_target = root == DEFAULT_ROOT.resolve()
-    if args.preflight or args.apply or args.restore:
-        if system_target:
-            if os.geteuid() != 0:
-                fail("System profile operations require sudo. No change was made.", 77)
-            version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
-            policy = profile_policy(version)
-            if policy == "native" and not args.restore:
-                print(f"CoreSimulator {version} uses the current profile schema; legacy mapping skipped.")
-                if args.apply:
-                    print("Profiles needing legacy screen fields: 0")
-                    print("No profile changes are needed.")
-                return 0
+    if system_target:
+        if (args.preflight or args.apply or args.restore) and os.geteuid() != 0:
+            fail("System profile operations require sudo. No change was made.", 77)
+        version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
+        policy = profile_policy(version)
+        if policy == "native" and not args.restore:
+            print(f"CoreSimulator {version} uses the current profile schema; legacy mapping skipped.")
+            if not args.preflight:
+                print("Profiles needing legacy screen fields: 0")
+                print("No profile changes are needed.")
+            return 0
+        if args.preflight or args.apply or args.restore:
             ensure_quiescent()
     if args.preflight:
         if not system_target:
@@ -221,6 +223,8 @@ def main() -> int:
     if not changes:
         print("No profile changes are needed.")
         return 0
+    if args.verify:
+        fail("Legacy profile verification found missing screen fields.", 69)
     if not args.apply:
         print("Dry run only. Re-run with --apply to create a backup and write these fields.")
         for profile, fields in changes[:8]:

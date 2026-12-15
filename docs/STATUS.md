@@ -1,5 +1,14 @@
 # Project status
 
+## Installer Beta 3.5 — profile verification and resume
+
+Profile verification now uses the same host-specific policy as apply. Native
+1174.21 profiles no longer fail a legacy-field check. The installer records
+the verified embed before profile and launcher deployment so a later failure
+can be resumed. Policy regression tests pass with isolated profile fixtures.
+Full installation on a second Mac remains to be verified.
+
+
 ## Installer Beta 3.4 — missing skeleton recovery
 
 The installer now prepares missing linker skeletons for the exact local Xcode
