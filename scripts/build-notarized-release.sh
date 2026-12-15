@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version=${PKG_VERSION:-0.2.0-alpha1}
+version=${PKG_VERSION:-0.2.0-beta3.5}
 pkg=${1:-"$root/dist/Intel-Hao-Xcode27-Installer-$version.pkg"}
 app=${INSTALLER_APP_PATH:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
 app_zip="${pkg%.pkg}.app.zip"

@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
-app_version=${INSTALLER_VERSION:-0.2.0-alpha1}
+app_version=${INSTALLER_VERSION:-0.2.0-beta3.5}
 bundle_identifier=${INSTALLER_BUNDLE_ID:-com.intelhaoxcode.installer}
 app_sign_identity=${APP_SIGN_IDENTITY:-}
 if [[ "$app" != /* ]]; then app="$root/$app"; fi

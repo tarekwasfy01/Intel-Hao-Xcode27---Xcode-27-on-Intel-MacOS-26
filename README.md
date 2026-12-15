@@ -2,6 +2,10 @@
 
 Intel-Hao-Xcode27 runs Xcode 27.2 through Hao on Intel Macs running macOS Tahoe. The goal is to keep Intel machines useful for iOS 27 SDK and macOS builds.
 
+## Latest installer
+
+[Download Intel-Hao-Xcode27 Installer 0.2.0 Beta 3.5](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/latest). The Developer ID signed and Apple-notarized package includes the corrected CoreSimulator profile verification and resume handling. Installation was reported successful on a second Mac.
+
 ## Current status
 
 The [Beta 3 runtime prerelease](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/hao-v0.2.0-beta3-runtime) contains the previously tested Hao binary. On Intel macOS 26.7.4 (25G424), Xcode 27.2 (27B52), repeat unsigned Debug builds succeeded for GeoDataConverter on macOS and ChemSplash for the iOS device SDK. Earlier tests covered additional projects; see the [build matrix](docs/STATUS.md) for individual results and conditions.

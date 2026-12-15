@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
-version=${PKG_VERSION:-0.2.0-alpha1}
+version=${PKG_VERSION:-0.2.0-beta3.5}
 out=${2:-"$root/dist/Intel-Hao-Xcode27-Installer-$version.pkg"}
 [[ ! -e "$out" ]] || { echo "Output already exists; choose a fresh package path: $out" >&2; exit 73; }
 if [[ "${SKIP_APP_BUILD:-NO}" != "YES" ]]; then
