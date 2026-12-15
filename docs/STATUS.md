@@ -1,5 +1,16 @@
 # Project status
 
+## Installer Beta 3.3 — universal image embedding
+
+A universal Accessibility Inspector image could be skipped by Hao when a
+caller omitted `--translate`. The unchanged Apple Intel slice then failed
+the DisableLV check. The image-set and skeleton builders now allow universal
+translation consistently and retain library validation. The image-set wrapper
+also rejects a successful process that only reports a skip. Isolated copies
+of the Xcode 27.2 Accessibility Inspector were embedded and their Intel
+entitlements checked in both caller modes. A full Xcode installation on the
+target Mac remains unverified.
+
 ## Installer Beta 3.2 — embedder dependency fix
 
 Beta 3.1 omitted `hao_macho.py` from the installer’s standalone

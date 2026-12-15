@@ -82,13 +82,11 @@ def main() -> int:
             "--bundle-runtime",
             rel_runtime,
             "--public-entitlements-only",
+            "--keep-library-validation",
+            "--translate",
             "--save-skeletons",
             str(skeletons),
         ]
-        if program == main_image.resolve() or program in universal:
-            command.append("--translate")
-        if program == main_image.resolve():
-            command.append("--keep-library-validation")
         with tempfile.TemporaryDirectory(prefix="hao-host-skeleton-", dir=skeletons) as work:
             output = Path(work) / "embedded-image"
             command += ["--out", str(output), str(program)]

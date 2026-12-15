@@ -14,6 +14,17 @@ import sys
 import tempfile
 
 
+def embed_command(args, relative_runtime):
+    # The same validation policy applies to ARM-only helpers and universal
+    # tools. Some helpers launch XPC children even when they have no Intel slice.
+    command = [sys.executable, args.embed, "--in-place", "--stub", args.stub,
+               "--bundle-runtime", relative_runtime, "--skeletons", args.skeletons,
+               "--public-entitlements-only", "--keep-library-validation", "--translate"]
+    if args.x86_cache:
+        command += ["--x86-cache", args.x86_cache]
+    return command
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--x86-cache", help="exact host dyld cache file selected for this Hao payload")
@@ -69,17 +80,13 @@ def main():
 
     def embed_one(task):
         (path, rel), = task
-        command = [sys.executable, args.embed, "--in-place", "--stub", args.stub,
-                   "--bundle-runtime", rel, "--skeletons", args.skeletons,
-                   "--public-entitlements-only"]
-        if args.x86_cache:
-            command += ["--x86-cache", args.x86_cache]
-        if args.translate:
-            command[2:2] = ["--translate", "--keep-library-validation"]
+        command = embed_command(args, rel)
         result = subprocess.run(command + [path], capture_output=True, text=True)
         if result.returncode:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
             raise RuntimeError(f"{path}: {detail}")
+        if not any(line.startswith(("ok\t", "translated\t")) for line in result.stdout.splitlines()):
+            raise RuntimeError(f"{path}: Hao did not embed this image: {result.stdout.strip()}")
         check = subprocess.run(
             ["/usr/bin/codesign", "-d", "--arch", "x86_64", "--entitlements", "-", "--xml", path],
             capture_output=True,
