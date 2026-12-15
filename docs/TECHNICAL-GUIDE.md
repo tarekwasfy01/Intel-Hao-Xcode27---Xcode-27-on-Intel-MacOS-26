@@ -24,15 +24,15 @@ The exact prebuilt payload is valid only for this matrix:
 | Native host dyld cache | x86_64h, UUID 196F330150DA380B8364BE52D4538D1B |
 | Hao guest dyld cache | arm64e from macOS 26.6.2 build 25G83, device Mac14,8, UUID F2E86C53-6052-388B-BA71-5A0C9B569413 |
 | Current vendored Hao source | lythka/hao-runtime commit d25585f7d4ad1215953fc0ee2fe9876c339e5944 |
-| Current Tahoe integration patch | `patches/hao-runtime/xcode27-tahoe.patch`, SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`; regenerated from the exact pinned commit and `git apply --check` passes |
+| Tahoe integration patch | `patches/hao-runtime/xcode27-tahoe.patch`, SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`; stale relative to the vendored tree and not reproducible until its exact pinned upstream base is restored |
 | Existing prebuilt release base | f3abab48c2a6022c2bd1a24aede6ba42fdb7076e (see `releases/prebuilt-tahoe.json`) |
 
 The full vendored source is updated independently from released binaries. The
-source at the current upstream base and integration patch compiled successfully
-with `XCODE27_IBTOOL_COMPAT=1` and the project Tahoe flags. The already-built
-prebuilt artifact and Beta2 installer still contain the prior runtime; a new
-runtime payload and installer must be built and tested before a later release
-can claim the refreshed implementation.
+vendored tree compiles with `XCODE27_IBTOOL_COMPAT=1` and the project Tahoe
+flags, but the standalone integration patch has not been validated against its
+declared base. The already-built prebuilt artifact and Beta2 installer still
+contain the prior runtime; a new runtime payload and installer must be built
+and tested before a later release can claim the refreshed implementation.
 
 The release manifest is `releases/prebuilt-tahoe.json`. The payload archive
 SHA-256 is `a7a7c8fa0f00fe19f61e4f28e618703d9d4271fc2a3cd36fc08140a5088af55a`.
@@ -252,15 +252,37 @@ The installer now has a narrow runtime bridge for NullMoth-translated Mach-O
 dynamic libraries. `scripts/prepare-nullmoth-provider.sh` translates one
 ARM-only `MH_DYLIB` with the bundled xlat2 source and publishes the universal
 output to `~/Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache/<source-sha256>/`.
-The GUI's full-translation action scans the selected Xcode `Contents` tree and
-`/Library/Developer/PrivateFrameworks`, rather than maintaining a fixed
-simulator-framework name list. New or unsupported dylibs can be retried later;
-completed exact-hash entries are reused.
+The GUI's full-translation action uses a header-only Mach-O scanner to
+inventory the selected Xcode `Contents` tree and
+`/Library/Developer/PrivateFrameworks`; it avoids invoking `lipo` on resource
+files, serializes cache publication, and pauses before a configurable
+free-space reserve. `provider-manifest.tsv` records ready and failed entries.
+The broad scan is resumable and completed exact-hash entries are reused.
 The cache contains `provider.dylib`, `abi-compat.dylib`, the sibling
 `MacOS-arm2x86` translated dependency closure required by xlat2 constructors,
-and a `provider.meta` record binding the source, provider, and ABI bridge hashes.
-The GUI launchers export `HAO_NULLMOTH_CACHE` to this location and enable
-`HAO_NULLMOTH_ENABLE_PROVIDERS=1`. For an Xcode-bundle dependency, Hao still
+and a `provider.meta` record binding the source, provider, and ABI bridge hashes
+to a fingerprint of the NullMoth translator, LLVM tools, Hao export bridge,
+embedded Python and `libhao.dylib` when present, and compiler file identity.
+The launcher passes the same fingerprint into Hao. If the bundled translator
+or runtime changes, Hao declines an old provider and queues the source for
+refresh; the existing guest/JIT path stays available.
+The launchers export `HAO_NULLMOTH_CACHE` and `HAO_NULLMOTH_MISS_QUEUE` to the
+user cache and enable `HAO_NULLMOTH_ENABLE_PROVIDERS=1`. On a provider miss,
+Hao appends only the canonical image path to a private per-user queue; it does
+not hash the library on Xcode's load thread. Hao immediately continues its
+normal guest/JIT path. A per-user
+LaunchAgent starts `scripts/nullmoth-provider-worker.sh` after installation
+and at login. It validates queued paths against the selected Xcode bundle,
+Apple system framework/library directories, or Developer private-framework
+tree; then it hashes the source and builds one provider at a time at low
+priority. The queue resumes after interruption and duplicate paths in a batch
+are collapsed. Failed attempts retry after a bounded backoff or immediately
+after the translator, LLVM, or bridge fingerprint changes. A cached provider
+with translated Swift async/`swiftcc` functions is recorded as unsupported,
+and Hao does not enqueue it repeatedly when it declines that provider. A
+shared lock prevents the worker from racing the manual broad scan. It does not
+translate code while Xcode executes or patch Xcode in place. For an
+Xcode-bundle dependency, Hao still
 tries a prepared exact-hash provider before its ordinary guest/JIT loader for
 app-domain libraries. If no provider is present or it cannot be loaded, Hao
 continues through its guest/JIT path. The compatibility bridge exports NullMoth's
@@ -279,7 +301,16 @@ return-fallthrough table.
 In `runtime.c`, Hao's dependency resolver can look up a provider for the exact
 candidate hash after native loading fails, check user ownership/permissions
 and hashes, then ask native dyld to load the x86_64 slice. It preloads the
-matching ABI bridge with `RTLD_GLOBAL`. On this macOS build, `dlsym` does not
+matching ABI bridge with `RTLD_GLOBAL`. This route is not usable when the
+translated Apple program requires Library Validation: Hao mirrors that policy
+by setting `CS_REQUIRE_LV`, and native dyld rejects the ad-hoc/user-cache
+provider because it has no matching Apple Team ID. Hao now detects that case
+before hashing or queuing the provider and continues through its signed guest
+loader/JIT path. This avoids repeated guaranteed-to-fail loads; it does not
+make NullMoth providers available to Library-Validated processes. Supporting
+those processes requires a provenance-preserving provider loader inside Hao,
+not an exception that lets native dyld map arbitrary cache files. On this
+macOS build, `dlsym` does not
 expose xlat2's generated wrapper exports even though they are present in the
 Mach-O export trie. The new `nullmoth_exports.c` resolver finds a callable
 wrapper in the loaded provider's trie and binds that native address into Hao's
@@ -418,9 +449,13 @@ CLI list throws during service connection. Even a successful CLI list would
 not prove Xcode GUI runtime download, launchd/XPC identity, device boot,
 signing, or runtime installation. Hao JIT
 and Hao AOT remain independent; there is no automatic conversion from a newly
-observed Hao JIT image to NullMoth format. The bundled NullMoth source is under
-PolyForm Noncommercial; inspect the full license before redistribution for a
-commercial purpose.
+observed Hao JIT image to HAOAOT2 format. The dependency-miss queue is a
+separate trigger for NullMoth providers. One local inventory found 902 ARM-only
+dynamic libraries (3.14 GiB of source data); this is inventory evidence, not
+proof that all candidates can be translated or loaded. A large first provider
+was interrupted before publication, so it is not counted as a ready cache
+entry. The bundled NullMoth source is under PolyForm Noncommercial; inspect the
+full license before redistribution for a commercial purpose.
 
 ## 7. System Components and code-signing behavior
 

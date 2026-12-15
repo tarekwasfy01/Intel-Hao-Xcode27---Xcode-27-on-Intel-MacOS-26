@@ -190,6 +190,7 @@ static int oslog_immutable(const void *p, size_t n)
 }
 
 static int run_guest(const char *path, int fd, hao_slice *mapped, const char *mapped_path, int entry, int argc, char **argv, char **envp);
+static void hao_asset_tool_jsc_policy(const char *argv0);
 static int refuse(const char *exe, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /*
@@ -1023,6 +1024,10 @@ int hao_cli_main(int argc, char **argv, char **envp)
     base = strrchr(base, '/') ? strrchr(base, '/') + 1 : base;
     int procname[2] = {CTL_KERN, KERN_PROCNAME};
     sysctl(procname, 2, NULL, NULL, (void *)base, strlen(base));
+    /* The CLI guest path does not pass through hao_self_main. Apply the same
+     * narrowly scoped JavaScriptCore policy before run_guest loads actool or
+     * ibtoold and their image graphs. */
+    hao_asset_tool_jsc_policy(guest_path);
     return run_guest(guest_path, fd, NULL, NULL, HAO_ENTRY_CLI, argc, argv, envp);
 }
 
@@ -1111,9 +1116,43 @@ static int refuse(const char *exe, const char *fmt, ...)
     return 126;
 }
 
+/* JavaScriptCore's ARM JIT creates anonymous executable pages at runtime.
+ * Those pages are not Mach-O images and cannot be translated by Hao. Keep
+ * the fallback narrow: actool and ibtoold can use JSC's interpreter while
+ * Xcode and unrelated tools retain their normal JIT behavior. This must run
+ * before guest dyld loads the tool's image graph. */
+static void hao_asset_tool_jsc_policy(const char *argv0)
+{
+    const char *name = argv0 ? strrchr(argv0, '/') : NULL;
+    name = name ? name + 1 : argv0;
+    /* Xcode exposes Interface Builder through `ibtool`; its implementation
+     * later reports itself as `ibtoold` while running in the same process.
+     * Match both names before the guest image graph is initialized. */
+    if (!name || (strcmp(name, "actool") != 0 && strcmp(name, "ibtool") != 0 &&
+                  strcmp(name, "ibtoold") != 0)) return;
+
+    const char *setting = getenv("INTEL_HAO_JSC_USE_JIT");
+    if (!setting || (strcmp(setting, "0") != 0 && strcmp(setting, "1") != 0)) setting = "0";
+    if (setenv("JavaScriptCoreUseJIT", setting, 1) != 0) {
+        fprintf(stderr, "hao: cannot set JavaScriptCoreUseJIT for %s: %s\n", name, strerror(errno));
+        return;
+    }
+    /* JSC also exposes runtime options through JSC_<option>. The legacy
+     * switch alone is not sufficient on current WebKit builds: JSC may still
+     * create ARM executable pages while initializing the asset tools. */
+    if (setenv("JSC_useJIT", setting, 1) != 0) {
+        fprintf(stderr, "hao: cannot set JSC_useJIT for %s: %s\n", name, strerror(errno));
+        return;
+    }
+    if (getenv("HAO_VERBOSE"))
+        fprintf(stderr, "hao: %s JavaScriptCore JIT %s (JavaScriptCoreUseJIT=%s, JSC_useJIT=%s)\n",
+                name, strcmp(setting, "0") == 0 ? "disabled" : "enabled", setting, setting);
+}
+
 int hao_self_main(int argc, char **argv, char **envp, char **apple)
 {
     char exe[1100], vpath[MAXPATHLEN], self[64];
+    hao_asset_tool_jsc_policy(argc > 0 && argv ? argv[0] : NULL);
     hao_phase_mark();
     int pid1 = getpid() == 1;
     if (pid1) pid1_setup();

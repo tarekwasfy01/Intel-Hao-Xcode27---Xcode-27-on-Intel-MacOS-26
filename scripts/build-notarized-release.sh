@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version=${PKG_VERSION:-0.2.0-alpha1}
 pkg=${1:-"$root/dist/Intel-Hao-Xcode27-Installer-$version.pkg"}
-app="$root/dist/Intel-Hao-Xcode27 Installer.app"
+app=${INSTALLER_APP_PATH:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
 app_zip="${pkg%.pkg}.app.zip"
 
 : "${APP_SIGN_IDENTITY:?Set APP_SIGN_IDENTITY to the Developer ID Application certificate name}"
@@ -16,7 +16,7 @@ case "$INSTALLER_IDENTITY" in "Developer ID Installer:"*) ;; *) echo "INSTALLER_
 [[ ! -e "$app_zip" ]] || { echo "App ZIP already exists: $app_zip" >&2; exit 73; }
 
 INSTALLER_VERSION="$version" \
-INSTALLER_EXTERNAL_HAO=YES \
+INSTALLER_EXTERNAL_HAO="${INSTALLER_EXTERNAL_HAO:-YES}" \
 APP_SIGN_IDENTITY="$APP_SIGN_IDENTITY" \
 INSTALLER_IDENTITY="$INSTALLER_IDENTITY" \
 ALLOW_UNSIGNED_PKG=NO \

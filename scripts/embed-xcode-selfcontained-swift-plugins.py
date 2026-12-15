@@ -94,7 +94,7 @@ def main():
         os.unlink(output_name)
         output = Path(output_name)
         command = [sys.executable, str(embed), "--translate", "--self-contained",
-                   "--stub", str(stub), "--bundle-runtime", relative_runtime,
+                   "--public-entitlements-only", "--stub", str(stub), "--bundle-runtime", relative_runtime,
                    "-o", str(output), str(program)]
         if x86_cache:
             command[3:3] = ["--x86-cache", str(x86_cache)]

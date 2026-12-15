@@ -1,21 +1,32 @@
 Upstream: https://github.com/lythka/hao-runtime
+
+## Integration snapshot — 2026-12-15
+
+Public upstream still resolved to `d25585f7d4ad1215953fc0ee2fe9876c339e5944`.
+The integration patch has been regenerated against this commit and checked
+with `git apply --check`. The current source includes fixes beyond the
+published Beta 3 binary, which was retained by exact hash after successful
+build tests.
+
 Pinned upstream commit: d25585f7d4ad1215953fc0ee2fe9876c339e5944
-Upstream main rechecked: 2026-12-11; it resolves to the same pinned commit.
+Upstream main cloned and rechecked: 2026-12-13; it still resolves to the
+same pinned commit. The fetched public branches are older (latest branch tip
+observed: 2026-11-24); no upstream commits from 2026-12-12 were available.
+The clone is retained under `.work/hao-runtime-upstream-20261213-retry` for
+this comparison.
 
 This tree is the complete vendored Hao runtime source used by Intel-Hao-Xcode27,
-with the project's Xcode 27 / macOS Tahoe integration applied in place. The
-integration patch is retained at
-`../../patches/hao-runtime/xcode27-tahoe.patch` (SHA-256
-`685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`). It was
-regenerated from the pinned upstream tree and `git apply --check` passes against
-that exact commit. Local Xcode smoke fixtures under `tests/xcode-fixtures/` are
-maintainer test inputs and are not part of the upstream integration patch.
+with the Xcode 27 / macOS Tahoe integration applied in place. The integration
+patch at `../../patches/hao-runtime/xcode27-tahoe.patch` is generated against
+the pinned upstream commit above. It includes local integration and test changes.
+Build output and Python bytecode are excluded.
 
-The current source builds with the project's Tahoe/Xcode 27 flags. With the
-exact installer flags, the isolated storyboard compile passes; iOS asset
-compilation still crashes in the CoreSimulator/ObjC path. This source and
-patch are not release acceptance evidence. The complete integrated source tree
-here is the buildable source of truth. See the repository's technical guide and
-licensing page for provenance and component terms.
+The current source builds with the project's Tahoe/Xcode 27 flags. The
+native dlsym path checks published guest handles without taking the loader
+lock for native handles. This addresses a lock inversion observed in an
+ibtoold sample involving dyld's Metal driver initialization. Full build
+results and remaining limitations are recorded in the repository status
+documentation. A successful build on this host does not establish support
+for every host cache or a release acceptance result.
 
 Generated build output and caches are not part of this source snapshot.

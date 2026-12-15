@@ -329,7 +329,12 @@ int hao_fmt_types_chars(const void *s, int w, uint64_t len, char *ty, int max, b
         if (!c || n >= max) return -1;
         if (in(c, "aA") && hex_open && !L) ty[n++] = addr ? 'a' : 'x';
         else if (in(c, "aAeEfFgG")) ty[n++] = L ? 'L' : 'd';
-        else if (in(c, "diouxXcCsSpn@DOU")) ty[n++] = 'i';
+        /* Keep Objective-C object conversions distinct from integers. The
+         * native formatter asks the host ObjC runtime to inspect %@ values;
+         * a malformed guest Optional can otherwise pass a small sentinel
+         * such as 0x10 and crash inside objc_opt_respondsToSelector. */
+        else if (c == '@') ty[n++] = 'o';
+        else if (in(c, "diouxXcCsSpnDOU")) ty[n++] = 'i';
         else return -1;
     }
     return n;

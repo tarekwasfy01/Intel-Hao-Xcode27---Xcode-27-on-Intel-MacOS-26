@@ -525,15 +525,15 @@ env HAO_DIAG_DIR="$M" timeout -s KILL "$T" "$HAO" "$G" >/dev/null 2>&1; rc=$?
 m1=$(stat -f %Lp "$M/console.log" 2>/dev/null); m2=$(stat -f %Lp "$M/.lock" 2>/dev/null)
 [ $rc = 7 ] && [ "$m1" = 600 ] && [ "$m2" = 600 ] && pass "M log and lock are 0600" || bad "M modes: rc=$rc console.log $m1 .lock $m2"
 chmod 644 "$M/console.log"
-m=$(python3 -I - "$HAO" "$G" "$M" "$T" <<'EOF'
+m=$(python3 -I - "$HAO" "$G" "$M" "$T" "$repo/tools/timeout" <<'EOF'
 import fcntl, os, subprocess, sys, time
-hao, guest, d, t = sys.argv[1:]
+hao, guest, d, t, timeout = sys.argv[1:]
 fd = os.open(d, os.O_RDONLY)
 fcntl.flock(fd, fcntl.LOCK_EX)
 runs = []
 for k in range(5):
     t0 = time.monotonic()
-    r = subprocess.run(['timeout', '-s', 'KILL', t, hao, guest], env={'HAO_DIAG_DIR': d, 'PATH': '/usr/bin:/bin'}, capture_output=True)
+    r = subprocess.run([timeout, '-s', 'KILL', t, hao, guest], env={'HAO_DIAG_DIR': d, 'PATH': '/usr/bin:/bin'}, capture_output=True)
     runs.append((time.monotonic() - t0, r.returncode))
 mode = os.stat(d + '/console.log').st_mode & 0o7777
 print('%s %o %.0f' % ('ok' if all(rc == 7 for _, rc in runs) else 'rc', mode, 1000 * min(s for s, _ in runs)))
@@ -549,7 +549,7 @@ set -- $m
 # which any user may read from a public one. The timed run emits startup diagnostics through the same private sink.
 # Confirm the selected guest emits a record beyond the normal boot header.
 producer=$(mktemp -d "$OUT/diag-producer.XXXXXXXX") || exit 1
-timeout -s KILL "$T" env -i PATH=/usr/bin:/bin HAO_DIAG_DIR="$producer" HAO_DIAG_TIME=1 "$HAO" "$G" >/dev/null 2>&1
+"$repo/tools/timeout" -s KILL "$T" env -i PATH=/usr/bin:/bin HAO_DIAG_DIR="$producer" HAO_DIAG_TIME=1 "$HAO" "$G" >/dev/null 2>&1
 if [ "$?" -ne 7 ] || ! grep -q 'phase ' "$producer/console.log"; then bad "M timed guest produced no phase diagnostic"; fi
 for d in w777 r555; do mkdir -p "$OUT/$d"; done; chmod 777 "$OUT/w777"; chmod 555 "$OUT/r555"
 m=$(python3 -I - "$HAO" "$G" "$OUT" "$T" <<'EOF'

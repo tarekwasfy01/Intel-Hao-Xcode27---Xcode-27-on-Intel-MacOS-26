@@ -21,9 +21,11 @@
  * A row the walk cannot apply is refused per the boundary policy
  * (swiftvalue.c), at the call: a REFUSE verdict, a type that does not
  * resolve or whose size is not the row's words, a location hao_native_call
- * does not pass, a value of an indirect result, a coroutine or an async
- * function that needs more than a move. A function without a row keeps the
- * policy for uncertified values.
+ * does not pass, an unsupported indirect result, a coroutine or an async
+ * function that needs more than a move. Mapped indirect results use the
+ * metadata's native size and are converted in the caller-provided buffer
+ * after the native call; no size or layout is inferred from the result
+ * pointer. A function without a row keeps the policy for uncertified values.
  *
  * The callback direction: a METHOD_DESCRIPTOR row names a protocol
  * requirement or a class method (...Tq) the other way round when native code
@@ -64,6 +66,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+
+/* libdyld's direct image queries avoid dladdr's additional closest-symbol
+ * walk. Hao's identity interposer routes guest addresses through its image
+ * registry and leaves native addresses to dyld. */
+extern const struct mach_header *dyld_image_header_containing_address(const void *addr);
+extern const char *dyld_image_path_containing_address(const void *addr);
 
 enum { SWIFTCALL_GETTER = 1, SWIFTCALL_SETTER, SWIFTCALL_MODIFY, SWIFTCALL_FUNCTION, SWIFTCALL_DISPATCH_THUNK,
        SWIFTCALL_METHOD_DESCRIPTOR, SWIFTCALL_ASYNC_FUNCTION_POINTER };
@@ -111,12 +119,15 @@ struct hao_swiftcall {
     sc_value v[MAX_VALUES];
     uint64_t addr, impl;       /* resolved in its library: the symbol, a descriptor's implementation; */
     bool resolved;             /* both final once this is set (release; read with acquire) */
+    uint32_t resolving;         /* one resolver; never hold the table lock across dyld */
 };
 static hao_swiftcall **rows;
 static unsigned nrows;
 static bool loaded;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static hao_gmap libs = HAO_GMAP_INIT(2, 1, 4, 14);   /* mach header -> 1 no rows, 2 rows */
+static const char foundation_next_symbol[] = "_$sSo12NSDictionaryC10FoundationE8IteratorC4nextyp3key_yp5valuetSgyF";
+static const char foundation_next_type[] = "yp3key_yp5valuetSg";
 /* A fork that cut off a writer: a load not yet published is redone from the
  * start (its rows are dropped, not freed: the writer may have been in malloc);
  * a resolution not yet published is redone at the next bind (resolve). */
@@ -124,6 +135,9 @@ void hao_swiftcall_fork_child(void)
 {
     lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
     if (!__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) { rows = NULL; nrows = 0; }
+    else for (unsigned i = 0; i < nrows; i++)
+        if (!__atomic_load_n(&rows[i]->resolved, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&rows[i]->resolving, 0, __ATOMIC_RELEASE);
 }
 
 static int arm_slot(const char *s, size_t n)
@@ -206,7 +220,9 @@ static void settle(hao_swiftcall *r)
     for (unsigned i = 0; i < r->nvalues; i++) {
         const sc_value *v = &r->v[i];
         if (v->verdict != SWIFTWALK_SAME) moves_only = false;
-        if (v->verdict != SWIFTWALK_SAME && v->role == 'i' && !r->why) r->why = "an indirect result's value is not converted by this runtime";
+        if (v->verdict != SWIFTWALK_SAME && v->role == 'i' &&
+            (r->kind != SWIFTCALL_FUNCTION || v->n != 1 || v->arm[0] != 8 || v->in[0] != 8 || !v->key) && !r->why)
+            r->why = "the indirect result does not have a supported x8/rax metadata contract";
         if (v->verdict != SWIFTWALK_SAME && !v->key && !r->why) r->why = "a class reference that is not SAME";
         if (v->verdict == SWIFTWALK_REFUSE && !r->why) r->why = "a value the call map refuses";
     }
@@ -394,14 +410,16 @@ static uint64_t descriptor_impl(const void *d)
     return rel ? (uint64_t)(uintptr_t)d + 4 + (uint64_t)(int64_t)rel : 0;
 }
 
-/* Under lock: R's addresses in its library (HANDLE, at header H). */
+/* R's addresses in its library (HANDLE, at header H). Never hold the table
+ * lock here: dlsym can re-enter Hao's loader on another dispatch queue. */
 static void resolve(hao_swiftcall *r, void *handle, const void *h)
 {
     if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE)) return;
-    Dl_info di;
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&r->resolving, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
     uint64_t addr = 0, impl = 0;
     void *a = dlsym(handle, r->symbol + (r->symbol[0] == '_'));
-    if (a && dladdr(a, &di) && di.dli_fbase == h) addr = (uint64_t)(uintptr_t)a;
+    if (a && dyld_image_header_containing_address(a) == h) addr = (uint64_t)(uintptr_t)a;
     size_t n = strlen(r->symbol);
     if (r->kind == SWIFTCALL_METHOD_DESCRIPTOR) impl = descriptor_impl((const void *)(uintptr_t)addr);
     else if (r->kind == SWIFTCALL_DISPATCH_THUNK && n > 2 && n < 1024 && !strcmp(r->symbol + n - 2, "Tj")) {
@@ -409,12 +427,49 @@ static void resolve(hao_swiftcall *r, void *handle, const void *h)
         memcpy(tq, r->symbol + (r->symbol[0] == '_'), n + 1 - (r->symbol[0] == '_'));
         tq[strlen(tq) - 1] = 'q';
         const void *d = dlsym(handle, tq);
-        if (d && dladdr(d, &di) && di.dli_fbase == h) impl = descriptor_impl(d);
+        if (d && dyld_image_header_containing_address(d) == h) impl = descriptor_impl(d);
     }
-    if (impl && (!dladdr((const void *)(uintptr_t)impl, &di) || di.dli_fbase != h)) impl = 0;
+    if (impl && dyld_image_header_containing_address((const void *)(uintptr_t)impl) != h) impl = 0;
     r->addr = addr;
     r->impl = impl;
     __atomic_store_n(&r->resolved, true, __ATOMIC_RELEASE);   /* last: a fork before this redoes it */
+    __atomic_store_n(&r->resolving, 0, __ATOMIC_RELEASE);
+}
+
+/* Foundation's NSDictionary.Iterator.next returns Optional<(key: Any,
+ * value: Any)>, an indirect Swift result on both ABIs. The generated call map
+ * is pinned to one OS cache UUID and does not include this Foundation entry.
+ * Admit only the exact exported function in the exact system Foundation
+ * image; its result is converted by the metadata-sized buffer path below. */
+static bool is_foundation_image(const char *path)
+{
+    return path && strstr(path, "/System/Library/Frameworks/Foundation.framework/") &&
+           strstr(path, "/Versions/C/Foundation");
+}
+static bool foundation_row(hao_swiftcall **out, const char *uuid, const void *h, uint64_t native,
+                           const char *path)
+{
+    if (!is_foundation_image(path)) return false;
+    void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+    if (!handle) return false;
+    void *target = dlsym(handle, foundation_next_symbol + 1);
+    if ((uint64_t)(uintptr_t)target != native) { dlclose(handle); return false; }
+    hao_swiftcall *r = NULL;
+    hao_crit_enter(); pthread_mutex_lock(&lock);
+    for (unsigned i = 0; i < nrows; i++)
+        if (!strcmp(rows[i]->symbol, foundation_next_symbol) && !strcmp(rows[i]->uuid, uuid)) { r = rows[i]; break; }
+    if (!r) {
+        r = new_row(foundation_next_symbol, uuid, SWIFTCALL_FUNCTION, SWIFTWALK_CONVERT);
+        if (r) {
+            (void)add_value(r, "i", foundation_next_type, SWIFTWALK_CONVERT, "x8:rax");
+            settle(r);
+        }
+    }
+    pthread_mutex_unlock(&lock); hao_crit_leave();
+    if (r) resolve(r, handle, h);
+    dlclose(handle);
+    *out = r;
+    return r != NULL;
 }
 
 static const void *value_type(sc_value *v);
@@ -423,36 +478,60 @@ const hao_swiftcall *hao_swiftcall_bind(uint64_t native)
     if (!native || hao_opt.no_swift_values) return NULL;
     load();
     if (!nrows) return NULL;
-    extern const struct mach_header *dyld_image_header_containing_address(const void *addr);   /* libdyld */
     hao_crit_enter();
     const struct mach_header *h = dyld_image_header_containing_address((const void *)(uintptr_t)native);
     hao_crit_leave();
     if (!h) return NULL;
-    const uint64_t *e = hao_gmap_get1(&libs, (uint64_t)(uintptr_t)h);
-    if (e && e[1] == 1) return NULL;
     char uuid[33];
-    bool any = false;
-    if (header_uuid((const struct mach_header_64 *)h, uuid))
-        for (unsigned i = 0; i < nrows && !any; i++) any = !strcmp(rows[i]->uuid, uuid);
+    bool have_uuid = header_uuid((const struct mach_header_64 *)h, uuid);
+    const uint64_t *e = hao_gmap_get1(&libs, (uint64_t)(uintptr_t)h);
     const hao_swiftcall *found = NULL;
+    const char *path = dyld_image_path_containing_address(h);
+    bool foundation = is_foundation_image(path);
+    /* Foundation probing calls dlopen/dlsym. Do it before taking the Swift
+     * table lock: dyld can re-enter Hao and invert the loader/table lock order. */
+    if (have_uuid && foundation && path) {
+        hao_swiftcall *dynamic = NULL;
+        (void)foundation_row(&dynamic, uuid, h, native, path);
+    }
     hao_crit_enter(); pthread_mutex_lock(&lock);
+    bool any = false;
+    if (have_uuid) for (unsigned i = 0; i < nrows && !any; i++) any = !strcmp(rows[i]->uuid, uuid);
+    if (e && e[1] == 1 && !any) {
+        pthread_mutex_unlock(&lock);
+        hao_crit_leave();
+        return NULL;
+    }
     if (!e) {
         bool fresh;
         uint64_t *s = hao_gmap_claim1(&libs, (uint64_t)(uintptr_t)h, &fresh);
-        if (s && fresh) { s[1] = any ? 2 : 1; hao_gmap_publish1(&libs, s, (uint64_t)(uintptr_t)h); }
+        if (s && fresh) { s[1] = any ? 2 : foundation ? 0 : 1; hao_gmap_publish1(&libs, s, (uint64_t)(uintptr_t)h); }
     }
+    hao_swiftcall **candidates = NULL;
+    unsigned ncandidates = 0;
     if (any) {
-        Dl_info di;
-        void *handle = dladdr(h, &di) && di.dli_fname ? dlopen(di.dli_fname, RTLD_LAZY | RTLD_NOLOAD) : NULL;
-        for (unsigned i = 0; i < nrows && !found; i++) {
-            hao_swiftcall *r = rows[i];
-            if (strcmp(r->uuid, uuid)) continue;
-            if (handle) resolve(r, handle, h);
-            if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE) && (r->addr == native || r->impl == native)) found = r;
-        }
-        if (handle) dlclose(handle);
+        for (unsigned i = 0; i < nrows; i++) if (!strcmp(rows[i]->uuid, uuid)) ncandidates++;
+        if (ncandidates) candidates = malloc((size_t)ncandidates * sizeof *candidates);
+        if (candidates) {
+            unsigned j = 0;
+            for (unsigned i = 0; i < nrows; i++) if (!strcmp(rows[i]->uuid, uuid)) candidates[j++] = rows[i];
+        } else ncandidates = 0;
     }
     pthread_mutex_unlock(&lock);
+    /* Resolve symbols outside the table lock. dlsym can invoke the interposed
+     * NSBundle/dyld path and re-enter this function on another dispatch queue. */
+    if (ncandidates && path) {
+        void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+        if (handle) {
+            for (unsigned i = 0; i < ncandidates && !found; i++) {
+                hao_swiftcall *r = candidates[i];
+                resolve(r, handle, h);
+                if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE) && (r->addr == native || r->impl == native)) found = r;
+            }
+            dlclose(handle);
+        }
+    }
+    free(candidates);
     /* the values' types, now: never first on a call's path (a guest signal handler's call included) */
     for (unsigned i = 0; found && i < found->nvalues; i++)
         if (found->v[i].key && found->v[i].verdict != SWIFTWALK_SAME) (void)value_type((sc_value *)&found->v[i]);
@@ -500,6 +579,7 @@ static void convert(hao_cpu *c, const hao_swiftcall *cs, uint64_t native, bool r
     hao_crit_enter();   /* the walk allocates and takes the Swift runtime's locks: no guest signal on top */
     for (unsigned i = 0; i < s->nvalues; i++) {
         sc_value *v = &s->v[i];
+        if (v->role == 'i') continue; /* buffer pointer is ABI plumbing, not the result value */
         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
         for (unsigned w = 0; w < v->n; w++) buf[i][w] = before[results ? v->out[w] : v->arm[w]];
         if (v->verdict == SWIFTWALK_SAME || !v->key) continue;
@@ -507,9 +587,30 @@ static void convert(hao_cpu *c, const hao_swiftcall *cs, uint64_t native, bool r
         if (!type) { hao_swift_call_refused(NULL, v->key, "the value's type does not resolve", s->symbol, lr, native); continue; }
         hao_swift_call_value(type, buf[i], v->n * 8, results, s->symbol, lr, native);
     }
+    /* A mapped Swift indirect result uses arm64 x8 / x86_64 swiftcc rax to
+     * carry the destination pointer. The native function writes its result
+     * into that shared guest buffer in the host representation. Convert that
+     * buffer in place after return, using the exact metadata size. */
+    if (results && !threw) for (unsigned i = 0; i < s->nvalues; i++) {
+        sc_value *v = &s->v[i];
+        if (v->role != 'i' || v->verdict == SWIFTWALK_SAME) continue;
+        const void *type = value_type(v);
+        if (!type) {
+            hao_swift_call_refused(NULL, v->key, "the indirect result type does not resolve", s->symbol, lr, native);
+            continue;
+        }
+        uint64_t address = before[v->arm[0]];
+        uint64_t bytes = hao_swift_call_value_size(type);
+        if (!address || !bytes) {
+            hao_swift_call_refused(type, v->key, "the indirect result buffer or metadata size is invalid", s->symbol, lr, native);
+            continue;
+        }
+        hao_swift_call_value(type, (void *)(uintptr_t)address, bytes, true, s->symbol, lr, native);
+    }
     hao_crit_leave();
     for (unsigned i = 0; i < s->nvalues; i++) {
         const sc_value *v = &s->v[i];
+        if (v->role == 'i') continue;
         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
         for (unsigned w = 0; w < v->n; w++) *slot(c, results ? v->arm[w] : v->in[w]) = buf[i][w];
     }
@@ -521,10 +622,13 @@ void hao_swiftcall_after(hao_cpu *c, const hao_swiftcall *s, uint64_t native) { 
 const char *hao_swiftcall_symbol_at(uint64_t native)
 {
     if (!__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) return NULL;
+    hao_crit_enter(); pthread_mutex_lock(&lock);
+    const char *symbol = NULL;
     for (unsigned i = 0; i < nrows; i++)
         if (__atomic_load_n(&rows[i]->resolved, __ATOMIC_ACQUIRE) && (rows[i]->addr == native || rows[i]->impl == native))
-            return rows[i]->symbol;
-    return NULL;
+            { symbol = rows[i]->symbol; break; }
+    pthread_mutex_unlock(&lock); hao_crit_leave();
+    return symbol;
 }
 
 /* The row of the protocol requirement or class method whose descriptor is at
@@ -571,6 +675,7 @@ void hao_swiftcall_callback(hao_cpu *c, hao_cb_frame *f, const hao_swiftcall *cs
     hao_crit_enter();
     for (unsigned i = 0; i < s->nvalues; i++) {
         sc_value *v = &s->v[i];
+        if (v->role == 'i') continue; /* buffer pointer is ABI plumbing, not the result value */
         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
         for (unsigned w = 0; w < v->n; w++) buf[i][w] = results ? *slot(c, v->arm[w]) : frame_word(f, v->cb[w]);
         if (v->verdict == SWIFTWALK_SAME || !v->key) continue;
@@ -581,6 +686,7 @@ void hao_swiftcall_callback(hao_cpu *c, hao_cb_frame *f, const hao_swiftcall *cs
     hao_crit_leave();
     for (unsigned i = 0; i < s->nvalues; i++) {
         const sc_value *v = &s->v[i];
+        if (v->role == 'i') continue;
         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
         for (unsigned w = 0; w < v->n; w++) {
             if (results) frame_set(f, v->cb[w], buf[i][w]);

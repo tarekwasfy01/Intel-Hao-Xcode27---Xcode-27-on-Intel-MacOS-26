@@ -1640,8 +1640,32 @@ static bool msgsend_varsniff(hao_thread *t, Class cls, SEL sel, IMP imp, const c
     if (hao_opt.no_varsniff) return false;
     bool fresh;
     int g, nfp;
-    if (!hao_varsniff_imp((uint64_t)(uintptr_t)imp, !hao_bridge_in_signal_handler(t), &g, &nfp, &fresh)) return false;
-    return msgsend_varsniff_with(t, cls, sel, imp, enc, g, nfp, fresh);
+    bool detected = hao_varsniff_imp((uint64_t)(uintptr_t)imp, !hao_bridge_in_signal_handler(t), &g, &nfp, &fresh);
+    if (detected && msgsend_varsniff_with(t, cls, sel, imp, enc, g, nfp, fresh)) return true;
+    {
+        /* Some Foundation/CFString format IMPs hide their va_start prologue
+         * behind a shared implementation that the instruction scanner cannot
+         * classify. The SDK format-attribute table and method encoding still
+         * establish the fixed ABI exactly. Force only these attributed
+         * Foundation IMPs with a matching scalar signature. */
+        const char *name = sel_getName(sel);
+        const hao_fmtattr *fa = hao_fmtattr_sel(name);
+        Dl_info info = {0};
+        int eg, ef, ngp, fmt;
+        char fk;
+        bool foundation = dladdr((void *)(uintptr_t)imp, &info) && info.dli_fname &&
+                          (strstr(info.dli_fname, "/Foundation.framework/") ||
+                           strstr(info.dli_fname, "/CoreFoundation.framework/"));
+        if (foundation && fa && fa->first >= 0 &&
+            hao_sig_scalar_args(enc, &eg, &ef) &&
+            hao_objcva_plan(eg, ef, enc, name, &ngp, &fmt, &fk)) {
+            if (hao_verbose)
+                fprintf(stderr, "hao: using SDK-verified variadic ABI for Foundation %c[%s %s]\n",
+                        class_isMetaClass(cls) ? '+' : '-', class_getName(cls), name);
+            return msgsend_varsniff_with(t, cls, sel, imp, enc, eg, ef, false);
+        }
+        return false;
+    }
 }
 
 void hao_note_native_block(uint64_t block);   /* blocks.c */
@@ -2102,7 +2126,13 @@ static int msgsend(hao_thread *t, uint64_t kind)
         hao_objc_enum_result(c, enum_result);
         return MSG_NATIVE;
     }
-    if (r->varsniff && msgsend_varsniff_with(t, cls, sel, imp, enc, r->va_g, r->va_f, fresh)) return MSG_NATIVE;
+    /* appendFormat: can be a variadic Foundation/CFString IMP whose shared
+     * implementation defeats the prologue classifier (so r->varsniff is
+     * false). Give this one SDK-annotated selector the guarded signature
+     * fallback in msgsend_varsniff; that helper still requires a Foundation
+     * image and a scalar encoding matching the SDK format table. */
+    if ((r->varsniff || hao_fmtattr_sel(sel_getName(sel))) &&
+        msgsend_varsniff(t, cls, sel, imp, enc)) return MSG_NATIVE;
     /* native methods taking a va_list ([1{__va_list_tag=...}] in the x86
      * encoding): the guest passes an arm64 va_list (pointer to its stack
      * slots); hand the native method an equivalent x86 va_list */

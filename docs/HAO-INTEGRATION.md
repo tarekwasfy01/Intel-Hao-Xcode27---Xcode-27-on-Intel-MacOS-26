@@ -9,7 +9,7 @@ in [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md#2-what-the-runtime-does) and its
 ## Source and provenance
 
 The complete source used by the Hao build is in `source/hao-runtime/`.
-The vendored source is based on upstream commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`. On 2026-12-11, upstream `main` resolved to the same commit, so there were no additional upstream source commits to merge. The integration patch is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`); it was regenerated against that exact source and `git apply --check` passes. Built with the installer's release flags, an isolated storyboard compile passes. iOS asset compilation still crashes in the CoreSimulator/ObjC path. This runtime is not ready to replace the published payload. The upstream license and notice remain beside the source.
+The vendored source declares upstream commit `d25585f7d4ad1215953fc0ee2fe9876c339e5944`. A fresh remote check was unavailable in this session. The integration patch is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`), but it is stale relative to the vendored source: its reverse-apply check fails in `runtime.c` and `dsc.c`, and the exact pinned upstream base is not available locally to regenerate and validate it. The complete vendored tree is canonical for review; do not use the stale patch to produce a release. A targeted Foundation indirect-result fixture passes, but iOS asset compilation and real-project builds remain unresolved. The upstream license and notice remain beside the source.
 
 ## Key boundaries
 

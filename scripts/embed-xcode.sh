@@ -51,7 +51,16 @@ if [[ -x "$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-otool" ]];
     export INTEL_HAO_OTOOL="$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/llvm-otool"
 fi
 echo "Using smoke-tested x86_64 linker: $toolchain_bin (SDK: $toolchain_sdk)"
-embed=${HAO_EMBED_TOOL:-"$prebuilt/tools/hao-embed"}
+if [[ -n "${HAO_EMBED_TOOL:-}" ]]; then
+    embed=$HAO_EMBED_TOOL
+elif [[ -x "$root/HaoEmbedTools/hao-embed" ]]; then
+    embed="$root/HaoEmbedTools/hao-embed"
+elif [[ -x "$root/source/hao-runtime/tools/hao-embed" ]]; then
+    embed="$root/source/hao-runtime/tools/hao-embed"
+else
+    embed="$prebuilt/tools/hao-embed"
+fi
+echo "Using Hao embedder: $embed"
 stub="$prebuilt/bin/hao-stub"
 [[ -x "$prebuilt/bin/hao" && -f "$stub" && -f "$embed" ]] || {
     echo "Verified prebuilt Hao package not found at $prebuilt" >&2; exit 69;
@@ -59,6 +68,11 @@ stub="$prebuilt/bin/hao-stub"
 installer_python "$embed" --help 2>&1 | grep -q -- '--keep-library-validation' || {
     echo "This Xcode install requires the patched Hao embedder with --keep-library-validation." >&2
     echo "Rebuild the prebuilt Hao payload from patches/hao-runtime/xcode27-tahoe.patch first." >&2
+    exit 69
+}
+installer_python "$embed" --help 2>&1 | grep -q -- '--public-entitlements-only' || {
+    echo "The selected Hao embedder cannot remove Apple-restricted entitlements from ad-hoc stubs." >&2
+    echo "Rebuild the installer app with its bundled HaoEmbedTools before modifying Xcode." >&2
     exit 69
 }
 
@@ -134,6 +148,7 @@ scan_dir=$(mktemp -d "${TMPDIR:-/tmp}/intel-hao-xcode27-scan.XXXXXX")
 trap 'rm -rf "$scan_dir"' EXIT
 list="$scan_dir/arm-only"
 universal_tools="$scan_dir/universal"
+asset_tools="$scan_dir/asset-tools"
 coverage_list="$scan_dir/coverage"
 selected_cache_dir="$scan_dir/selected-host-cache"
 /bin/mkdir -m 700 "$selected_cache_dir"
@@ -142,13 +157,25 @@ selected_cache_dir="$scan_dir/selected-host-cache"
 # embedded ARM-only tools such as Create ML as original universal binaries.
 installer_python "$embed" --scan "$xcode" > "$list"
 "$root/scripts/list-xcode-universal-tools.sh" "$xcode" > "$universal_tools"
-{ printf '%s\n' "$main"; cat "$list" "$universal_tools"; } > "$coverage_list"
+# Xcode's build asset pipeline invokes these universal developer tools from
+# Contents/Developer/usr/bin, outside Contents/Applications. They must use
+# Hao's x86_64 stub too: native x86 slices can otherwise load incompatible
+# guest-only Xcode frameworks, while DisableLV prevents ibtoold's XPC child
+# from loading the embedded runtime. Keep this explicit list separate from
+# the GUI-app scan so the scope stays limited and reviewable.
+: > "$asset_tools"
+for tool in actool ibtool ibtoold; do
+    path="$developer/usr/bin/$tool"
+    [[ -f "$path" && ! -L "$path" ]] || { echo "Required Xcode asset tool missing or symlinked: $path" >&2; exit 69; }
+    printf '%s\n' "$path" >> "$asset_tools"
+done
+{ printf '%s\n' "$main"; cat "$list" "$universal_tools" "$asset_tools"; } | /usr/bin/sort -u > "$coverage_list"
 if [[ "$regenerate_skeletons" == YES ]]; then
     skeletons="$scan_dir/host-skeletons"
     /bin/mkdir -m 700 "$skeletons"
     echo "Generating cache-specific Hao linker skeletons for the Xcode images on this host."
     installer_python "$root/scripts/build-host-skeletons.py" \
-        "$embed" "$stub" "$skeletons" "$xcode" "$selected_cache_dir" "$main" "$list" "$universal_tools"
+        "$embed" "$stub" "$skeletons" "$xcode" "$selected_cache_dir" "$main" "$list" "$universal_tools" "$asset_tools"
 fi
 [[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
 installer_python - "$prebuilt/tools" "$skeletons" "$coverage_list" <<'PY'
@@ -214,8 +241,11 @@ fi
 runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
+if [[ -f "$prebuilt/lib/libhao_swift_compat.dylib" ]]; then
+    cp "$prebuilt/lib/libhao_swift_compat.dylib" "$runtime/"
+fi
 
-installer_python "$embed" --translate --in-place --keep-library-validation --x86-cache "$selected_cache_dir" --stub "$stub" --bundle-runtime HaoRuntime \
+installer_python "$embed" --translate --in-place --keep-library-validation --public-entitlements-only --x86-cache "$selected_cache_dir" --stub "$stub" --bundle-runtime HaoRuntime \
     --skeletons "$skeletons" "$main"
 installer_python - "$main" <<'PY'
 import plistlib, subprocess, sys
@@ -232,6 +262,9 @@ except Exception as exc:
     raise SystemExit(f"embedded Xcode stub entitlement plist is invalid: {exc}")
 if entitlements.get("com.apple.security.cs.disable-library-validation"):
     raise SystemExit("embedded Xcode stub still has DisableLV; refusing installer flow")
+bad=[key for key in entitlements if not key.startswith("com.apple.security.") or ".private." in key]
+if bad:
+    raise SystemExit("embedded Xcode stub still claims AMFI-restricted entitlements: " + ", ".join(sorted(bad)))
 if not entitlements.get("com.apple.security.cs.allow-jit"):
     raise SystemExit("embedded Xcode stub lacks Hao's allow-jit entitlement")
 v=subprocess.run(["codesign", "-d", "-vvv", "--arch", "x86_64", path], capture_output=True, text=True)
@@ -250,6 +283,11 @@ echo "Embedded the universal Xcode launcher and $count ARM-only program images."
 translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
     --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$universal_tools")
 echo "Embedded $translated universal developer-tool executables through Hao."
+
+translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
+    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$asset_tools")
+echo "Embedded $translated Xcode asset-tool executables (actool, ibtool, ibtoold) through Hao with library validation retained."
+installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode"
 
 # Swift invokes macro plug-in servers under a sandbox that permits executing
 # their path but can deny Hao's attempt to reopen that same path. Self-contained

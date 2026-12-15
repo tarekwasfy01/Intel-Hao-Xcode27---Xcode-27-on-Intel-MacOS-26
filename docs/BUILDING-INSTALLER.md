@@ -101,12 +101,33 @@ printf '%s  %s\n' "$HAO_SHA256" "$HAO_ARCHIVE" | shasum -a 256 --check
 ```
 
 The current vendored Hao source is newer than the released runtime, but it is
-not yet a valid Tahoe payload. Its cache-derived ABI tables target macOS
-27.2.1 / 26B131, so on this Tahoe 25G424 host `build-hao-release.sh` exits 65
-at the cache gate before compilation. Do not set `HAO_LOCAL_ALPHA=YES` to
-bypass that gate: it protects against emitting a runtime with mismatched ABI
-data. First regenerate and validate the tables against the target Tahoe cache;
-the required upstream generators are not included in the vendored source.
+not yet a cache-validated Tahoe payload. Its cache-derived ABI tables target
+macOS 27.2.1 / 26B131, while this Tahoe host is 25G424. The strict release
+gate exits 65 before compilation. A previous Alpha 17 `HaoStress` run did
+build iOS device and Simulator SDK targets with the existing table set, so
+the mismatch is not proof that every runtime path fails. It remains an ABI
+validation failure and cannot qualify a payload for distribution.
+
+For local diagnostics only, the builder can package the current runtime and
+reuse the exact-host Xcode skeletons while preserving the table mismatch in
+its manifest. Both flags below are required; the result is marked
+`compatible_with_host_cache: false` and `release_eligible: false`. Never use
+this mode for GitHub or USB release artifacts:
+
+```sh
+XCODE_APP_PATH=/Applications/Xcode-27.2.0.app \
+HAO_LOCAL_ALPHA=YES \
+HAO_ALLOW_UNVERIFIED_ABI_TABLES=YES \
+HAO_REUSE_SKELETONS_FROM="$PWD/dist/prebuilt-tahoe-25G424-iosbuild-alpha17" \
+HAO_RELEASE_STAGE="$PWD/.work/hao-diagnostic-stage" \
+HAO_RELEASE_ARCHIVE="$PWD/.work/hao-diagnostic.tar.gz" \
+./scripts/build-hao-release.sh
+```
+
+The upstream Swift ABI table generator is not included in the public source.
+This local mode reuses existing tables; it neither regenerates them nor
+validates them for Tahoe. The normal builder remains strict unless both
+explicit diagnostic flags are set.
 
 After the gate passes, build a fresh local Hao payload from an untouched copy
 of the pinned Xcode release on the matching Intel Tahoe host. Each build uses
@@ -290,3 +311,21 @@ The script signs the app and installer package, submits the PKG to Apple,
 staples the result, and validates the ticket. A custom preview without these
 identities must stay labeled unsigned and must not be described as ready for
 public direct download.
+### Runtime prerelease acceptance
+
+The updater reads the matching `.tar.gz.manifest.json` GitHub release asset
+before offering a new runtime. The sidecar must match the archive digest and
+the selected Xcode, macOS, guest cache, and host cache identities. It must
+declare `release_eligible: true`, `compatible_with_host_cache: true` and
+`abi_tables.host_cache_validation: passed`. Upload the sidecar alongside the
+archive. The installer also checks the embedded manifest during installation.
+
+`build-hao-release.sh` defaults to an unaccepted artifact. After the ABI gate
+and end-to-end build tests have passed, the maintainer can set
+`HAO_RELEASE_ACCEPTED=YES` when building the release artifact. This flag
+cannot override a failed ABI gate. Diagnostic builds remain ineligible.
+
+The published Beta 3 is a narrow legacy exception for the exact tested
+libhao hash and recorded host UUID. `prepare-tested-runtime.py` records this
+separately as `legacy-unverified`; it does not mark the ABI gate passed.
+The installer accepts only the pinned legacy binary under this exception.

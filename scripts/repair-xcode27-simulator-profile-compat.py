@@ -24,13 +24,6 @@ DEFAULT_ROOT = pathlib.Path("/Library/Developer/CoreSimulator/Profiles/DeviceTyp
 HOST_FRAMEWORK_INFO = pathlib.Path(
     "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/Info.plist"
 )
-LEGACY_TO_CURRENT = {
-    "mainScreenWidth": "main-screen-width",
-    "mainScreenHeight": "main-screen-height",
-    "mainScreenScale": "main-screen-scale",
-    "mainScreenWidthDPI": "main-screen-pitch",
-    "mainScreenHeightDPI": "main-screen-pitch",
-}
 ACTIVE_PROCESSES = ("Xcode", "CoreSimulatorService", "simdiskimaged", "Simulator", "simctl")
 
 
@@ -69,14 +62,62 @@ def additions(profile: pathlib.Path) -> dict:
         return {}
     profile_data = load_plist(profile)
     current_data = load_plist(current)
-    screen = current_data.get("capabilities", {}).get("ScreenDimensionsCapability", {})
-    if not isinstance(screen, dict):
+    capabilities = current_data.get("capabilities", {})
+    if not isinstance(capabilities, dict):
         return {}
+    # Xcode 27 profiles commonly store ScreenDimensionsCapability values as
+    # numeric strings (for example "1920"), while older profiles use a
+    # capabilities.displays record with numeric values. Merge both sources
+    # field by field so an incomplete ScreenDimensionsCapability dictionary
+    # does not mask valid display data.
+    screen = capabilities.get("ScreenDimensionsCapability", {})
+    if not isinstance(screen, dict):
+        screen = {}
+    displays = capabilities.get("displays", [])
+    if not isinstance(displays, list):
+        displays = []
+    primary = next((item for item in displays if isinstance(item, dict)
+                    and item.get("deviceName") == "primary"), None)
+    if primary is None:
+        primary = next((item for item in displays if isinstance(item, dict)
+                        and item.get("displayType") == "integrated"), None)
+    if primary is None:
+        primary = next((item for item in displays if isinstance(item, dict)), {})
+
+    values = {
+        "mainScreenWidth": (screen.get("main-screen-width"), primary.get("width")),
+        "mainScreenHeight": (screen.get("main-screen-height"), primary.get("height")),
+        "mainScreenScale": (screen.get("main-screen-scale"), primary.get("scale")),
+        "mainScreenWidthDPI": (screen.get("main-screen-pitch"), primary.get("hdpi")),
+        "mainScreenHeightDPI": (screen.get("main-screen-pitch"), primary.get("vdpi")),
+    }
+
+    def positive_number(value):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            number = value
+        elif isinstance(value, str):
+            try:
+                number = float(value.strip())
+            except ValueError:
+                return None
+        else:
+            return None
+        if number <= 0:
+            return None
+        return int(number) if int(number) == number else number
+
     result = {}
-    for legacy, modern in LEGACY_TO_CURRENT.items():
-        value = screen.get(modern)
-        if legacy not in profile_data and isinstance(value, (int, float)) and value > 0:
-            result[legacy] = value
+    for legacy, candidates in values.items():
+        existing = positive_number(profile_data.get(legacy))
+        if existing is not None:
+            continue
+        for candidate in candidates:
+            value = positive_number(candidate)
+            if value is not None:
+                result[legacy] = value
+                break
     return result
 
 
@@ -119,22 +160,30 @@ def restore(backup: pathlib.Path, root: pathlib.Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profiles-root", type=pathlib.Path, default=DEFAULT_ROOT)
-    parser.add_argument("--apply", action="store_true", help="write changes; default is a dry run")
-    parser.add_argument("--restore", nargs="?", const=pathlib.Path("AUTO"), type=pathlib.Path,
-                        help="restore files from a dated backup (defaults to latest backup)")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--preflight", action="store_true",
+                           help="check system profile host and simulator quiescence without changing files")
+    operation.add_argument("--apply", action="store_true", help="write changes; default is a dry run")
+    operation.add_argument("--restore", nargs="?", const=pathlib.Path("AUTO"), type=pathlib.Path,
+                           help="restore files from a dated backup (defaults to latest backup)")
     args = parser.parse_args()
     root = args.profiles_root.resolve()
     if not root.is_dir():
         fail(f"Simulator profile directory not found: {root}", 69)
     system_target = root == DEFAULT_ROOT.resolve()
-    if args.apply or args.restore:
+    if args.preflight or args.apply or args.restore:
         if system_target:
             if os.geteuid() != 0:
-                fail("System profile changes require sudo. No change was made.", 77)
+                fail("System profile operations require sudo. No change was made.", 77)
             ensure_quiescent()
             version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
             if version != "1051.54":
                 fail(f"This compatibility mapping targets CoreSimulator 1051.54; found {version!r}.", 65)
+    if args.preflight:
+        if not system_target:
+            fail("--preflight is only valid for the system profile directory.", 64)
+        print("CoreSimulator profile repair preflight passed; no files were changed.")
+        return 0
     if args.restore:
         backup = args.restore
         if str(backup) == "AUTO":

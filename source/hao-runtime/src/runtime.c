@@ -298,28 +298,42 @@ hao_thread *hao_current(void)
  * would stay held forever and the child would hang at its first new block,
  * thunk, signature or block invoke. The child handler re-initialises them
  * (unlocking is wrong: the owner and any waiter state belong to threads
- * the child does not have). There is deliberately no prepare handler; the
- * lock comment in jit.c says why and what that requires of every critical
- * section. Registered before any guest code runs, so it runs after
+ * the child does not have). The prepare handler touches only the independent
+ * W^X alias gate; it takes no runtime mutex, avoiding the lock-order cycle
+ * described in jit.c. Registered before any guest code runs, so it runs after
  * libSystem's own child handlers and before every guest child handler,
  * which may translate. */
 static void traps_fork_child(void);
 static void loads_fork_child(void);
+static void fork_prepare(void) { hao_jit_fork_prepare(); }
+static void fork_parent_handler(void) { hao_jit_fork_parent(); }
 static pid_t fork_parent;   /* abort reports: this process is a fork child of it */
 static uint64_t fork_at;
+#ifdef HAO_TEST_SWITCHES
+static bool fork_trace;
+#define HAO_FORK_TRACE_MARK(s) do { if (fork_trace) (void)write(2, s, sizeof(s) - 1); } while (0)
+#else
+#define HAO_FORK_TRACE_MARK(s) ((void)0)
+#endif
 static void fork_child(void)
 {
+    HAO_FORK_TRACE_MARK("hao-fork: begin\n");
     fork_parent = getppid();
     fork_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     hao_ncache_invalidate();   /* a plan another thread published may not have bumped it before the fork */
+    HAO_FORK_TRACE_MARK("hao-fork: core metadata reset\n");
     traps_fork_child();
     loads_fork_child();
+    HAO_FORK_TRACE_MARK("hao-fork: traps and loads reset\n");
     hao_jit_fork_child();
+    HAO_FORK_TRACE_MARK("hao-fork: jit reset\n");
     hao_code_fork_child();   /* after hao_jit_fork_child's executable memory; guest pages hao was writing */
+    HAO_FORK_TRACE_MARK("hao-fork: code reset\n");
     hao_abi_fork_child();
     hao_ffi_fork_child();
     hao_blocks_fork_child();
     hao_bridge_fork_child();
+    HAO_FORK_TRACE_MARK("hao-fork: bridge reset\n");
     hao_dsc_fork_child();
     hao_gss_fork_child();
     hao_machexc_fork_child();
@@ -338,11 +352,19 @@ static void fork_child(void)
     hao_varsniff_fork_child();
     hao_signals_fork_child();
     hao_vafmt_fork_child();
+    HAO_FORK_TRACE_MARK("hao-fork: done\n");
 }
 
 static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
-static void fork_register(void) { pthread_atfork(NULL, NULL, fork_child); }
-void hao_fork_init(void) { pthread_once(&fork_once, fork_register); }
+static void fork_register(void) { pthread_atfork(fork_prepare, fork_parent_handler, fork_child); }
+void hao_fork_init(void)
+{
+#ifdef HAO_TEST_SWITCHES
+    const char *trace = getenv("HAO_FORK_TRACE");
+    fork_trace = trace && *trace == '1' && trace[1] == '\0';
+#endif
+    pthread_once(&fork_once, fork_register);
+}
 
 /* ------------------------------------------------ critical sections */
 
@@ -851,6 +873,10 @@ static inline void native_call(hao_cpu *c, uint64_t pc, const hao_plan *p)
     /* swift_dynamicCast: the source lent native-encoded, the destination to the guest's (swiftvalue.c) */
     hao_dyncast_call dyncast;
     bool dyncast_on = p && p->swiftfn == 0 && hao_swift_dyncast_before(c, p->native, &dyncast);
+    if (dyncast_on && dyncast.force_failure) {
+        c->x[0] = 0;  /* conditional cast failed before native code could publish an unbridged value */
+        return;
+    }
     /* async function values for a native Swift function's async parameters (swiftmeta.c) */
     if (p && (p->flags & HAO_PLAN_ASYNCARG)) hao_swiftmeta_async_args(c);
     /* the Swift call map's row (swiftcall.c): arguments to the native encoding, results after the call
@@ -4771,10 +4797,38 @@ static hao_image *load_guest_canonical(hao_image *loader, const char *rp)
     return im;
 }
 
+static bool guest_private_framework_overlay_path(const char *candidate, char *out, size_t out_size)
+{
+    static const char developer_private_frameworks[] = "/Library/Developer/PrivateFrameworks/";
+    const char *root = getenv("HAO_GUEST_FRAMEWORK_ROOT");
+    if (!root || !*root || !candidate ||
+        strncmp(candidate, developer_private_frameworks, sizeof developer_private_frameworks - 1))
+        return false;
+    int n = snprintf(out, out_size, "%s%s", root, candidate);
+    return n > 0 && (size_t)n < out_size && access(out, R_OK) == 0;
+}
+
 static hao_image *load_guest_file(hao_image *loader, const char *cand, bool os)
 {
     char path[2048], rp[PATH_MAX];
     const char *root = hao_opt.guest_root;
+    /* Xcode's private developer frameworks use absolute /Library install
+     * names, so dyld's normal DYLD_FRAMEWORK_PATH does not redirect them.
+     * When explicitly configured, let a packaged guest framework root supply
+     * those arm64e images to Hao before falling back to the host copy. This
+     * is intentionally limited to Apple's developer PrivateFrameworks tree;
+     * callers without the environment switch keep the ordinary loader path. */
+    if (guest_private_framework_overlay_path(cand, path, sizeof path)) {
+        if (realpath(path, rp)) {
+            if (hao_verbose) fprintf(stderr, "hao: selected private guest framework overlay %s\n", rp);
+            return load_guest_canonical(loader, rp);
+        }
+    } else if (getenv("HAO_GUEST_FRAMEWORK_ROOT") && *getenv("HAO_GUEST_FRAMEWORK_ROOT") &&
+               !strncmp(cand, "/Library/Developer/PrivateFrameworks/",
+                        sizeof "/Library/Developer/PrivateFrameworks/" - 1)) {
+        if (hao_verbose > 1)
+            fprintf(stderr, "hao: no readable private guest framework overlay for %s; using the host path\n", cand);
+    }
     if (os && *root)
         snprintf(path, sizeof path, "%s%s", root, cand);
     else
@@ -5163,6 +5217,31 @@ static bool nullmoth_user_file(const char *path, bool directory)
            st.st_uid == geteuid() && !(st.st_mode & (S_IWGRP | S_IWOTH));
 }
 
+/* A user-space worker can translate a missing ARM-only dependency after the
+ * current load has taken Hao's normal guest/JIT fallback. Keep this queue
+ * advisory: runtime loading never waits for a translation to finish. */
+static void nullmoth_queue_miss(const char *candidate)
+{
+    const char *queue = getenv("HAO_NULLMOTH_MISS_QUEUE");
+    char source[PATH_MAX], line[PATH_MAX + 2];
+    if (!queue || !*queue || !candidate || !realpath(candidate, source) ||
+        strchr(source, '\n') || strchr(source, '\r')) return;
+    /* Avoid hashing a potentially large dylib on Xcode's load thread. The
+     * worker canonicalizes, allow-lists, and hashes it before translation. */
+    int n = snprintf(line, sizeof line, "%s\n", source);
+    if (n <= 0 || (size_t)n >= sizeof line) return;
+    int fd = open(queue, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_size > (1 << 20)) {
+        close(fd);
+        return;
+    }
+    if (st.st_mode & (S_IWGRP | S_IWOTH)) fchmod(fd, 0600);
+    (void)write(fd, line, (size_t)n);
+    close(fd);
+}
+
 /* Cache layout written by scripts/prepare-nullmoth-provider.sh:
  *   $HAO_NULLMOTH_CACHE/<source-sha256>/provider.dylib + provider.meta
  * The marker binds both byte sequences. This is not a signature; it only
@@ -5178,8 +5257,34 @@ static bool nullmoth_provider_path(const char *candidate, char *out, size_t outn
             return false;
         root = fallback;
     }
-    char canonical[PATH_MAX], source[PATH_MAX], digest[65];
-    if (!realpath(root, canonical) || !realpath(candidate, source)) return false;
+    char canonical[PATH_MAX], source[PATH_MAX], guest_candidate[PATH_MAX], digest[65];
+    if (!realpath(root, canonical)) {
+        if (why && whyn) snprintf(why, whyn, "provider cache root is unavailable");
+        return false;
+    }
+    if (hao_verbose > 1)
+        fprintf(stderr, "hao: NullMoth cache root %s (env %s)\n", canonical,
+                getenv("HAO_NULLMOTH_CACHE") ? getenv("HAO_NULLMOTH_CACHE") : "<default>");
+    /* A dependency keeps its guest install name (for example
+     * /System/Library/PrivateFrameworks/Foo.framework/Versions/A/Foo), while
+     * its bytes may be supplied by HAO_GUEST_ROOT. Providers are keyed to the
+     * exact ARM source bytes, so resolve that guest-root copy before hashing;
+     * otherwise the runtime looks up a host-path hash and silently misses a
+     * valid provider prepared from the guest image. Fall back to the original
+     * path for app/Xcode images that are not rooted in the guest OS. */
+    bool source_found = false;
+    if (hao_opt.guest_root[0] && candidate[0] == '/') {
+        int n = snprintf(guest_candidate, sizeof guest_candidate, "%s%s", hao_opt.guest_root, candidate);
+        if (n > 0 && (size_t)n < sizeof guest_candidate && realpath(guest_candidate, source))
+            source_found = true;
+    }
+    if (!source_found && !realpath(candidate, source)) {
+        if (why && whyn) snprintf(why, whyn, "guest-root and host source paths are unavailable");
+        return false;
+    }
+    if (hao_verbose > 1)
+        fprintf(stderr, "hao: NullMoth lookup source %s (candidate %s, guest root %s)\n",
+                source, candidate, hao_opt.guest_root[0] ? hao_opt.guest_root : "<unset>");
     if (!nullmoth_user_file(canonical, true)) {
         if (why && whyn) snprintf(why, whyn, "cache root ownership or permissions are unsafe");
         return false;
@@ -5193,17 +5298,28 @@ static bool nullmoth_provider_path(const char *candidate, char *out, size_t outn
         snprintf(closure, sizeof closure, "%s/MacOS-arm2x86", dir) >= (int)sizeof closure) return false;
     if (!nullmoth_user_file(dir, true) || !nullmoth_user_file(meta, false) ||
         !nullmoth_user_file(dylib, false) || !nullmoth_user_file(abi, false) ||
-        !nullmoth_user_file(closure, true)) return false;
+        !nullmoth_user_file(closure, true)) {
+        if (why && whyn) snprintf(why, whyn, "provider cache entry has unsafe ownership or permissions");
+        return false;
+    }
     int fd = open(meta, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY);
     if (fd < 0) return false;
     char record[512]; ssize_t len = read(fd, record, sizeof record - 1); close(fd);
     if (len <= 0 || len >= (ssize_t)sizeof record - 1) return false;
     record[len] = 0;
     char expected[96];
+    const char *tool_fingerprint = getenv("HAO_NULLMOTH_TOOL_FINGERPRINT");
     if (!strstr(record, "format=NullMoth-xlat2-dylib-v5\n") ||
         snprintf(expected, sizeof expected, "source_sha256=%s\n", digest) >= (int)sizeof expected ||
         !strstr(record, expected) || !strstr(record, "bundle_base=0x") ||
         !strstr(record, "status=ready\n")) return false;
+    if (tool_fingerprint && *tool_fingerprint) {
+        if (snprintf(expected, sizeof expected, "tool_fingerprint=%s\n", tool_fingerprint) >= (int)sizeof expected ||
+            !strstr(record, expected)) {
+            if (why && whyn) snprintf(why, whyn, "NullMoth provider tool fingerprint is stale");
+            return false;
+        }
+    }
     /* Swift-heavy xlat2 providers currently fail inside translated Swift
      * entry points (observed with IconComposerFoundation.ToolCommandRegistry).
      * Keep them on Hao's established guest/JIT path until the Swift ABI is
@@ -5288,12 +5404,37 @@ static void *load_nullmoth_provider(const char *candidate, char *why, size_t why
                                      candidate ? candidate : "<null>", enabled ? enabled : "<unset>");
         return NULL;
     }
+    /* A provider is an x86_64 dylib generated from guest ARM code. The
+     * runtime's normal guest loader verifies Apple's original ARM signature,
+     * but this provider is loaded by native dyld and has no Apple Team ID.
+     * When Hao mirrors the guest's Library Validation policy, dyld correctly
+     * refuses that dylib (and Hao itself sets CS_REQUIRE_LV for the process).
+     * Do not hash, queue, or repeatedly attempt a provider that cannot satisfy
+     * this process policy. A future provider path must keep the original
+     * signature/provenance inside Hao's validated loader rather than asking
+     * native dyld to map a user-cache dylib.
+     */
+    if (hao_libval_mode() == HAO_LIBVAL_KERNEL) {
+        if (why && whyn)
+            snprintf(why, whyn, "native NullMoth dylib is not loadable while Hao mirrors guest Library Validation; using the verified guest/JIT path");
+        if (hao_verbose > 1)
+            fprintf(stderr, "hao: NullMoth provider skipped for %s: %s\n",
+                    candidate ? candidate : "<null>", why && *why ? why : "guest Library Validation is enabled");
+        return NULL;
+    }
     char provider[PATH_MAX], abi[PATH_MAX];
     if (!nullmoth_candidate(candidate)) {
         if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider skipped non-path dependency %s\n", candidate ? candidate : "<null>");
         return NULL;
     }
     if (!nullmoth_provider_path(candidate, provider, sizeof provider, abi, sizeof abi, why, whyn)) {
+        /* A structurally valid provider that only uses unsupported translated
+         * Swift calling conventions will not become usable by translating the
+         * same image again. Avoid feeding that permanent limitation back into
+         * the background queue on every load. Missing, stale, or incomplete
+         * providers remain retryable and are queued as usual. */
+        if (!why || !strstr(why, "translated Swift ABI is not enabled"))
+            nullmoth_queue_miss(candidate);
         if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider unavailable for %s: %s\n",
                                      candidate ? candidate : "<null>", why && *why ? why : "no matching ready cache entry");
         return NULL;
@@ -5321,6 +5462,27 @@ static void *load_nullmoth_provider(const char *candidate, char *why, size_t why
 static bool try_candidate(const char *cand, bool os, void *c)
 {
     struct try_ctx *x = c;
+    /* A configured guest overlay is an explicit request to use the matching
+     * ARM private developer framework. Apply it before both companion
+     * resolution and native dlopen: either path can otherwise short-circuit
+     * the later load_guest_file() overlay branch and select the older host
+     * framework at the same install name. This stays opt-in and limited to
+     * the exact /Library/Developer/PrivateFrameworks namespace. */
+    char guest_overlay[PATH_MAX], guest_overlay_real[PATH_MAX];
+    if (guest_private_framework_overlay_path(cand, guest_overlay, sizeof guest_overlay) &&
+        realpath(guest_overlay, guest_overlay_real)) {
+        last_load_err[0] = 0;
+        x->guest = load_guest_canonical(x->loader, guest_overlay_real);
+        if (x->guest) {
+            if (hao_verbose)
+                fprintf(stderr, "hao: selected private guest framework overlay before dependency resolution %s\n",
+                        guest_overlay_real);
+            return true;
+        }
+        if (hao_verbose > 1)
+            fprintf(stderr, "hao: private guest framework overlay failed for %s: %s\n",
+                    guest_overlay_real, last_load_err[0] ? last_load_err : "guest load failed");
+    }
     if (hao_companions_active()) {
         char real[PATH_MAX];
         const char *original = hao_companion_original(cand);
@@ -5892,16 +6054,39 @@ static bool guest_lookup(hao_image *im, const char *name, uint64_t *addr, int de
     return false;
 }
 
+/* ARM-only libobjc exports this data symbol from the guest shared cache;
+ * Intel libobjc does not provide it. Keep this fallback narrowly tied to the
+ * exact cache image and symbol, and make it available before refused
+ * companion dependencies take the early unresolved-import path. */
+static bool guest_libobjc_data_import(const char *name, uint64_t *address)
+{
+    bool exact = name && address && !strcmp(name, "_objc_debug_tag60_permutations");
+    bool found = exact && hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, address);
+    if (exact && (hao_verbose || getenv("HAO_VERBOSE") || getenv("INTEL_HAO_TRACE_LIBOBJC_IMPORT")))
+        fprintf(stderr, "hao: ARM-only libobjc data lookup %s: %s\n", name, found ? "found" : "not found");
+    return found;
+}
+
 uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool weak, bool *found)
 {
     uint64_t a = 0;
     *found = true;
     lock_loads();
+    /* This data export exists only in ARM libobjc. Resolve the exact cache
+     * symbol before dependency handling: weak and missing companion paths
+     * intentionally return early and otherwise bypass the fallback. */
+    if (guest_libobjc_data_import(name, &a)) {
+        if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest libobjc shared-cache image\n", name);
+        goto out;
+    }
     /* Load the library the import names even when a trap answers it (a trap
      * finds its native function with dlsym(RTLD_DEFAULT) at call time). */
     if (ordinal > 0) {
         void *handle = dep_handle(img, ordinal);
         if (handle == REFUSED_COMPANION_DEP) {
+            /* A weak dependency normally resolves its imports to NULL, but
+             * this particular ARM-only libobjc data export is present in the
+             * selected guest cache and was checked above, before this shortcut. */
             if (img->dep_weak[ordinal - 1]) goto out;
             goto unresolved;
         }
@@ -5928,21 +6113,15 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool 
             goto out;
         } else if (interposed(name, &a, true) || native_sym(h == MISSING_DEP ? RTLD_DEFAULT : h, name, true, &a) ||
                    missing_swift_symbol(img, ordinal, h, name, &a)) goto out;
-        /* Newer ARM-only libobjc exports this tagged-pointer permutation
-         * table as data. It is intentionally not present in Intel libobjc;
-         * point at the guest shared-cache copy instead of inventing a table
-         * or loading a second Objective-C runtime. */
-        else if (!strcmp(img->deps[ordinal - 1], "/usr/lib/libobjc.A.dylib") &&
-                 !strcmp(name, "_objc_debug_tag60_permutations") &&
-                 hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, &a)) {
-            if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest shared cache\n", name);
-            goto out;
-        }
-
     }
 unresolved:
     *found = false;
     unlock_loads();
+    if (hao_verbose > 0 && !strcmp(name, "_objc_debug_tag60_permutations")) {
+        const char *dep = ordinal > 0 && ordinal <= img->ndeps ? img->deps[ordinal - 1] : "<ordinal outside dependency table>";
+        fprintf(stderr, "hao: unresolved dependency diagnostic: %s ordinal %d of %d (%s)\n",
+                img->path, ordinal, img->ndeps, dep);
+    }
     if (weak) return 0;
     /* Legacy lazy-binding stubs import dyld_stub_binder; hao binds lazy
      * pointers eagerly (macho.c), so nothing calls it and it is not missing. */
@@ -6077,6 +6256,18 @@ bool hao_run_initializers(void)
  * Never retry a universal bundle's native validation failure as guest code. */
 struct bundle_handle { struct bundle_handle *next; hao_image *image; unsigned refs; bool first, global; };
 static struct bundle_handle *bundle_handles;
+/* Guest handles live until process exit. Their immutable next pointers can
+ * be inspected without the loader lock after acquire publication. Native
+ * dlsym callers may hold dyld's lock while a different thread is loading a
+ * guest image and waiting for dyld. Avoid taking our loader lock for native
+ * handles in that case, which would invert the two locks. */
+static bool is_published_bundle_handle(const void *handle)
+{
+    for (struct bundle_handle *h = __atomic_load_n(&bundle_handles, __ATOMIC_ACQUIRE);
+         h; h = h->next)
+        if (h == handle) return true;
+    return false;
+}
 static struct bundle_handle *bundle_handle(void *handle)
 {
     for (struct bundle_handle *h = bundle_handles; h; h = h->next)
@@ -6203,6 +6394,15 @@ static void *bundle_open_impl(const char *path, int flags, bool dylib, bool app,
     const int supported = RTLD_LAZY | RTLD_NOW | RTLD_LOCAL | RTLD_GLOBAL | RTLD_NOLOAD | RTLD_NODELETE | RTLD_FIRST;
     if (flags & ~supported) { snprintf(why, n, "unsupported guest bundle dlopen flags"); return NULL; }
     char resolved[PATH_MAX];
+    char overlay[PATH_MAX];
+    /* Explicit guest dlopen calls bypass load_guest_file() and arrive here
+     * with the original absolute install name. Apply the same overlay mapping
+     * before canonicalization so direct loads and dependency loads share one
+     * canonical image instead of loading both the host and packaged copies. */
+    if (!pinned && guest_private_framework_overlay_path(path, overlay, sizeof overlay)) {
+        if (hao_verbose) fprintf(stderr, "hao: selected private guest framework overlay for dlopen %s\n", overlay);
+        path = overlay;
+    }
     const char *real = pinned ? path : realpath(path, resolved);
     if (!real) return NULL;
     lock_loads();
@@ -6232,7 +6432,8 @@ static void *bundle_open_impl(const char *path, int flags, bool dylib, bool app,
     if (!h) {
         h = calloc(1, sizeof *h);
         if (!h) { snprintf(why, n, "guest bundle handle allocation failed"); unlock_loads(); return NULL; }
-        h->image = im; h->first = !!(flags & RTLD_FIRST); h->next = bundle_handles; bundle_handles = h;
+        h->image = im; h->first = !!(flags & RTLD_FIRST); h->next = bundle_handles;
+        __atomic_store_n(&bundle_handles, h, __ATOMIC_RELEASE);
     }
     h->global |= !(flags & RTLD_LOCAL);
     h->refs++;
@@ -6268,6 +6469,7 @@ static int bundle_sym(void *handle, const char *name, bool guest_caller, void **
 static int native_bundle_sym(void *handle, const char *name, void **result) { return bundle_sym(handle, name, false, result); }
 static int native_bundle_sym2(void *handle, const char *name, const void *ra, void **result)
 {
+    if (handle != RTLD_DEFAULT && !is_published_bundle_handle(handle)) return -1;
     return bundle_sym(handle, name, guest_caller_image(ra) != NULL, result);
 }
 /* Opened by guest dlopen only with RTLD_LOCAL (no global handle for it). */

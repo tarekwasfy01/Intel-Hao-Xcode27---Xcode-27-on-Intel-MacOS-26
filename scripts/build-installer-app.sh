@@ -21,7 +21,10 @@ resources="$contents/Resources"
 release_manifest=${INSTALLER_HAO_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
 release_status=$(/usr/bin/python3 - "$release_manifest" <<'PY'
 import json, sys
-print(json.load(open(sys.argv[1])).get('status', ''))
+m = json.load(open(sys.argv[1]))
+if m.get('release_eligible') is False or m.get('compatible_with_host_cache') is False:
+    raise SystemExit('Refusing to bundle an incompatible diagnostic Hao payload.')
+print(m.get('status', ''))
 PY
 )
 archive=${HAO_PREBUILT_ARCHIVE:-}
@@ -97,6 +100,7 @@ payload_scripts=(
     install.sh
     install-runtime-update.sh
     install-root-phase.sh
+    repair-xcode27-simulator-profile-compat.py
     launch-xcode.sh
     prepare-hao-guest-root.sh
     validate-guest-cache.sh
@@ -106,6 +110,10 @@ payload_scripts=(
     self-update.sh
     translate-full.sh
     prepare-nullmoth-provider.sh
+    nullmoth-provider-fingerprint.sh
+    validate-xcode-tool-stubs.py
+    scan-arm-only-dylibs.py
+    nullmoth-provider-worker.sh
     list-xcode-universal-tools.sh
     restore-unsupported-platforms.sh
     unhide-xcode.sh
@@ -114,6 +122,27 @@ mkdir -p "$resources/InstallerPayload/scripts/pkg"
 for script in "${payload_scripts[@]}"; do
     [[ -f "$root/scripts/$script" ]] || { echo "Missing installer payload script: $script" >&2; exit 69; }
     cp "$root/scripts/$script" "$resources/InstallerPayload/scripts/$script"
+done
+# Keep the embed policy in the installer source instead of inheriting an
+# older hao-embed copy from a previously published runtime archive. The
+# embedder is Python and these modules are its complete local dependencies.
+hao_embed_tools="$resources/InstallerPayload/HaoEmbedTools"
+mkdir -p "$hao_embed_tools"
+for file in hao-embed hao_codesig.py hao_fat.py hao_root.py stub_identity_gate.py; do
+    [[ -f "$root/source/hao-runtime/tools/$file" ]] || {
+        echo "Missing bundled Hao embed source: $root/source/hao-runtime/tools/$file" >&2
+        exit 69
+    }
+    cp "$root/source/hao-runtime/tools/$file" "$hao_embed_tools/$file"
+done
+chmod 0755 "$hao_embed_tools/hao-embed"
+# Check the exact embedder copy that will ship inside this app. This prevents
+# a stale or incomplete installer payload from reaching AMFI's restricted-
+# entitlement failure after the user has already modified Xcode.
+/usr/bin/python3 "$root/source/hao-runtime/tests/tools/test_hao_embed_entitlements.py" \
+    "$hao_embed_tools/hao-embed"
+for file in hao_codesig.py hao_fat.py hao_root.py stub_identity_gate.py; do
+    [[ -f "$hao_embed_tools/$file" ]] || { echo "Bundled embedder dependency is missing: $file" >&2; exit 69; }
 done
 python_archive=${INSTALLER_PYTHON_ARCHIVE:-}
 if [[ -n "$python_archive" ]]; then

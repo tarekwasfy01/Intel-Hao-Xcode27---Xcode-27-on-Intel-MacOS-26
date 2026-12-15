@@ -70,7 +70,8 @@ def main():
     def embed_one(task):
         (path, rel), = task
         command = [sys.executable, args.embed, "--in-place", "--stub", args.stub,
-                   "--bundle-runtime", rel, "--skeletons", args.skeletons]
+                   "--bundle-runtime", rel, "--skeletons", args.skeletons,
+                   "--public-entitlements-only"]
         if args.x86_cache:
             command += ["--x86-cache", args.x86_cache]
         if args.translate:
@@ -79,6 +80,25 @@ def main():
         if result.returncode:
             detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
             raise RuntimeError(f"{path}: {detail}")
+        check = subprocess.run(
+            ["/usr/bin/codesign", "-d", "--arch", "x86_64", "--entitlements", "-", "--xml", path],
+            capture_output=True,
+        )
+        blob = check.stdout
+        start = blob.find(b"<?xml")
+        if check.returncode or start < 0:
+            raise RuntimeError(f"{path}: generated Intel stub has no readable entitlement plist")
+        import plistlib
+        entitlements = plistlib.loads(blob[start:])
+        if entitlements.get("com.apple.security.cs.disable-library-validation"):
+            raise RuntimeError(f"{path}: generated Intel stub has DisableLV; Xcode tools that launch XPC children must retain library validation")
+        if not entitlements.get("com.apple.security.cs.allow-jit"):
+            raise RuntimeError(f"{path}: generated Intel stub lacks Hao's allow-jit entitlement")
+        restricted = [key for key in entitlements
+                      if not key.startswith("com.apple.security.") or ".private." in key]
+        if restricted:
+            raise RuntimeError(f"{path}: generated Intel stub still claims restricted entitlements: "
+                               + ", ".join(sorted(restricted)))
         return result.stdout.strip()
 
     jobs = max(1, int(os.environ.get("INTEL_HAO_EMBED_JOBS", "12")))

@@ -23,10 +23,14 @@ for stage in 1 2; do
 done
 grep -q 'JIT arena data protection failed (mach_vm_protect:' "$OUT/failure-1.err"
 grep -q 'no W^X mapping for translated code' "$OUT/failure-2.err"
-# Exercise both users of the async record pool under the redirected-data policy,
-# comparing real Swift values and callbacks against the native ARM executions.
-OUT="$OUT/async" HAO="$LIB/hao" \
-    HAO_ENV="DYLD_INSERT_LIBRARIES=$OUT/libarena-map.dylib HAO_FLAGS=s" \
+# Exercise both users of the async record pool under the redirected-data policy.
+# Intel cannot execute the ARM64e fixtures natively, so compare JIT against the
+# same runtime's interpreter there; Apple Silicon retains the native reference.
+reference=native
+[ "$(uname -m)" = x86_64 ] && reference=interpreter
+arena_map="$OUT/libarena-map.dylib"
+REFERENCE=$reference OUT="$OUT/async" HAO="$LIB/hao" \
+    HAO_ENV="DYLD_INSERT_LIBRARIES=$arena_map HAO_FLAGS=s" \
     "$here/../guest/run-async.sh" -k 2 14
 for test in async-2-taskgroup async-14-native-callers; do
     grep -Eq ' task_entry=[1-9][0-9]* task_entry_unmade=0 ' "$OUT/async/$test.hao.err"

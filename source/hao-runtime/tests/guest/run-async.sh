@@ -1,6 +1,8 @@
 #!/bin/bash
 # Swift concurrency ladder: build tests/guest/async-*.swift for arm64e, run
-# each natively (expected output) and under hao, compare stdout + exit code.
+# each against a reference execution and under Hao, compare stdout + exit code.
+# On arm64 the reference is native ARM64e; on Intel use REFERENCE=interpreter
+# to compare Hao JIT with Hao's interpreter.
 #
 #   tests/guest/run-async.sh [-k] [TEST...]     TEST = async-3-actor or 3
 #   A test containing "hao-lib: async-lib/X.swift" links a universal
@@ -8,7 +10,8 @@
 #   hao runs natively, calling the translated test code.
 #   (no TEST: all async-*.swift)
 #
-# Env: HAO (default build/hao), SWIFTFLAGS (default -Onone), TIMEOUT (s, 20),
+# Env: HAO (default build/hao), REFERENCE (native or interpreter),
+#      SWIFTFLAGS (default -Onone), TIMEOUT (s, 20),
 #      OUT (build dir, default build/guest-async), HAO_ENV ("HAO_INTERP=1 ...",
 #      extra environment for the hao run), RUNS (repeat each hao run N times).
 # -k keeps going quietly; failures print the first lines of the diff and of
@@ -23,9 +26,13 @@ OUT=${OUT:-$ROOT/build/guest-async}
 TIMEOUT=${TIMEOUT:-20}
 SWIFTFLAGS=${SWIFTFLAGS:--Onone}
 RUNS=${RUNS:-1}
+REFERENCE=$(printenv REFERENCE 2>/dev/null || echo native)
+HAO_ENV=$(printenv HAO_ENV 2>/dev/null || true)
 QUIET=0
 [ "${1:-}" = "-k" ] && { QUIET=1; shift; }
 mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd)   # the runs cd into OUT
+MODULE_CACHE="$OUT/module-cache"
+mkdir -p "$MODULE_CACHE"
 
 tests=()
 if [ $# -gt 0 ]; then
@@ -52,7 +59,7 @@ for t in ${tests[@]+"${tests[@]}"}; do
         if [ ! -f "$dylib" ] || [ "$libsrc" -nt "$dylib" ]; then
             rm -f "$dylib"
             for arch in x86_64 arm64e; do
-                xcrun swiftc -target $arch-apple-macos27.0 $SWIFTFLAGS -parse-as-library -emit-library -module-name "$mod" \
+                xcrun swiftc -module-cache-path "$MODULE_CACHE" -target $arch-apple-macos27.0 $SWIFTFLAGS -parse-as-library -emit-library -module-name "$mod" \
                     -emit-module -emit-module-path "$OUT/$mod.$arch/$mod.swiftmodule" \
                     -Xlinker -install_name -Xlinker "$dylib" -o "$OUT/lib$mod.$arch.dylib" "$libsrc" || break
             done >"$OUT/$mod.build.log" 2>&1
@@ -68,18 +75,24 @@ for t in ${tests[@]+"${tests[@]}"}; do
         libflags=(-I "$OUT/$mod.arm64e" -L "$OUT" -l"$mod")
     fi
     if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
-        if ! xcrun swiftc -target arm64e-apple-macos27.0 $SWIFTFLAGS ${libflags[@]+"${libflags[@]}"} -o "$bin" "$src" 2>"$OUT/$t.build.log" ||
+        if ! xcrun swiftc -module-cache-path "$MODULE_CACHE" -target arm64e-apple-macos27.0 $SWIFTFLAGS ${libflags[@]+"${libflags[@]}"} -o "$bin" "$src" 2>"$OUT/$t.build.log" ||
            ! codesign -s - -f "$bin" 2>>"$OUT/$t.build.log"; then
             echo "FAIL $t (build: $(head -1 "$OUT/$t.build.log"))"; fail=$((fail + 1)); failed+=("$t"); continue
         fi
     fi
-    (cd "$OUT" && timeout "$TIMEOUT" "$bin" >"$OUT/$t.native.out" 2>"$OUT/$t.native.err"); nrc=$?
+    if [ "$REFERENCE" = interpreter ]; then
+        (cd "$OUT" && env $HAO_ENV timeout "$TIMEOUT" "$HAO" --interp "$bin" >"$OUT/$t.reference.out" 2>"$OUT/$t.reference.err"); nrc=$?
+        reference_out=$OUT/$t.reference.out
+    else
+        (cd "$OUT" && timeout "$TIMEOUT" "$bin" >"$OUT/$t.native.out" 2>"$OUT/$t.native.err"); nrc=$?
+        reference_out=$OUT/$t.native.out
+    fi
     verdict=PASS why=""
     for ((r = 1; r <= RUNS; r++)); do
         (cd "$OUT" && env ${HAO_ENV:-} timeout "$TIMEOUT" "$HAO" "$bin" >"$OUT/$t.hao.out" 2>"$OUT/$t.hao.err"); hrc=$?
         if [ $hrc -eq 124 ]; then why="timeout ${TIMEOUT}s"
         elif [ $hrc -ne $nrc ]; then why="exit $hrc, native $nrc"
-        elif ! cmp -s "$OUT/$t.native.out" "$OUT/$t.hao.out"; then why="stdout differs"
+        elif ! cmp -s "$reference_out" "$OUT/$t.hao.out"; then why="stdout differs from $REFERENCE reference"
         fi
         [ -n "$why" ] && { verdict=FAIL; why="$why (run $r/$RUNS)"; break; }
     done
@@ -88,7 +101,7 @@ for t in ${tests[@]+"${tests[@]}"}; do
     else
         echo "FAIL $t: $why"; fail=$((fail + 1)); failed+=("$t")
         if [ $QUIET = 0 ]; then
-            diff "$OUT/$t.native.out" "$OUT/$t.hao.out" | head -8 | sed 's/^/    /'
+            diff "$reference_out" "$OUT/$t.hao.out" | head -8 | sed 's/^/    /'
             grep -v '^hao: [-<]' "$OUT/$t.hao.err" | head -6 | sed 's/^/    stderr: /'
         fi
     fi

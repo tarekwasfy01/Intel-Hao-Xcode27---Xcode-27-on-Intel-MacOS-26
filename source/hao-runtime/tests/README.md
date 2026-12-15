@@ -388,6 +388,15 @@ parent's JIT workers now translate without running; `JIT_RUN=1` restores
 the old behaviour. The earlier SIGSEGVs in bridge binding were the label
 initialization race (see [remaining issues](../docs/ISSUES.md)).
 
+On native Intel macOS, a separate intermittent SIGKILL was traced to a fork
+snapshot taken while a W^X write alias occupied Hao's reserved JIT window.
+The runtime's at-fork prepare callback now gates new aliases and drains active
+ones before the snapshot; it takes no Hao runtime mutex. The parent reopens
+the gate after `fork`, while the child resets its private window state. The
+normal runtime passed 300/300 combined host stress forks on Intel Tahoe after
+this change. This Intel-specific result does not replace the Apple silicon /
+Rosetta full oracle gate above.
+
 Host load: `make oracle`'s `atomic16` race cases once failed their control
 ("two 8-byte halves (must tear)") with 0 torn loads of 300000 at a load
 average of about 20, because the writer thread barely ran during the reads.

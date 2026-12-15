@@ -188,10 +188,25 @@ fi
 prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$payload_manifest" "$payload_dir" "$embedded")
 record_phase hao-payload-ready
 refresh_xcode_runtime=NO
-if [[ -f "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" ]] &&
-   ! /usr/bin/cmp -s "$xcode/Contents/MacOS/HaoRuntime/libhao.dylib" "$prebuilt/lib/libhao.dylib"; then
-    echo "[Hao runtime] The embedded runtime differs from this installer's pinned runtime. The cached Apple XIP will restore pristine Xcode before the new runtime is embedded."
-    refresh_xcode_runtime=YES
+embedded_runtime="$xcode/Contents/MacOS/HaoRuntime"
+if [[ -d "$embedded_runtime" ]]; then
+    if [[ ! -f "$embedded_runtime/libhao.dylib" || ! -f "$embedded_runtime/libhao_identity.dylib" ]] ||
+       ! /usr/bin/cmp -s "$embedded_runtime/libhao.dylib" "$prebuilt/lib/libhao.dylib" ||
+       ! /usr/bin/cmp -s "$embedded_runtime/libhao_identity.dylib" "$prebuilt/lib/libhao_identity.dylib"; then
+        refresh_xcode_runtime=YES
+    elif [[ -f "$prebuilt/lib/libhao_swift_compat.dylib" ]] &&
+         ! /usr/bin/cmp -s "$embedded_runtime/libhao_swift_compat.dylib" "$prebuilt/lib/libhao_swift_compat.dylib"; then
+        echo "[Hao runtime] The embedded Swift compatibility helper differs from the selected payload."
+        refresh_xcode_runtime=YES
+    elif ! installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode" >/dev/null 2>&1; then
+        echo "[Hao runtime] Existing Xcode asset-tool stubs are stale or have DisableLV; restoring pristine Xcode before re-embedding them."
+        refresh_xcode_runtime=YES
+    fi
+fi
+if [[ "$refresh_xcode_runtime" == YES ]]; then
+    echo "[Hao runtime] The embedded runtime or Xcode tool stubs differ from this installer's policy. The cached Apple XIP will restore pristine Xcode before re-embedding."
+    echo "[Hao runtime] Embedded: $(/usr/bin/dwarfdump --uuid "$embedded_runtime/libhao.dylib" 2>/dev/null | /usr/bin/head -n 1 || true)"
+    echo "[Hao runtime] Installer: $(/usr/bin/dwarfdump --uuid "$prebuilt/lib/libhao.dylib" 2>/dev/null | /usr/bin/head -n 1 || true)"
 fi
 
 # The translated Xcode 27 frameworks need ARM64 system libraries from a guest
@@ -339,6 +354,42 @@ echo "Original Xcode hidden (not deleted): $xcode"
 current_phase=xcode-launch
 LAUNCHER_APP_PATH="$dest" "$root/scripts/launch-xcode.sh"
 if [[ -x "$prebuilt/bin/hao" ]]; then
+    # Start the user-space NullMoth miss worker after Xcode has launched. Hao
+    # logs a missing ARM-only provider path and continues via its existing
+    # guest/JIT path; the worker prepares a hash-matched provider for a future
+    # load. It never mutates Xcode and does not require sudo.
+    current_phase=nullmoth-provider-worker-start
+    if [[ -f "$root/scripts/nullmoth-provider-worker.sh" ]]; then
+        agent_dir="$home/Library/LaunchAgents"
+        agent="$agent_dir/com.intelhaoxcode.nullmoth-provider-worker.plist"
+        agent_label=com.intelhaoxcode.nullmoth-provider-worker
+        mkdir -p "$agent_dir"
+        installer_python - "$agent" "$root/scripts/nullmoth-provider-worker.sh" "$home" <<'PY'
+import pathlib, plistlib, sys
+path, worker, home = map(pathlib.Path, sys.argv[1:])
+data = {
+    "Label": "com.intelhaoxcode.nullmoth-provider-worker",
+    "ProgramArguments": ["/bin/bash", str(worker)],
+    "RunAtLoad": True,
+    "StandardOutPath": str(home / "Library/Logs/Intel-Hao-Xcode27/nullmoth-provider-worker.log"),
+    "StandardErrorPath": str(home / "Library/Logs/Intel-Hao-Xcode27/nullmoth-provider-worker.log"),
+}
+path.write_bytes(plistlib.dumps(data))
+PY
+        uid=$(/usr/bin/id -u)
+        /bin/launchctl bootout "gui/$uid/$agent_label" 2>/dev/null || true
+        if /bin/launchctl bootstrap "gui/$uid" "$agent" && /bin/launchctl kickstart -k "gui/$uid/$agent_label"; then
+            echo "Started the per-user resumable NullMoth dependency-miss worker."
+            echo "LaunchAgent: $agent"
+            echo "Log: $home/Library/Logs/Intel-Hao-Xcode27/nullmoth-provider-worker.log"
+            record_phase nullmoth-provider-worker-started
+        else
+            echo "Could not register the NullMoth worker LaunchAgent; the manual ARM-library translation action remains available."
+        fi
+    else
+        echo "NullMoth miss worker is not present in this installer; the manual ARM-library translation action remains available."
+    fi
+
     # Keep the GUI responsive and immediately usable. The detached worker
     # observes actual Hao JIT use and incrementally prewarms only those images.
     # An AOT authorization/cache issue must not undo the working Xcode launch.

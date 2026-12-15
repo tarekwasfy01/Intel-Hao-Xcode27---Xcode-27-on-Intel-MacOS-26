@@ -73,6 +73,23 @@ try:
 except Exception as error:
     raise SystemExit(f'Runtime archive structure is invalid: {error}')
 
+if actual.get('release_eligible') is False or actual.get('compatible_with_host_cache') is False:
+    raise SystemExit('This runtime is marked diagnostic and incompatible; the selected installation was left unchanged.')
+approved_legacy = (baseline.get('legacy_tested_runtime') or {}).get('libhao_sha256')
+legacy_ok = (
+    bool(approved_legacy)
+    and (actual.get('legacy_tested_runtime') or {}).get('libhao_sha256') == approved_legacy
+    and (actual.get('files_sha256') or {}).get('lib/libhao.dylib') == approved_legacy
+    and actual.get('abi_tables', {}).get('host_cache_validation') == 'legacy-unverified'
+)
+if (not legacy_ok and digest.lower() != (baseline.get('artifact', {}).get('sha256') or '').lower()
+        and (actual.get('release_eligible') is not True
+             or actual.get('compatible_with_host_cache') is not True
+             or actual.get('abi_tables', {}).get('host_cache_validation') != 'passed')):
+    raise SystemExit('This update has not been accepted for the host ABI; the selected installation was left unchanged.')
+if not legacy_ok and actual.get('abi_tables', {}).get('host_cache_validation') not in (None, 'passed'):
+    raise SystemExit('This runtime did not pass host-cache ABI validation; the selected installation was left unchanged.')
+
 for group in ('target', 'xcode', 'cache', 'guest_cache'):
     if actual.get(group) != baseline.get(group):
         raise SystemExit(f'Runtime is for a different {group} identity; refusing installation.')

@@ -56,6 +56,8 @@
  */
 #include "hao/runtime.h"
 #include "near_map.h"
+#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
@@ -96,6 +98,7 @@ static struct {
     uint64_t start, size;
     int64_t slide;
     int64_t code_delta;      /* HAO_CODE_ALIAS: the alias of every mapping, this far from the cache (hao/code.h) */
+    bool cache_reserved, code_reserved;
     dmap maps[512];
     int nmaps;
     dimg *images;
@@ -147,14 +150,101 @@ static bool bad_file(int fd, const char *path, const char *why)
 }
 
 #define DSC_MAX_SUBCACHES 1024
-static bool add_file(const char *path, bool main_file)
+/* Do not let the permissive reader below silently assemble a partial cache
+ * family. This preflight is used for discovery; the loader still validates
+ * every mapping before exposing guest code. */
+static bool complete_arm64e_cache(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    uint8_t h[0x4000];
+    struct stat st;
+    ssize_t n = pread(fd, h, sizeof h, 0);
+    bool ok = n >= 0x200 && !memcmp(h, "dyld_v1  arm64e", 15) && fstat(fd, &st) == 0;
+    if (!ok) { close(fd); return false; }
+    uint32_t moff = u32(h + 0x10), count = u32(h + 0x18c), off = u32(h + 0x188);
+    bool v2 = moff > 0x1c8;
+    size_t entry_size = v2 ? 56 : 24;
+    if (count > DSC_MAX_SUBCACHES || (uint64_t)off + (uint64_t)count * entry_size > (uint64_t)st.st_size) {
+        close(fd);
+        return false;
+    }
+    for (uint32_t k = 0; k < count && ok; k++) {
+        char suffix[33] = "";
+        uint8_t expected_uuid[16];
+        if (v2) {
+            uint64_t suffix_off = (uint64_t)off + (uint64_t)k * entry_size + 24;
+            if (pread(fd, expected_uuid, sizeof expected_uuid,
+                      (off_t)((uint64_t)off + (uint64_t)k * entry_size)) != sizeof expected_uuid) {
+                ok = false;
+                break;
+            }
+            if (pread(fd, suffix, 32, (off_t)suffix_off) != 32) { ok = false; break; }
+            suffix[32] = 0;
+            /* A cache header is data. Do not let it turn discovery into a
+             * path traversal outside the selected cache directory. */
+            for (size_t j = 0; j < sizeof suffix && suffix[j]; j++)
+                if (!(suffix[j] == '.' || suffix[j] == '_' || suffix[j] == '-' ||
+                      (suffix[j] >= '0' && suffix[j] <= '9') ||
+                      (suffix[j] >= 'A' && suffix[j] <= 'Z') ||
+                      (suffix[j] >= 'a' && suffix[j] <= 'z')))
+                    ok = false;
+        } else {
+            uint64_t entry_off = (uint64_t)off + (uint64_t)k * entry_size;
+            if (pread(fd, expected_uuid, sizeof expected_uuid, (off_t)entry_off) != sizeof expected_uuid) {
+                ok = false;
+                break;
+            }
+            snprintf(suffix, sizeof suffix, ".%u", k + 1);
+        }
+        if (!ok || !suffix[0]) { ok = false; break; }
+        char sub[2048];
+        int written = snprintf(sub, sizeof sub, "%s%s", path, suffix);
+        struct stat sub_st;
+        if (written < 0 || (size_t)written >= sizeof sub || stat(sub, &sub_st) != 0 ||
+            !S_ISREG(sub_st.st_mode) || access(sub, R_OK) != 0)
+            ok = false;
+        if (ok) {
+            int sub_fd = open(sub, O_RDONLY | O_CLOEXEC);
+            uint8_t sub_header[0x68];
+            ssize_t sub_n = sub_fd >= 0 ? pread(sub_fd, sub_header, sizeof sub_header, 0) : -1;
+            if (sub_fd >= 0) close(sub_fd);
+            /* dyld_cache_header.uuid is at 0x58. A matching filename is not
+             * enough: stale subcaches from another OS update share suffixes. */
+            if (sub_n != sizeof sub_header || memcmp(sub_header, "dyld_v1  arm64e", 15) != 0 ||
+                memcmp(sub_header + 0x58, expected_uuid, sizeof expected_uuid) != 0)
+                ok = false;
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static void reset_failed_cache(void)
+{
+    uintptr_t base = (uintptr_t)(D.start + (uint64_t)D.slide);
+    if (D.cache_reserved) (void)munmap((void *)base, D.size);
+    if (D.code_reserved) (void)munmap((void *)(base + (uint64_t)D.code_delta), D.size);
+    for (int k = 0; k <= D.nmaps && k < (int)(sizeof D.maps / sizeof *D.maps); k++) free(D.maps[k].slide);
+    for (uint32_t k = 0; k < D.nimages; k++) {
+        free(D.images[k].path);
+        free(D.images[k].rev);
+    }
+    free(D.images);
+    free(D.ranges);
+    memset(&D, 0, sizeof D);
+    D.state = -1;
+}
+
+static bool add_file(const char *path, bool main_file, const uint8_t expected_uuid[16])
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     uint8_t h[0x4000];
     ssize_t n = pread(fd, h, sizeof h, 0);
     struct stat st;
-    if (n < 0x200 || memcmp(h, "dyld_v1  arm64e", 15) != 0) { close(fd); return false; }
+    if (n < 0x200 || memcmp(h, "dyld_v1  arm64e", 15) != 0 ||
+        (expected_uuid && memcmp(h + 0x58, expected_uuid, 16) != 0)) { close(fd); return false; }
     if (fstat(fd, &st) != 0) return bad_file(fd, path, "cannot stat it");
     uint32_t moff = u32(h + 0x10), mcount = u32(h + 0x14), soff = u32(h + 0x138), scount = u32(h + 0x13c);
     bool with_slide = soff && scount;
@@ -181,10 +271,12 @@ static bool add_file(const char *path, bool main_file)
         void *want = (void *)(uintptr_t)D.start;
         void *r = mmap(want, D.size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (r == MAP_FAILED) { close(fd); return false; }
+        D.cache_reserved = true;
         D.slide = (int64_t)((uint64_t)(uintptr_t)r - D.start);
         if (hao_code_alias_wanted()) {
             void *a = mmap(NULL, D.size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-            if (a == MAP_FAILED) { munmap(r, D.size); close(fd); return false; }
+            if (a == MAP_FAILED) { munmap(r, D.size); D.cache_reserved = false; close(fd); return false; }
+            D.code_reserved = true;
             D.code_delta = (int64_t)((uint64_t)(uintptr_t)a - (uint64_t)(uintptr_t)r);
         }
     }
@@ -204,9 +296,12 @@ static bool add_file(const char *path, bool main_file)
                 else m->slide_size = (uint32_t)sis;
             }
         }
-        if (mmap(at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED) continue;
+        if (mmap(at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED) {
+            close(fd);
+            return false;
+        }
         if (D.code_delta && mmap((void *)(uintptr_t)code_at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED)
-            continue;
+        { close(fd); return false; }
         D.nmaps++;
     }
     if (main_file) {
@@ -217,13 +312,21 @@ static bool add_file(const char *path, bool main_file)
         for (uint32_t k = 0; k < scn; k++) {
             uint64_t eo = (uint64_t)sco + (uint64_t)k * (v2 ? 56 : 24);
             char suffix[33] = "";
+            uint8_t expected_uuid[16];
+            if (pread(fd, expected_uuid, sizeof expected_uuid, (off_t)eo) != sizeof expected_uuid) {
+                close(fd);
+                return false;
+            }
             if (v2) {
-                if (pread(fd, suffix, 32, (off_t)(eo + 24)) != 32) break;
+                if (pread(fd, suffix, 32, (off_t)(eo + 24)) != 32) { close(fd); return false; }
                 suffix[32] = 0;
             } else
                 snprintf(suffix, sizeof suffix, ".%u", k + 1);
-            snprintf(sub, sizeof sub, "%s%s", path, suffix);
-            add_file(sub, false);
+            if (snprintf(sub, sizeof sub, "%s%s", path, suffix) >= (int)sizeof sub ||
+                !add_file(sub, false, expected_uuid)) {
+                close(fd);
+                return false;
+            }
         }
         /* images: {address, modTime, inode, pathFileOffset, pad} */
         uint32_t io = u32(h + 0x1c0), ic = u32(h + 0x1c4);
@@ -388,15 +491,29 @@ static bool dsc_open(void)
 {
     if (D.state) return D.state > 0;
     D.state = -1;
-    /* the OS cryptex as grafted at boot, its Preboot location, then the System volume */
-    static const char *rel[] = {"/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
-                                "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
-                                "/System/Library/dyld/dyld_shared_cache_arm64e"};
+    /* Apple changes whether the active cache is exposed through the booted
+     * cryptex, Preboot, or the System volume. An explicitly configured guest
+     * root may be either a volume root or the cache's parent directory, so
+     * probe both documented layouts. Only arm64e is executable guest input;
+     * x86_64/x86_64h caches are never substituted here. */
+    static const char *rel[] = {
+        "/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+        "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+        "/System/Library/dyld/dyld_shared_cache_arm64e",
+        "/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+        "/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+        "/Library/dyld/dyld_shared_cache_arm64e"
+    };
     for (unsigned k = 0; k < sizeof rel / sizeof *rel; k++) {
-        char p[1200];
-        snprintf(p, sizeof p, "%s%s", hao_opt.guest_root, rel[k]);
+        char p[1600];
+        int written = snprintf(p, sizeof p, "%s%s", hao_opt.guest_root, rel[k]);
+        if (written < 0 || (size_t)written >= sizeof p) continue;
         if (access(p, R_OK) != 0) continue;
-        if (!add_file(p, true)) continue;
+        if (!complete_arm64e_cache(p)) {
+            if (hao_verbose > 1) fprintf(stderr, "hao: ignoring incomplete or malformed arm64e cache family %s\n", p);
+            continue;
+        }
+        if (!add_file(p, true, NULL)) { reset_failed_cache(); continue; }
         build_ranges();
         read_objc_opts();
         sel_range();
@@ -405,6 +522,83 @@ static bool dsc_open(void)
             fprintf(stderr, "hao: arm64e shared cache %s: %u images, %d mappings at %#llx (slide %#llx)\n", p, D.nimages,
                     D.nmaps, (unsigned long long)(D.start + (uint64_t)D.slide), (unsigned long long)D.slide);
         return true;
+    }
+    /* The installer keeps downloaded Apple guest caches beside guest-root.
+     * Search the supported layouts for every cache, but auto-select only a
+     * single complete arm64e cache: a directory name is not an ABI identity,
+     * and choosing the newest-looking build would silently mix OS metadata.
+     * An explicit HAO_GUEST_ROOT remains the deterministic override. */
+    if (hao_opt.guest_root[0]) {
+        size_t root_len = strlen(hao_opt.guest_root);
+        while (root_len > 1 && hao_opt.guest_root[root_len - 1] == '/') root_len--;
+        const char *slash = NULL;
+        for (size_t i = 0; i < root_len; i++)
+            if (hao_opt.guest_root[i] == '/') slash = hao_opt.guest_root + i;
+        if (slash) {
+            char cache_root[1200];
+            size_t parent_len = (size_t)(slash - hao_opt.guest_root);
+            if ((size_t)(slash - hao_opt.guest_root) == root_len - 1) parent_len = root_len;
+            if (parent_len && parent_len + sizeof("/guest-cache") < sizeof cache_root) {
+                memcpy(cache_root, hao_opt.guest_root, parent_len);
+                memcpy(cache_root + parent_len, "/guest-cache", sizeof("/guest-cache"));
+                DIR *dir = opendir(cache_root);
+                if (dir) {
+                    char selected[1900] = "";
+                    unsigned matches = 0;
+                    struct dirent *entry;
+                    while ((entry = readdir(dir))) {
+                        if (entry->d_name[0] == '.') continue;
+                        char folder[1500], marker[1700], candidate[1900];
+                        if (snprintf(folder, sizeof folder, "%s/%s", cache_root, entry->d_name) >= (int)sizeof folder ||
+                            snprintf(marker, sizeof marker, "%s/.intel-hao-cache-complete", folder) >= (int)sizeof marker)
+                            continue;
+                        FILE *stamp = fopen(marker, "r");
+                        char build[64], device[64], arch[32];
+                        bool complete = stamp && fscanf(stamp, "%63s %63s %31s", build, device, arch) == 3 &&
+                                        !strcmp(arch, "arm64e");
+                        if (stamp) fclose(stamp);
+                        if (!complete)
+                            continue;
+                        static const char *layouts[] = {
+                            "/System/Library/dyld/dyld_shared_cache_arm64e",
+                            "/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+                            "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+                            "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+                        };
+                        for (unsigned layout = 0; layout < sizeof layouts / sizeof *layouts; layout++) {
+                            if (snprintf(candidate, sizeof candidate, "%s%s", folder, layouts[layout]) >= (int)sizeof candidate)
+                                continue;
+                            struct stat st;
+                            if (stat(candidate, &st) != 0 || !S_ISREG(st.st_mode) || access(candidate, R_OK) != 0 ||
+                                !complete_arm64e_cache(candidate))
+                                continue;
+                            matches++;
+                            if (matches == 1) snprintf(selected, sizeof selected, "%s", candidate);
+                            if (hao_verbose > 1)
+                                fprintf(stderr, "hao: discovered complete arm64e guest cache %s (build %s, device %s)\n",
+                                        candidate, build, device);
+                            break;
+                        }
+                    }
+                    closedir(dir);
+                    if (matches == 1 && add_file(selected, true, NULL)) {
+                        build_ranges();
+                        read_objc_opts();
+                        sel_range();
+                        D.state = 1;
+                        if (hao_verbose)
+                            fprintf(stderr, "hao: arm64e shared cache %s: %u images, %d mappings at %#llx (slide %#llx)\n",
+                                    selected, D.nimages, D.nmaps, (unsigned long long)(D.start + (uint64_t)D.slide),
+                                    (unsigned long long)D.slide);
+                        return true;
+                    }
+                    if (matches == 1) reset_failed_cache();
+                    if (matches > 1 && hao_verbose)
+                        fprintf(stderr, "hao: found %u complete sibling arm64e guest caches under %s; set HAO_GUEST_ROOT to the desired cache's volume root\n",
+                                matches, cache_root);
+                }
+            }
+        }
     }
     return false;
 }
@@ -553,7 +747,8 @@ bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address
     if (!path || !symbol || !address) return false;
     pthread_mutex_lock(&dsc_lock);
     bool found = false;
-    int idx = dsc_open() ? find_image(path) : -1;
+    bool cache_open = dsc_open();
+    int idx = cache_open ? find_image(path) : -1;
     if (idx >= 0) {
         dimg *im = &D.images[idx];
         rev_build((uint32_t)idx);
@@ -567,6 +762,9 @@ bool hao_dsc_data_symbol(const char *path, const char *symbol, uint64_t *address
             break;
         }
     }
+    if (hao_verbose > 1)
+        fprintf(stderr, "hao: dsc data lookup %s!%s: cache=%s image=%d result=%s\n",
+                path, symbol, cache_open ? "open" : "unavailable", idx, found ? "found" : "missing");
     pthread_mutex_unlock(&dsc_lock);
     return found;
 }
@@ -940,9 +1138,18 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
             if (j < D.nmaps && ms[j]->addr + ms[j]->size > prev) prev = ms[j]->addr + ms[j]->size;
         }
         if (!best || !adrp_reach(pclo, best) || !adrp_reach(pclo, best + PG) || !adrp_reach(pchi, best) ||
-            !adrp_reach(pchi, best + PG))
+            !adrp_reach(pchi, best + PG)) {
+            if (hao_verbose > 1)
+                fprintf(stderr, "hao: dsc: no selector slot hole: pc=%#llx..%#llx candidate=%#llx cache=%#llx+%#llx\n",
+                        (unsigned long long)pclo, (unsigned long long)pchi, (unsigned long long)best,
+                        (unsigned long long)D.start, (unsigned long long)D.size);
             return 0;
-        if (mmap(at(best), PG, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) return 0;
+        }
+        if (mmap(at(best), PG, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) {
+            if (hao_verbose > 1)
+                fprintf(stderr, "hao: dsc: selector slot mmap failed at %p: %s\n", at(best), strerror(errno));
+            return 0;
+        }
         pool[npool].page = best;
         pool[npool].used = 0;
         k = npool++;
@@ -951,7 +1158,11 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
     /* A prior guest protection change can cover a pool page that lives in a
      * shared-cache hole. Selector slots are data, so restore RW/NX before
      * handing the range to a caller that fills it. */
-    if (mprotect((void *)(uintptr_t)pool[k].page, PG, PROT_READ | PROT_WRITE) != 0) return 0;
+    if (mprotect(at(pool[k].page), PG, PROT_READ | PROT_WRITE) != 0) {
+        if (hao_verbose > 1)
+            fprintf(stderr, "hao: dsc: selector slot mprotect failed at %p: %s\n", at(pool[k].page), strerror(errno));
+        return 0;
+    }
     pool[k].used = at_ + 8ull * n;
     return pool[k].page + at_;
 }

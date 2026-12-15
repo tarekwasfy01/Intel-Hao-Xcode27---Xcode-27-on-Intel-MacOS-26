@@ -66,6 +66,9 @@ void hao_swift_value_fork_child(void);
  * per the boundary policy; SYMBOL names the call. */
 void hao_swift_call_value(const void *type, void *value, uint64_t bytes, bool to_guest, const char *symbol,
                           uint64_t lr, uint64_t pc);
+/* Byte size from the native Swift metadata, for a mapped indirect result
+ * buffer. Zero means the metadata was unavailable or outside the safe bound. */
+uint64_t hao_swift_call_value_size(const void *type);
 void hao_swift_call_refused(const void *type, const char *key, const char *why, const char *symbol, uint64_t lr, uint64_t pc);
 void hao_swift_result_prepare(const hao_swift_result_context *, const uint64_t *, uint64_t, hao_swift_value_scope *);
 #endif

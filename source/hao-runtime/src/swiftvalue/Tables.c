@@ -4,6 +4,7 @@
  * LC_UUID: a different build of an image has another UUID and no row, so a
  * row never describes a binary it was not derived from. */
 #include "Tables.h"
+#include "Facts.h"
 #include "hao/gen_stamp.h"
 #include "hao/gmap.h"
 #include "hao/macho.h"
@@ -151,8 +152,31 @@ int native_type_place(const void *type, char uuid[33], uint64_t *offset)
 int mpenum_type(const void *type, mpenum_row *out)
 {
     uint64_t m = rows_of(type) >> 8;
-    if (!m) return 0;
-    if (out) *out = row_at((long)m - 1);
+    if (m) {
+        if (out) *out = row_at((long)m - 1);
+        return 1;
+    }
+
+    /* Foundation.Data._Representation keeps this fixed multi-payload
+     * layout across the Tahoe cache builds used by Xcode 27, while its
+     * defining image UUID changes with each OS build. The generated table
+     * above is intentionally UUID-bound, so it cannot describe a newer or
+     * older host cache. Offer only the known x86_64 shape as a candidate;
+     * Enum.c still checks the live case count, empty-case count, XI count,
+     * value-witness functions, and every injected tag before using it. A
+     * different layout therefore falls back to the normal conservative
+     * path. This avoids treating the entire native Data enum as opaque just
+     * because the host cache UUID is absent from the generated table. */
+    uint64_t length = 0;
+    const char *name = walk_fact_mangled(type, &length);
+    static const unsigned char x86_mask[] = {0xff}, arm_mask[] = {0xf0};
+    static const mpenum_row data_representation = {
+        3, 1, 252, MPENUM_CASES | MPENUM_EMPTY, 12, 0, 0, 15, 1,
+        x86_mask, arm_mask
+    };
+    static const char data_key[] = "10Foundation4DataV15_RepresentationO";
+    if (!name || length != sizeof data_key - 1 || memcmp(name, data_key, sizeof data_key - 1)) return 0;
+    if (out) *out = data_representation;
     return 1;
 }
 

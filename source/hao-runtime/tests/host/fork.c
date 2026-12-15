@@ -13,23 +13,25 @@
  * signature the parent had cached reads back as NULL).
  *
  *   test_fork [FORKS] [all|jit|thunk|sig|bridge|sigaction|names]
- *                                             SIG_SLOW=us throttles the sig
- *                                             workers so the cache never fills
+ *                                             SIG_SLOW=us and THUNK_SLOW=us
+ *                                             throttle cache-populating workers
  * Prints one summary line; exit 0 only if every child exited 0.
  *
  * hao_fork_init is looked up at run time, so the same source runs against a
  * libhao without it (the line then says "absent") to show the failure.
  *
- * Under Rosetta the parent's jit workers translate without running: Rosetta
+ * The parent's jit workers can translate without running: Rosetta
  * write-protects a page of x86 code once it has run code from it and lifts
  * that on the next write, but a write to such a page on another thread while
  * the process forks kills the process (SIGBUS, KERN_PROTECTION_FAILURE; the
  * same in tests/host/mapjit_fork.c, which has no hao linked). Code that has
  * not run is not protected. Forks still cut off translations under jit_lock,
  * and each child still runs one new translation. JIT_RUN=1 runs the parent's
- * translations under Rosetta as well. */
+ * translations under Rosetta as well; JIT_RUN=0 forces translation-only
+ * workers on hosts where concurrent JIT execution with fork is unstable. */
 #include "hao/runtime.h"
 #include "hao/bridge.h"
+#include "hao/opts.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -52,6 +54,7 @@ static uint32_t next_sig;
 static volatile int stop;
 static volatile int *stage;             /* MAP_SHARED: how far the child got */
 static int sig_slow;
+static int thunk_slow;
 static int jit_run = 1;                 /* parent jit workers run what they translate */
 
 static void run_one(uint32_t i)
@@ -80,7 +83,10 @@ static void *w_jit(void *a)
 static void *w_thunk(void *a)
 {
     (void)a;
-    while (!stop) hao_thunk_for(__atomic_fetch_add(&next_guest, 4, __ATOMIC_RELAXED));
+    while (!stop) {
+        hao_thunk_for(__atomic_fetch_add(&next_guest, 4, __ATOMIC_RELAXED));
+        if (thunk_slow) usleep((useconds_t)thunk_slow);
+    }
     return NULL;
 }
 
@@ -184,15 +190,18 @@ int main(int argc, char **argv)
     int forks = argc > 1 ? atoi(argv[1]) : 300;
     const char *mode = argc > 2 ? argv[2] : "all";
     if (getenv("SIG_SLOW")) sig_slow = atoi(getenv("SIG_SLOW"));
+    if (getenv("THUNK_SLOW")) thunk_slow = atoi(getenv("THUNK_SLOW"));
+    if (getenv("HAO_FORK_NOEXEC") && atoi(getenv("HAO_FORK_NOEXEC")) != 0) hao_opt.fork_noexec = true;
     int translated = 0;
     size_t tn = sizeof translated;
     if (sysctlbyname("sysctl.proc_translated", &translated, &tn, NULL, 0) != 0) translated = 0;
-    jit_run = translated != 1 || (getenv("JIT_RUN") && atoi(getenv("JIT_RUN")));
+    jit_run = getenv("JIT_RUN") ? atoi(getenv("JIT_RUN")) != 0 : translated != 1;
     hao_jit_init();
     hao_bridge_init();
     void (*fork_init)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "hao_fork_init");
-    if (fork_init) fork_init();
-    printf("hao_fork_init: %s\n", fork_init ? "registered" : "absent");
+    bool register_fork = fork_init && !(getenv("NO_HAO_FORK_INIT") && atoi(getenv("NO_HAO_FORK_INIT")) != 0);
+    if (register_fork) fork_init();
+    printf("hao_fork_init: %s\n", register_fork ? "registered" : "absent");
     code = mmap(NULL, NPC * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     stage = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
     if (code == MAP_FAILED || stage == MAP_FAILED) { perror("mmap"); return 2; }
@@ -212,7 +221,7 @@ int main(int argc, char **argv)
     if (!n) { fprintf(stderr, "mode: all | jit | thunk | sig | bridge | sigaction | names\n"); return 2; }
     usleep(20000);
 
-    int ok = 0, hung = 0, bad = 0, hung_at[8] = {0};
+    int ok = 0, hung = 0, bad = 0, hung_at[8] = {0}, bad_at[8] = {0};
     for (int f = 0; f < forks; f++) {
         *stage = 0;
         pid_t p = fork();
@@ -224,15 +233,25 @@ int main(int argc, char **argv)
             hung++; hung_at[*stage]++;
             kill(p, SIGKILL); waitpid(p, &st, 0);
         } else if (WIFEXITED(st) && WEXITSTATUS(st) == 0) ok++;
-        else bad++;
+        else {
+            bad++;
+            bad_at[*stage <= 7 ? *stage : 0]++;
+            if (bad <= 8) {
+                if (WIFSIGNALED(st)) fprintf(stderr, "child %d terminated by signal %d at stage %d\n", f, WTERMSIG(st), *stage);
+                else if (WIFEXITED(st)) fprintf(stderr, "child %d exited %d at stage %d\n", f, WEXITSTATUS(st), *stage);
+                else fprintf(stderr, "child %d ended with wait status 0x%x at stage %d\n", f, st, *stage);
+            }
+        }
         usleep(2000);
     }
     stop = 1;
     for (int k = 0; k < n; k++) pthread_join(th[k], NULL);
     uint32_t blocks = __atomic_load_n(&next_pc, __ATOMIC_RELAXED);
     printf("mode=%s forks=%d ok=%d hung=%d bad=%d (hung in: thunk_for=%d entry_for_sig=%d translate=%d sig_check=%d bridge=%d "
-           "sigaction=%d names=%d) parent jit: %s, %u blocks\n",
+           "sigaction=%d names=%d; bad in: thunk_for=%d entry_for_sig=%d translate=%d sig_check=%d bridge=%d sigaction=%d names=%d before-stage-1=%d) "
+           "parent jit: %s, %u blocks\n",
            mode, forks, ok, hung, bad, hung_at[1], hung_at[2], hung_at[3], hung_at[4], hung_at[5], hung_at[6], hung_at[7],
+           bad_at[1], bad_at[2], bad_at[3], bad_at[4], bad_at[5], bad_at[6], bad_at[7], bad_at[0],
            jit_run ? "run" : "translated, not run", blocks < 900000 ? blocks : 900000);
     return hung || bad ? 1 : 0;
 }

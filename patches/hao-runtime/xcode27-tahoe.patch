@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index bb92ef67c1064557361194f1690b2c0ddf33cf22..466f621f5082beeb707538a5975af6772119d56e 100644
+index bb92ef67c1064557361194f1690b2c0ddf33cf22..bea5872465904f8e4e48e628f0cd4fba7c3da388 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -43,6 +43,24 @@ endif
@@ -27,7 +27,33 @@ index bb92ef67c1064557361194f1690b2c0ddf33cf22..466f621f5082beeb707538a5975af677
  # Measurement-only value-walk census; enable HAO_METADATA_COUNT to collect
  # and post org.hao.metadata.snapshot to report. Never a release build.
  ifdef VALUE_PROFILE
-@@ -59,7 +77,7 @@ CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c
+@@ -50,16 +68,32 @@ REPRO     += -DHAO_VALUE_PROFILE
+ endif
+ WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+ CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
++# Optional flags for Swift test fixtures that invoke compiler plugins/macros.
++# Leave empty for normal builds; constrained test runners can opt out of the
++# plugin sandbox explicitly with SWIFT_FRONTEND_FLAGS='-Xfrontend -disable-sandbox'.
++SWIFT_FRONTEND_FLAGS ?=
++PYTHON ?= python3
++TIMEOUT ?= $(PYTHON) tools/timeout.py
++# The upstream test scripts use the GNU timeout CLI. macOS does not ship it;
++# put our small standard-library-compatible wrapper ahead of system PATH so
++# the same bounded tests also run on a stock Intel macOS install.
++export PATH := $(CURDIR)/tools:$(PATH)
++HOST_ARCH := $(shell uname -m)
++ifeq ($(filter $(HOST_ARCH),arm64 aarch64),)
++TEST_EXEC_ARCHS ?= x86_64
++else
++TEST_EXEC_ARCHS ?= arm64 x86_64
++endif
+ OSO       := -Wl,-oso_prefix,$(CURDIR)/
+ # Changing MACOS_MIN in one B rebuilds everything there.
+-MIN_STAMP := $(B)/.macos-min-$(MACOS_MIN)$(if $(MAPPED_AOT_TRIAL),-mapped-trial)$(if $(TEST_SWITCHES),-test-switches)$(if $(SURVEY),-survey)$(if $(VALUE_PROFILE),-value-profile)
++MIN_STAMP := $(B)/.macos-min-$(MACOS_MIN)$(if $(MAPPED_AOT_TRIAL),-mapped-trial)$(if $(TEST_SWITCHES),-test-switches)$(if $(SURVEY),-survey)$(if $(VALUE_PROFILE),-value-profile)$(if $(ALLOW_SIGNED_GUEST_ROOT_WITH_LV),-signed-guest-root-lv)$(if $(QUARANTINE_UNCERTIFIED_SWIFT_STORAGE),-quarantine-uncertified-swift)$(if $(XCODE27_SETTINGS_NIL_RING),-xcode27-settings-nil-ring)$(if $(XCODE27_IBTOOL_COMPAT),-xcode27-ibtool-compat)
+ 
+ CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c \
+         src/a64_imm.c src/a64_cond.c src/a64_regs.c src/aot_mapped.c src/aot_policy.c src/opts.c src/ifunit.c src/gmap.c src/x86args.c src/cpufeat.c \
          src/native_callback.c src/swmd.c src/swmd_provider.c src/swmd_graph.c
  CORE_O := $(patsubst src/%.c,$(B)/%.o,$(CORE))
  
@@ -36,7 +62,7 @@ index bb92ef67c1064557361194f1690b2c0ddf33cf22..466f621f5082beeb707538a5975af677
  RT += src/swiftresult.c src/swiftvalue.c src/swiftschema.c src/swiftcall.c
  RT += src/async_contract.c src/valist_builder.c
  RT += src/metacount.c src/leaf.c src/swmd_runtime.c src/swmd_admit.c src/swmd_ready.c src/swmd_class.c src/swmd_region.c src/swmd_pack.c
-@@ -98,7 +116,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
+@@ -98,7 +132,7 @@ $(B)/libhao_identity.dylib: src/process_identity.c src/oslog.c src/native_bundle
  # Swift overlays are optional at runtime: do not link this into libhao or the
  # front ends, which also run processes that never use Swift.
  $(B)/libhao_swift_compat.dylib: src/swift_compat.swift $(MIN_STAMP)
@@ -45,6 +71,249 @@ index bb92ef67c1064557361194f1690b2c0ddf33cf22..466f621f5082beeb707538a5975af677
  	codesign -s - -f $@
  
  # hao code runs in signal handlers on native threads that may hold the malloc
+@@ -166,12 +200,12 @@ ORACLE_N ?= 200000
+ ORACLE_MODES ?= dp simd mem block fma known reserved fmad regfwd
+ oracle: $(B)/oracle-native $(B)/oracle-check $(B)/oracle-atomic
+ 	@fail=0; for m in $(ORACLE_MODES); do \
+-	  timeout -s KILL 900 $(B)/oracle-native $(B)/oracle-$$m.bin $(ORACLE_N) 0x$$(date +%s)$$RANDOM $$m || fail=1; \
+-	  echo "== $$m"; timeout -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m.txt || fail=1; \
++	  $(TIMEOUT) -s KILL 900 $(B)/oracle-native $(B)/oracle-$$m.bin $(ORACLE_N) 0x$$(date +%s)$$RANDOM $$m || fail=1; \
++	  echo "== $$m"; $(TIMEOUT) -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m.txt || fail=1; \
+ 	  if [ $$m = simd ]; then echo "== $$m (JIT without optional CPU features)"; \
+-	    timeout -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m-cpu0.txt --cpu 0 || fail=1; fi; \
++	    $(TIMEOUT) -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m-cpu0.txt --cpu 0 || fail=1; fi; \
+ 	done; \
+-	echo "== atomic"; timeout -s KILL 300 $(B)/oracle-atomic || fail=1; \
++	echo "== atomic"; $(TIMEOUT) -s KILL 300 $(B)/oracle-atomic || fail=1; \
+ 	exit $$fail
+ 
+ # The same oracle checks with the translator itself (interpreter, JIT, x86
+@@ -193,11 +227,11 @@ $(B)/asan/oracle-atomic: tests/oracle/atomic16.c $(ASAN_CORE_O)
+ .PHONY: oracle-asan
+ oracle-asan: $(B)/oracle-native $(B)/asan/oracle-check $(B)/asan/oracle-atomic
+ 	@fail=0; seed=0x$$(date +%s)$$RANDOM; echo "seed $$seed"; for m in $(ORACLE_MODES); do \
+-	  timeout -s KILL 900 $(B)/oracle-native $(B)/asan/oracle-$$m.bin $(ORACLE_ASAN_N) $$seed $$m || fail=1; \
+-	  echo "== $$m (asan)"; $(ASAN_ENV) timeout -s KILL 900 $(B)/asan/oracle-check $(B)/asan/oracle-$$m.bin --show 5 \
++	  $(TIMEOUT) -s KILL 900 $(B)/oracle-native $(B)/asan/oracle-$$m.bin $(ORACLE_ASAN_N) $$seed $$m || fail=1; \
++	  echo "== $$m (asan)"; $(ASAN_ENV) $(TIMEOUT) -s KILL 900 $(B)/asan/oracle-check $(B)/asan/oracle-$$m.bin --show 5 \
+ 	    --bad $(B)/asan/oracle_bad_$$m.txt >$(B)/asan/oracle-$$m.log 2>&1 || fail=1; tail -3 $(B)/asan/oracle-$$m.log; \
+ 	done; \
+-	echo "== atomic (asan)"; $(ASAN_ENV) ATOMIC16_SECONDS=10 timeout -s KILL 300 $(B)/asan/oracle-atomic >$(B)/asan/oracle-atomic.log 2>&1 || fail=1; \
++	echo "== atomic (asan)"; $(ASAN_ENV) ATOMIC16_SECONDS=10 $(TIMEOUT) -s KILL 300 $(B)/asan/oracle-atomic >$(B)/asan/oracle-atomic.log 2>&1 || fail=1; \
+ 	tail -3 $(B)/asan/oracle-atomic.log; \
+ 	if grep -lE 'runtime error:|ERROR: AddressSanitizer' $(B)/asan/oracle-*.log; then echo "sanitizer reports in the logs above"; fail=1; fi; \
+ 	exit $$fail
+@@ -217,7 +251,7 @@ $(B)/test_fork: tests/host/fork.c $(B)/libhao.dylib
+ 	$(CC) $(ARCH) -O1 -Iinclude -o $@ $< -L$(B) -lhao -Wl,-rpath,$(abspath $(B)) && codesign -s - -f $@
+ 
+ forktest: $(B)/test_fork
+-	timeout -s KILL 300 $(B)/test_fork 300 all
++	$(TIMEOUT) -s KILL 300 $(B)/test_fork 300 all
+ 
+ # The bridge plan table: capacity, lock-free reads while it grows, upgrades
+ # (tests/host/bridge.c).
+@@ -231,7 +265,7 @@ $(B)/test_bridge: tests/host/bridge.c $(B)/libhao.dylib $(B)/libbridge_result.dy
+ 	$(CC) $(ARCH) -O1 -Iinclude -o $@ $< -L$(B) -lbridge_result -lhao -Wl,-rpath,$(abspath $(B)) && codesign -s - -f $@
+ 
+ bridgetest: $(B)/test_bridge
+-	timeout -s KILL 120 $(B)/test_bridge
++	$(TIMEOUT) -s KILL 120 $(B)/test_bridge
+ 
+ # Code cache and thunk areas: AOT load vs translation, signature thunks,
+ # cache exhaustion (tests/host/jitlock.c).
+@@ -326,8 +360,8 @@ SWIFT_LIB = $(shell xcrun --show-sdk-path)/usr/lib/swift
+ SWMD_REAL_SRC := tests/host/swmd_real.c tests/host/swmd_real_prod.c tests/host/swmd_real.swift tests/host/swmd_real_other.swift tests/host/swmd_real_c.h tests/host/swmd_real_data.c src/swmd_admit.c src/swmd_admit.h src/swmd_ready.c src/swmd_ready.h src/swmd_provider.c src/swmd_runtime.c src/swmd_graph_runtime.inc src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_pack.h src/swmd_class.c src/swmd_class.h include/hao/swmd_provider.h include/hao/swmd_graph.h
+ $(B)/swmd_real/%/test_swmd_real: $(SWMD_REAL_SRC) $(MIN_STAMP)
+ 	mkdir -p $(@D)
+-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdReal -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real.dylib -o $(@D)/libswmd_real.dylib tests/host/swmd_real.swift
+-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdRealOther -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real_other.dylib -o $(@D)/libswmd_real_other.dylib tests/host/swmd_real_other.swift
++	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdReal -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real.dylib -o $(@D)/libswmd_real.dylib tests/host/swmd_real.swift
++	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdRealOther -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real_other.dylib -o $(@D)/libswmd_real_other.dylib tests/host/swmd_real_other.swift
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -install_name @rpath/libswmd_real_data.dylib -o $(@D)/libswmd_real_data.dylib tests/host/swmd_real_data.c -L$(SWIFT_LIB) -lswiftCore -lobjc
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_POINTER_ONLY -install_name @rpath/libswmd_real_hook.dylib -o $(@D)/libswmd_real_hook.dylib tests/host/swmd_real_data.c
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_SYMBOLS -install_name @rpath/libswmd_real_sym.dylib -o $(@D)/libswmd_real_sym.dylib tests/host/swmd_real_data.c
+@@ -344,7 +378,7 @@ $(B)/swmd_real/%/test_swmd_real: $(SWMD_REAL_SRC) $(MIN_STAMP)
+ SWMD_CLASS_CC = xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+ $(B)/swmd_class/%/libswmd_class.dylib: tests/host/swmd_class.swift $(MIN_STAMP)
+ 	@mkdir -p $(@D)
+-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdClass -Xlinker -install_name -Xlinker @rpath/libswmd_class.dylib -o $@ $<
++	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdClass -Xlinker -install_name -Xlinker @rpath/libswmd_class.dylib -o $@ $<
+ 	codesign -f -s - $@
+ $(B)/swmd_class/%/test_swmd_class: tests/host/swmd_class.c src/swmd_class.c src/swmd_class.h $(B)/swmd_class/%/libswmd_class.dylib
+ 	$(SWMD_CLASS_CC) -o $@ tests/host/swmd_class.c src/swmd_class.c -lobjc -L$(@D) -lswmd_class -Wl,-rpath,@executable_path -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,/usr/lib/swift
+@@ -353,8 +387,10 @@ $(B)/swmd_class/%/libswmd_class_publish.dylib: tests/host/swmd_class_publish.c s
+ 	$(SWMD_CLASS_CC) -dynamiclib -o $@ tests/host/swmd_class_publish.c src/swmd_class.c -lobjc -L$(@D) -lswmd_class -Wl,-rpath,@loader_path -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,/usr/lib/swift
+ 	codesign -f -s - $@
+ test_swmd_class: $(B)/swmd_class/arm64/test_swmd_class $(B)/swmd_class/arm64/libswmd_class_publish.dylib $(B)/swmd_class/x86_64/test_swmd_class $(B)/swmd_class/x86_64/libswmd_class_publish.dylib
+-	timeout -s KILL 60 sh tests/host/swmd_class.sh $(B)/swmd_class/arm64
+-	timeout -s KILL 120 sh tests/host/swmd_class.sh $(B)/swmd_class/x86_64
++	@for arch in $(TEST_EXEC_ARCHS); do \
++	  case $$arch in arm64) limit=60 ;; *) limit=120 ;; esac; \
++	  $(TIMEOUT) -s KILL $$limit sh tests/host/swmd_class.sh $(B)/swmd_class/$$arch || exit $$?; \
++	done
+ 
+ # Parameter-pack records through the runtime's own graph code and the real
+ # Swift runtime (tests/host/swmd_packs.c); the prespecializations data is
+@@ -362,7 +398,7 @@ test_swmd_class: $(B)/swmd_class/arm64/test_swmd_class $(B)/swmd_class/arm64/lib
+ SWMD_PACKS_SRC := tests/host/swmd_packs.c tests/host/swmd_packs.swift tests/host/swmd_real_data.c src/swmd_admit.c src/swmd_admit.h src/swmd_ready.c src/swmd_ready.h src/swmd_provider.c src/swmd_runtime.c src/swmd_graph_runtime.inc src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_pack.h src/swmd_class.c src/swmd_class.h include/hao/swmd_provider.h include/hao/swmd_graph.h
+ $(B)/swmd_packs/%/test_swmd_packs: $(SWMD_PACKS_SRC) $(MIN_STAMP)
+ 	mkdir -p $(@D)
+-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdPack -Xlinker -install_name -Xlinker @rpath/libswmd_packs.dylib -o $(@D)/libswmd_packs.dylib tests/host/swmd_packs.swift
++	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdPack -Xlinker -install_name -Xlinker @rpath/libswmd_packs.dylib -o $(@D)/libswmd_packs.dylib tests/host/swmd_packs.swift
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -install_name @rpath/libswmd_real_data.dylib -o $(@D)/libswmd_real_data.dylib tests/host/swmd_real_data.c -L$(SWIFT_LIB) -lswiftCore -lobjc
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_POINTER_ONLY -install_name @rpath/libswmd_real_hook.dylib -o $(@D)/libswmd_real_hook.dylib tests/host/swmd_real_data.c
+ 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc -o $@ tests/host/swmd_packs.c src/swmd_admit.c src/swmd_ready.c src/swmd_provider.c src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_class.c -lobjc -L$(@D) -lswmd_packs -lswmd_real_data -lswmd_real_hook -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,@executable_path
+@@ -373,23 +409,21 @@ $(B)/test_swmd_graph: tests/host/swmd_graph.c src/swmd_graph.c src/swmd.c includ
+ 	codesign -s - -f $@
+ 
+ unit: test_swmd_class $(B)/test_swmd_region $(B)/test_swmd_admit $(B)/test_swmd_late $(B)/swmd_real/arm64/test_swmd_real $(B)/swmd_real/x86_64/test_swmd_real $(B)/swmd_packs/arm64/test_swmd_packs $(B)/swmd_packs/x86_64/test_swmd_packs $(B)/test_swmd_graph $(B)/test_swmd_provider $(B)/test_round16 $(B)/test_helper_descriptor $(B)/test_jit_vector $(B)/test_imm_cond $(B)/opts_test $(B)/test_abi_layout $(B)/test_macho $(B)/test_images $(B)/test_identity $(B)/test_ifunit $(B)/test_gmap $(B)/test_x86args $(B)/test_ioreg $(B)/test_native_callback
+-	timeout -s KILL 30 $(B)/test_swmd_graph
+-	timeout -s KILL 30 $(B)/test_swmd_provider
+-	timeout -s KILL 30 $(B)/test_swmd_admit
+-	timeout -s KILL 30 $(B)/test_swmd_late
+-	timeout -s KILL 300 $(B)/swmd_real/arm64/test_swmd_real
+-	timeout -s KILL 300 $(B)/swmd_real/x86_64/test_swmd_real
+-	timeout -s KILL 300 $(B)/swmd_packs/arm64/test_swmd_packs
+-	timeout -s KILL 300 $(B)/swmd_packs/x86_64/test_swmd_packs
+-	timeout -s KILL 30 $(B)/test_swmd_region
+-	timeout -s KILL 30 $(B)/test_ioreg
+-	timeout -s KILL 120 $(B)/test_round16
+-	timeout -s KILL 90 $(B)/test_helper_descriptor
+-	timeout -s KILL 240 $(B)/test_jit_vector
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_graph
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_provider
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_admit
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_late
++	@for arch in $(TEST_EXEC_ARCHS); do $(TIMEOUT) -s KILL 300 $(B)/swmd_real/$$arch/test_swmd_real || exit $$?; done
++	@for arch in $(TEST_EXEC_ARCHS); do $(TIMEOUT) -s KILL 300 $(B)/swmd_packs/$$arch/test_swmd_packs || exit $$?; done
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_region
++	$(TIMEOUT) -s KILL 30 $(B)/test_ioreg
++	$(TIMEOUT) -s KILL 120 $(B)/test_round16
++	$(TIMEOUT) -s KILL 90 $(B)/test_helper_descriptor
++	$(TIMEOUT) -s KILL 240 $(B)/test_jit_vector
+ 	$(B)/test_imm_cond
+-	timeout -s KILL 120 $(B)/test_gmap
+-	timeout -s KILL 30 $(B)/test_native_callback
+-	timeout -s KILL 60 $(B)/test_x86args
++	$(TIMEOUT) -s KILL 120 $(B)/test_gmap
++	$(TIMEOUT) -s KILL 30 $(B)/test_native_callback
++	$(TIMEOUT) -s KILL 60 $(B)/test_x86args
+ 	$(B)/test_abi_layout
+ 	$(B)/opts_test
+ 	@mkdir -p $(B)/loader-test
+@@ -407,11 +441,11 @@ aot: all
+ # The checks an x86_64 shared cache with prespecialized Swift metadata must pass before hao runs on it
+ # (docs/swift-metadata.md): make catalog-gate CACHE=DIR [BASE_CACHE=DIR [ACCEPT_EDITS=RECIPE.json]] [UNITS=DIR]
+ catalog-gate:
+-	@test -n "$(CACHE)" || { echo 'catalog-gate: CACHE=dyld directory or dyld_shared_cache_x86_64 needed' >&2; exit 2; }
+-	python3.14 -I -B tools/hao_catalog_gate.py "$(CACHE)" $(if $(BASE_CACHE),--base-cache "$(BASE_CACHE)") $(if $(UNITS),--units "$(UNITS)") $(if $(ACCEPT_EDITS),--accept-edits "$(ACCEPT_EDITS)")
++	@test -n "$(CACHE)" || { echo 'catalog-gate: CACHE=dyld directory or x86_64/x86_64h cache file needed' >&2; exit 2; }
++	$(PYTHON) -I -B tools/hao_catalog_gate.py "$(CACHE)" $(if $(BASE_CACHE),--base-cache "$(BASE_CACHE)") $(if $(UNITS),--units "$(UNITS)") $(if $(ACCEPT_EDITS),--accept-edits "$(ACCEPT_EDITS)")
+ 
+ async-contract-test: all
+-	python3.14 tests/host/async_package.py --build $(B)
++	$(PYTHON) tests/host/async_package.py --build $(B)
+ 
+ $(B)/test_ioreg_guest: tests/guest/ioreg.c $(MIN_STAMP)
+ 	$(CC) -arch arm64 -O2 -Wall -Wextra -framework IOKit -framework CoreFoundation -o $@ $<
+@@ -419,13 +453,13 @@ $(B)/test_ioreg_guest: tests/guest/ioreg.c $(MIN_STAMP)
+ 
+ .PHONY: ioregtest
+ ioregtest: all $(B)/test_ioreg_guest
+-	timeout -s KILL 30 $(B)/test_swmd_graph
+-	timeout -s KILL 30 $(B)/test_swmd_provider
+-	timeout -s KILL 30 $(B)/test_swmd_admit
+-	timeout -s KILL 30 $(B)/test_swmd_region
+-	timeout -s KILL 30 $(B)/test_ioreg_guest
+-	timeout -s KILL 30 $(B)/hao $(B)/test_ioreg_guest
+-	timeout -s KILL 30 $(B)/hao --interp $(B)/test_ioreg_guest
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_graph
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_provider
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_admit
++	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_region
++	$(TIMEOUT) -s KILL 30 $(B)/test_ioreg_guest
++	$(TIMEOUT) -s KILL 30 $(B)/hao $(B)/test_ioreg_guest
++	$(TIMEOUT) -s KILL 30 $(B)/hao --interp $(B)/test_ioreg_guest
+ 
+ $(B)/test_spawn_shape: tests/spawn-pref/attr-shape.c src/spawn_pref.h $(B)/libhao.dylib $(B)/libhao_identity.dylib
+ 	$(CC) $(CFLAGS) -o $@ $< -L$(B) -lhao -lhao_identity -Wl,-rpath,@executable_path
+@@ -437,7 +471,7 @@ spawn-pref-test: all $(B)/test_spawn_shape
+ 
+ test: spawn-pref-test companion-test jit-arena-test wx-cow-test stub-follow-test unit oracle aot bridgetest async-contract-test legacy-dyld-test indexed-mulhigh-test forktest jitlocktest ioregtest
+ 	tools/check_x86.sh
+-	python3.14 -I -B tests/host/fork_locks.py
++	$(PYTHON) -I -B tests/host/fork_locks.py
+ 
+ # Every other test script that runs unattended on a development host
+ # (tests/check.list, tests/README.md), in parallel (CHECK_J jobs), each with a
+@@ -506,12 +540,12 @@ endif
+ # Own native ARM/x86/JIT/interpreter/AOT comparisons of legacy dyld pointer streams.
+ .PHONY: legacy-dyld-test
+ legacy-dyld-test: all
+-	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/legacy-fixups python3.14 -I tests/guest/legacy-fixups/run.py
++	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/legacy-fixups $(PYTHON) -I tests/guest/legacy-fixups/run.py
+ 
+ # Signed indexed saturating multiply-high values, aliases, upper clearing and QC.
+ .PHONY: indexed-mulhigh-test
+ indexed-mulhigh-test: all
+-	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/indexed-mulhigh python3.14 -I tests/guest/indexed-mulhigh/run.py
++	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/indexed-mulhigh $(PYTHON) -I tests/guest/indexed-mulhigh/run.py
+ 
+ # ARM-only launchd jobs of a mounted system image: no refusal the baseline runtime lacks (needs ROOT and BASELINE)
+ image-scan: $(B)/hao
+@@ -531,4 +565,4 @@ jit-arena-test: $(B)/libhao.dylib $(B)/hao
+ 
+ .PHONY: companion-test
+ companion-test: all
+-	python3.14 -I -B tests/host/companions.py $(abspath $(B))
++	$(PYTHON) -I -B tests/host/companions.py $(abspath $(B))
+diff --git a/UPSTREAM.md b/UPSTREAM.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec1e8c6f8f0afeba62cee8b7b40ba3d3ae148732
+--- /dev/null
++++ b/UPSTREAM.md
+@@ -0,0 +1,23 @@
++Upstream: https://github.com/lythka/hao-runtime
++Pinned upstream commit: d25585f7d4ad1215953fc0ee2fe9876c339e5944
++Upstream main cloned and rechecked: 2026-12-13; it still resolves to the
++same pinned commit. The fetched public branches are older (latest branch tip
++observed: 2026-11-24); no upstream commits from 2026-12-12 were available.
++The clone is retained under `.work/hao-runtime-upstream-20261213-retry` for
++this comparison.
++
++This tree is the complete vendored Hao runtime source used by Intel-Hao-Xcode27,
++with the Xcode 27 / macOS Tahoe integration applied in place. The integration
++patch at `../../patches/hao-runtime/xcode27-tahoe.patch` is generated against
++the pinned upstream commit above. It includes local integration and test changes.
++Build output and Python bytecode are excluded.
++
++The current source builds with the project's Tahoe/Xcode 27 flags. The
++native dlsym path checks published guest handles without taking the loader
++lock for native handles. This addresses a lock inversion observed in an
++ibtoold sample involving dyld's Metal driver initialization. Full build
++results and remaining limitations are recorded in the repository status
++documentation. A successful build on this host does not establish support
++for every host cache or a release acceptance result.
++
++Generated build output and caches are not part of this source snapshot.
+diff --git a/docs/releases.md b/docs/releases.md
+index 0803ee841e396c01d03fc043ffe98b2e2d008430..fbc175f1fcd6845f4a3dca1bdd04dc7f3bd64006 100644
+--- a/docs/releases.md
++++ b/docs/releases.md
+@@ -126,9 +126,10 @@ descriptor against the input System's build and stages them beside
+ 
+ A unit is used only for a loaded library with its UUID. `hao-image-payload
+ --units` therefore fails if a unit names no image of the image's
+-`dyld_shared_cache_x86_64` (`tools/hao_ifunit.py match UNITDIR CACHE`, which
+-also checks an installed `/usr/lib/hao/if` copy against a cache). Units
+-generated for another build, or for `dyld_shared_cache_x86_64h`, are refused.
++`dyld_shared_cache_x86_64` or `dyld_shared_cache_x86_64h` (`tools/hao_ifunit.py
++match UNITDIR CACHE`, which also checks an installed `/usr/lib/hao/if` copy
++against a cache). Both cache flavors are accepted, but units generated for
++another build or a different cache UUID are refused.
+ 
+ ## Allowlist
+ 
 diff --git a/docs/swift-metadata.md b/docs/swift-metadata.md
 index 3b2254d5e22a4d24394be3aa639b64dac1e2caa1..35fe70bfe2a8a8e9984b8737daaa9b1c1364d23a 100644
 --- a/docs/swift-metadata.md
@@ -59,7 +328,7 @@ index 3b2254d5e22a4d24394be3aa639b64dac1e2caa1..35fe70bfe2a8a8e9984b8737daaa9b1c
  key names was not ready, is decided together with that record, its host. Nobody
  can ask for a key that holds the host's address before the host is returned, so
 diff --git a/include/hao/runtime.h b/include/hao/runtime.h
-index cd1bf61fba25ba5877ed5ba6b58ab58aac661b2f..cc1bb4f58b2b0fde76611b8bc9e780ee07690792 100644
+index cd1bf61fba25ba5877ed5ba6b58ab58aac661b2f..6edb9321bd53d280c587c7a0aa3ae3196158de80 100644
 --- a/include/hao/runtime.h
 +++ b/include/hao/runtime.h
 @@ -67,12 +67,17 @@ typedef struct hao_eh_rec {
@@ -100,6 +369,38 @@ index cd1bf61fba25ba5877ed5ba6b58ab58aac661b2f..cc1bb4f58b2b0fde76611b8bc9e780ee
  uint64_t hao_dsc_load_ptr(uint64_t a);
  bool hao_dsc_foreign(uint64_t a);
  void hao_dsc_writable(uint64_t a, uint64_t n);
+@@ -628,6 +639,8 @@ void hao_jit_alias(uint64_t entry, uint64_t guest);
+ uint64_t hao_sig_thunk(uint64_t guest, void *sig);   /* sig: an hsig* (abi.c); 0 if none can be made */
+ uint64_t hao_sig_thunk_target(uint64_t thunk);
+ void hao_jit_fork_child(void);         /* fork child: re-initialise the module's mutexes */
++void hao_jit_fork_prepare(void);        /* pause W^X aliases before fork */
++void hao_jit_fork_parent(void);         /* resume W^X aliases in the parent */
+ /* W^X (jit.c): hao's executable memory (code cache, Swift islands) is read/execute only. hao_wx_region
+  * makes MAP_JIT memory mapped read/write (not executable) such a region; a write maps the bytes it
+  * changes read/write elsewhere for its duration: hao_wx_begin (NULL: frozen, a fork child on an Intel
+@@ -719,7 +732,7 @@ bool hao_swift_gencall_opaque_requirements(const char *d);
+ /* A guest call of swift_dynamicCast(dest, src, srcType, targetType, flags) (swiftvalue.c): before, the source is
+  * lent native-encoded (a copy in x1); after, a successful cast's destination gets the guest's encoding. NATIVE
+  * the call's address: false when it is not swift_dynamicCast. */
+-typedef struct { void *copy; uint64_t dest; const void *target; } hao_dyncast_call;
++typedef struct { void *copy; uint64_t dest; const void *target; bool force_failure; } hao_dyncast_call;
+ bool hao_swift_dyncast_before(hao_cpu *c, uint64_t native, hao_dyncast_call *k);
+ void hao_swift_dyncast_after(hao_cpu *c, hao_dyncast_call *k);
+ bool hao_swift_genres_call(hao_cpu *c, uint64_t native, hao_genres_call *call);
+diff --git a/include/hao/swiftvalue.h b/include/hao/swiftvalue.h
+index 89ce978b798399e91506495cfb66e8fcc11541c5..30f13b8c69ed03144b97a91c2fb2b078df69d72c 100644
+--- a/include/hao/swiftvalue.h
++++ b/include/hao/swiftvalue.h
+@@ -66,6 +66,9 @@ void hao_swift_value_fork_child(void);
+  * per the boundary policy; SYMBOL names the call. */
+ void hao_swift_call_value(const void *type, void *value, uint64_t bytes, bool to_guest, const char *symbol,
+                           uint64_t lr, uint64_t pc);
++/* Byte size from the native Swift metadata, for a mapped indirect result
++ * buffer. Zero means the metadata was unavailable or outside the safe bound. */
++uint64_t hao_swift_call_value_size(const void *type);
+ void hao_swift_call_refused(const void *type, const char *key, const char *why, const char *symbol, uint64_t lr, uint64_t pc);
+ void hao_swift_result_prepare(const hao_swift_result_context *, const uint64_t *, uint64_t, hao_swift_value_scope *);
+ #endif
 diff --git a/src/aot_policy.c b/src/aot_policy.c
 index 8814d87bddd76a20d3998fb31e3cbd4633a67ef0..e4ad51e81011f686017991ddf1c44ee490342361 100644
 --- a/src/aot_policy.c
@@ -170,10 +471,306 @@ index b9fca6adecaa318c5c84bf8f68ceaa0c12dfabb7..6be747ac15d0658d1125eb77b51379ff
          if (kr != KERN_SUCCESS || a > pc) return "nothing is mapped at the target";
          if (!info.is_submap || depth >= 8) break;
 diff --git a/src/dsc.c b/src/dsc.c
-index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e2822020c 100644
+index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..c90ced72d5827e67d50f4ef52782a70037d0f136 100644
 --- a/src/dsc.c
 +++ b/src/dsc.c
-@@ -510,28 +510,33 @@ static int rev_cmp(const void *a, const void *b)
+@@ -56,6 +56,8 @@
+  */
+ #include "hao/runtime.h"
+ #include "near_map.h"
++#include <dirent.h>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <mach-o/loader.h>
+ #include <mach-o/nlist.h>
+@@ -96,6 +98,7 @@ static struct {
+     uint64_t start, size;
+     int64_t slide;
+     int64_t code_delta;      /* HAO_CODE_ALIAS: the alias of every mapping, this far from the cache (hao/code.h) */
++    bool cache_reserved, code_reserved;
+     dmap maps[512];
+     int nmaps;
+     dimg *images;
+@@ -147,14 +150,101 @@ static bool bad_file(int fd, const char *path, const char *why)
+ }
+ 
+ #define DSC_MAX_SUBCACHES 1024
+-static bool add_file(const char *path, bool main_file)
++/* Do not let the permissive reader below silently assemble a partial cache
++ * family. This preflight is used for discovery; the loader still validates
++ * every mapping before exposing guest code. */
++static bool complete_arm64e_cache(const char *path)
++{
++    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) return false;
++    uint8_t h[0x4000];
++    struct stat st;
++    ssize_t n = pread(fd, h, sizeof h, 0);
++    bool ok = n >= 0x200 && !memcmp(h, "dyld_v1  arm64e", 15) && fstat(fd, &st) == 0;
++    if (!ok) { close(fd); return false; }
++    uint32_t moff = u32(h + 0x10), count = u32(h + 0x18c), off = u32(h + 0x188);
++    bool v2 = moff > 0x1c8;
++    size_t entry_size = v2 ? 56 : 24;
++    if (count > DSC_MAX_SUBCACHES || (uint64_t)off + (uint64_t)count * entry_size > (uint64_t)st.st_size) {
++        close(fd);
++        return false;
++    }
++    for (uint32_t k = 0; k < count && ok; k++) {
++        char suffix[33] = "";
++        uint8_t expected_uuid[16];
++        if (v2) {
++            uint64_t suffix_off = (uint64_t)off + (uint64_t)k * entry_size + 24;
++            if (pread(fd, expected_uuid, sizeof expected_uuid,
++                      (off_t)((uint64_t)off + (uint64_t)k * entry_size)) != sizeof expected_uuid) {
++                ok = false;
++                break;
++            }
++            if (pread(fd, suffix, 32, (off_t)suffix_off) != 32) { ok = false; break; }
++            suffix[32] = 0;
++            /* A cache header is data. Do not let it turn discovery into a
++             * path traversal outside the selected cache directory. */
++            for (size_t j = 0; j < sizeof suffix && suffix[j]; j++)
++                if (!(suffix[j] == '.' || suffix[j] == '_' || suffix[j] == '-' ||
++                      (suffix[j] >= '0' && suffix[j] <= '9') ||
++                      (suffix[j] >= 'A' && suffix[j] <= 'Z') ||
++                      (suffix[j] >= 'a' && suffix[j] <= 'z')))
++                    ok = false;
++        } else {
++            uint64_t entry_off = (uint64_t)off + (uint64_t)k * entry_size;
++            if (pread(fd, expected_uuid, sizeof expected_uuid, (off_t)entry_off) != sizeof expected_uuid) {
++                ok = false;
++                break;
++            }
++            snprintf(suffix, sizeof suffix, ".%u", k + 1);
++        }
++        if (!ok || !suffix[0]) { ok = false; break; }
++        char sub[2048];
++        int written = snprintf(sub, sizeof sub, "%s%s", path, suffix);
++        struct stat sub_st;
++        if (written < 0 || (size_t)written >= sizeof sub || stat(sub, &sub_st) != 0 ||
++            !S_ISREG(sub_st.st_mode) || access(sub, R_OK) != 0)
++            ok = false;
++        if (ok) {
++            int sub_fd = open(sub, O_RDONLY | O_CLOEXEC);
++            uint8_t sub_header[0x68];
++            ssize_t sub_n = sub_fd >= 0 ? pread(sub_fd, sub_header, sizeof sub_header, 0) : -1;
++            if (sub_fd >= 0) close(sub_fd);
++            /* dyld_cache_header.uuid is at 0x58. A matching filename is not
++             * enough: stale subcaches from another OS update share suffixes. */
++            if (sub_n != sizeof sub_header || memcmp(sub_header, "dyld_v1  arm64e", 15) != 0 ||
++                memcmp(sub_header + 0x58, expected_uuid, sizeof expected_uuid) != 0)
++                ok = false;
++        }
++    }
++    close(fd);
++    return ok;
++}
++
++static void reset_failed_cache(void)
++{
++    uintptr_t base = (uintptr_t)(D.start + (uint64_t)D.slide);
++    if (D.cache_reserved) (void)munmap((void *)base, D.size);
++    if (D.code_reserved) (void)munmap((void *)(base + (uint64_t)D.code_delta), D.size);
++    for (int k = 0; k <= D.nmaps && k < (int)(sizeof D.maps / sizeof *D.maps); k++) free(D.maps[k].slide);
++    for (uint32_t k = 0; k < D.nimages; k++) {
++        free(D.images[k].path);
++        free(D.images[k].rev);
++    }
++    free(D.images);
++    free(D.ranges);
++    memset(&D, 0, sizeof D);
++    D.state = -1;
++}
++
++static bool add_file(const char *path, bool main_file, const uint8_t expected_uuid[16])
+ {
+     int fd = open(path, O_RDONLY | O_CLOEXEC);
+     if (fd < 0) return false;
+     uint8_t h[0x4000];
+     ssize_t n = pread(fd, h, sizeof h, 0);
+     struct stat st;
+-    if (n < 0x200 || memcmp(h, "dyld_v1  arm64e", 15) != 0) { close(fd); return false; }
++    if (n < 0x200 || memcmp(h, "dyld_v1  arm64e", 15) != 0 ||
++        (expected_uuid && memcmp(h + 0x58, expected_uuid, 16) != 0)) { close(fd); return false; }
+     if (fstat(fd, &st) != 0) return bad_file(fd, path, "cannot stat it");
+     uint32_t moff = u32(h + 0x10), mcount = u32(h + 0x14), soff = u32(h + 0x138), scount = u32(h + 0x13c);
+     bool with_slide = soff && scount;
+@@ -181,10 +271,12 @@ static bool add_file(const char *path, bool main_file)
+         void *want = (void *)(uintptr_t)D.start;
+         void *r = mmap(want, D.size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+         if (r == MAP_FAILED) { close(fd); return false; }
++        D.cache_reserved = true;
+         D.slide = (int64_t)((uint64_t)(uintptr_t)r - D.start);
+         if (hao_code_alias_wanted()) {
+             void *a = mmap(NULL, D.size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-            if (a == MAP_FAILED) { munmap(r, D.size); close(fd); return false; }
++            if (a == MAP_FAILED) { munmap(r, D.size); D.cache_reserved = false; close(fd); return false; }
++            D.code_reserved = true;
+             D.code_delta = (int64_t)((uint64_t)(uintptr_t)a - (uint64_t)(uintptr_t)r);
+         }
+     }
+@@ -204,9 +296,12 @@ static bool add_file(const char *path, bool main_file)
+                 else m->slide_size = (uint32_t)sis;
+             }
+         }
+-        if (mmap(at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED) continue;
++        if (mmap(at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED) {
++            close(fd);
++            return false;
++        }
+         if (D.code_delta && mmap((void *)(uintptr_t)code_at(m->addr), m->size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (off_t)m->fileoff) == MAP_FAILED)
+-            continue;
++        { close(fd); return false; }
+         D.nmaps++;
+     }
+     if (main_file) {
+@@ -217,13 +312,21 @@ static bool add_file(const char *path, bool main_file)
+         for (uint32_t k = 0; k < scn; k++) {
+             uint64_t eo = (uint64_t)sco + (uint64_t)k * (v2 ? 56 : 24);
+             char suffix[33] = "";
++            uint8_t expected_uuid[16];
++            if (pread(fd, expected_uuid, sizeof expected_uuid, (off_t)eo) != sizeof expected_uuid) {
++                close(fd);
++                return false;
++            }
+             if (v2) {
+-                if (pread(fd, suffix, 32, (off_t)(eo + 24)) != 32) break;
++                if (pread(fd, suffix, 32, (off_t)(eo + 24)) != 32) { close(fd); return false; }
+                 suffix[32] = 0;
+             } else
+                 snprintf(suffix, sizeof suffix, ".%u", k + 1);
+-            snprintf(sub, sizeof sub, "%s%s", path, suffix);
+-            add_file(sub, false);
++            if (snprintf(sub, sizeof sub, "%s%s", path, suffix) >= (int)sizeof sub ||
++                !add_file(sub, false, expected_uuid)) {
++                close(fd);
++                return false;
++            }
+         }
+         /* images: {address, modTime, inode, pathFileOffset, pad} */
+         uint32_t io = u32(h + 0x1c0), ic = u32(h + 0x1c4);
+@@ -388,15 +491,29 @@ static bool dsc_open(void)
+ {
+     if (D.state) return D.state > 0;
+     D.state = -1;
+-    /* the OS cryptex as grafted at boot, its Preboot location, then the System volume */
+-    static const char *rel[] = {"/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+-                                "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
+-                                "/System/Library/dyld/dyld_shared_cache_arm64e"};
++    /* Apple changes whether the active cache is exposed through the booted
++     * cryptex, Preboot, or the System volume. An explicitly configured guest
++     * root may be either a volume root or the cache's parent directory, so
++     * probe both documented layouts. Only arm64e is executable guest input;
++     * x86_64/x86_64h caches are never substituted here. */
++    static const char *rel[] = {
++        "/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++        "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++        "/System/Library/dyld/dyld_shared_cache_arm64e",
++        "/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++        "/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++        "/Library/dyld/dyld_shared_cache_arm64e"
++    };
+     for (unsigned k = 0; k < sizeof rel / sizeof *rel; k++) {
+-        char p[1200];
+-        snprintf(p, sizeof p, "%s%s", hao_opt.guest_root, rel[k]);
++        char p[1600];
++        int written = snprintf(p, sizeof p, "%s%s", hao_opt.guest_root, rel[k]);
++        if (written < 0 || (size_t)written >= sizeof p) continue;
+         if (access(p, R_OK) != 0) continue;
+-        if (!add_file(p, true)) continue;
++        if (!complete_arm64e_cache(p)) {
++            if (hao_verbose > 1) fprintf(stderr, "hao: ignoring incomplete or malformed arm64e cache family %s\n", p);
++            continue;
++        }
++        if (!add_file(p, true, NULL)) { reset_failed_cache(); continue; }
+         build_ranges();
+         read_objc_opts();
+         sel_range();
+@@ -406,6 +523,83 @@ static bool dsc_open(void)
+                     D.nmaps, (unsigned long long)(D.start + (uint64_t)D.slide), (unsigned long long)D.slide);
+         return true;
+     }
++    /* The installer keeps downloaded Apple guest caches beside guest-root.
++     * Search the supported layouts for every cache, but auto-select only a
++     * single complete arm64e cache: a directory name is not an ABI identity,
++     * and choosing the newest-looking build would silently mix OS metadata.
++     * An explicit HAO_GUEST_ROOT remains the deterministic override. */
++    if (hao_opt.guest_root[0]) {
++        size_t root_len = strlen(hao_opt.guest_root);
++        while (root_len > 1 && hao_opt.guest_root[root_len - 1] == '/') root_len--;
++        const char *slash = NULL;
++        for (size_t i = 0; i < root_len; i++)
++            if (hao_opt.guest_root[i] == '/') slash = hao_opt.guest_root + i;
++        if (slash) {
++            char cache_root[1200];
++            size_t parent_len = (size_t)(slash - hao_opt.guest_root);
++            if ((size_t)(slash - hao_opt.guest_root) == root_len - 1) parent_len = root_len;
++            if (parent_len && parent_len + sizeof("/guest-cache") < sizeof cache_root) {
++                memcpy(cache_root, hao_opt.guest_root, parent_len);
++                memcpy(cache_root + parent_len, "/guest-cache", sizeof("/guest-cache"));
++                DIR *dir = opendir(cache_root);
++                if (dir) {
++                    char selected[1900] = "";
++                    unsigned matches = 0;
++                    struct dirent *entry;
++                    while ((entry = readdir(dir))) {
++                        if (entry->d_name[0] == '.') continue;
++                        char folder[1500], marker[1700], candidate[1900];
++                        if (snprintf(folder, sizeof folder, "%s/%s", cache_root, entry->d_name) >= (int)sizeof folder ||
++                            snprintf(marker, sizeof marker, "%s/.intel-hao-cache-complete", folder) >= (int)sizeof marker)
++                            continue;
++                        FILE *stamp = fopen(marker, "r");
++                        char build[64], device[64], arch[32];
++                        bool complete = stamp && fscanf(stamp, "%63s %63s %31s", build, device, arch) == 3 &&
++                                        !strcmp(arch, "arm64e");
++                        if (stamp) fclose(stamp);
++                        if (!complete)
++                            continue;
++                        static const char *layouts[] = {
++                            "/System/Library/dyld/dyld_shared_cache_arm64e",
++                            "/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++                            "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e",
++                            "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
++                        };
++                        for (unsigned layout = 0; layout < sizeof layouts / sizeof *layouts; layout++) {
++                            if (snprintf(candidate, sizeof candidate, "%s%s", folder, layouts[layout]) >= (int)sizeof candidate)
++                                continue;
++                            struct stat st;
++                            if (stat(candidate, &st) != 0 || !S_ISREG(st.st_mode) || access(candidate, R_OK) != 0 ||
++                                !complete_arm64e_cache(candidate))
++                                continue;
++                            matches++;
++                            if (matches == 1) snprintf(selected, sizeof selected, "%s", candidate);
++                            if (hao_verbose > 1)
++                                fprintf(stderr, "hao: discovered complete arm64e guest cache %s (build %s, device %s)\n",
++                                        candidate, build, device);
++                            break;
++                        }
++                    }
++                    closedir(dir);
++                    if (matches == 1 && add_file(selected, true, NULL)) {
++                        build_ranges();
++                        read_objc_opts();
++                        sel_range();
++                        D.state = 1;
++                        if (hao_verbose)
++                            fprintf(stderr, "hao: arm64e shared cache %s: %u images, %d mappings at %#llx (slide %#llx)\n",
++                                    selected, D.nimages, D.nmaps, (unsigned long long)(D.start + (uint64_t)D.slide),
++                                    (unsigned long long)D.slide);
++                        return true;
++                    }
++                    if (matches == 1) reset_failed_cache();
++                    if (matches > 1 && hao_verbose)
++                        fprintf(stderr, "hao: found %u complete sibling arm64e guest caches under %s; set HAO_GUEST_ROOT to the desired cache's volume root\n",
++                                matches, cache_root);
++                }
++            }
++        }
++    }
+     return false;
+ }
+ 
+@@ -510,28 +704,33 @@ static int rev_cmp(const void *a, const void *b)
      return lx < ly ? -1 : lx > ly;
  }
  
@@ -225,7 +822,7 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
      size_t lo = 0, hi = im->nrev;
      while (lo < hi) {
          size_t mid = (lo + hi) / 2;
-@@ -540,6 +545,32 @@ static const char *rev_name(uint32_t idx, uint64_t a)
+@@ -540,6 +739,36 @@ static const char *rev_name(uint32_t idx, uint64_t a)
      return lo < im->nrev && im->rev[lo].addr == a ? im->rev[lo].name : NULL;
  }
  
@@ -237,7 +834,8 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
 +    if (!path || !symbol || !address) return false;
 +    pthread_mutex_lock(&dsc_lock);
 +    bool found = false;
-+    int idx = dsc_open() ? find_image(path) : -1;
++    bool cache_open = dsc_open();
++    int idx = cache_open ? find_image(path) : -1;
 +    if (idx >= 0) {
 +        dimg *im = &D.images[idx];
 +        rev_build((uint32_t)idx);
@@ -251,6 +849,9 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
 +            break;
 +        }
 +    }
++    if (hao_verbose > 1)
++        fprintf(stderr, "hao: dsc data lookup %s!%s: cache=%s image=%d result=%s\n",
++                path, symbol, cache_open ? "open" : "unavailable", idx, found ? "found" : "missing");
 +    pthread_mutex_unlock(&dsc_lock);
 +    return found;
 +}
@@ -258,7 +859,7 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
  /* An address inside a vtable another cache image exports: the vtable's
   * name and the offset (*off). A class's vtable is laid out by the Itanium
   * C++ ABI (2.5: offset to top, RTTI pointer, then one pointer per virtual
-@@ -573,6 +604,28 @@ static const char *rev_vtable_interior(uint32_t idx, uint64_t a, uint64_t *off)
+@@ -573,6 +802,28 @@ static const char *rev_vtable_interior(uint32_t idx, uint64_t a, uint64_t *off)
  
  /* ----------------------------------------------------------- binding */
  
@@ -287,7 +888,7 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
  /* What an unslid cache address becomes in this process. */
  static uint64_t resolve_target(uint64_t target)
  {
-@@ -589,6 +642,12 @@ static uint64_t resolve_target(uint64_t target)
+@@ -589,6 +840,12 @@ static uint64_t resolve_target(uint64_t target)
      bool ok = true;
      uint64_t v = D.bind(D.images[o].path, name, &ok);
      if (!ok) {
@@ -300,18 +901,41 @@ index 8e0c9e0c6dd58109d0697629b074b4b459795a8d..e3c4e7b2fa44f8a97c8b18a69a2d168e
          D.n_unbound++;
          if (hao_verbose > 1) fprintf(stderr, "hao: dsc: %s from %s not bound\n", name, D.images[o].path);
          return target + (uint64_t)D.slide;
-@@ -889,6 +948,10 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
+@@ -881,14 +1138,31 @@ static uint64_t pool_alloc(uint64_t pclo, uint64_t pchi, unsigned n)
+             if (j < D.nmaps && ms[j]->addr + ms[j]->size > prev) prev = ms[j]->addr + ms[j]->size;
+         }
+         if (!best || !adrp_reach(pclo, best) || !adrp_reach(pclo, best + PG) || !adrp_reach(pchi, best) ||
+-            !adrp_reach(pchi, best + PG))
++            !adrp_reach(pchi, best + PG)) {
++            if (hao_verbose > 1)
++                fprintf(stderr, "hao: dsc: no selector slot hole: pc=%#llx..%#llx candidate=%#llx cache=%#llx+%#llx\n",
++                        (unsigned long long)pclo, (unsigned long long)pchi, (unsigned long long)best,
++                        (unsigned long long)D.start, (unsigned long long)D.size);
++            return 0;
++        }
++        if (mmap(at(best), PG, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) {
++            if (hao_verbose > 1)
++                fprintf(stderr, "hao: dsc: selector slot mmap failed at %p: %s\n", at(best), strerror(errno));
+             return 0;
+-        if (mmap(at(best), PG, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) return 0;
++        }
+         pool[npool].page = best;
+         pool[npool].used = 0;
          k = npool++;
          at_ = 0;
      }
 +    /* A prior guest protection change can cover a pool page that lives in a
 +     * shared-cache hole. Selector slots are data, so restore RW/NX before
 +     * handing the range to a caller that fills it. */
-+    if (mprotect((void *)(uintptr_t)pool[k].page, PG, PROT_READ | PROT_WRITE) != 0) return 0;
++    if (mprotect(at(pool[k].page), PG, PROT_READ | PROT_WRITE) != 0) {
++        if (hao_verbose > 1)
++            fprintf(stderr, "hao: dsc: selector slot mprotect failed at %p: %s\n", at(pool[k].page), strerror(errno));
++        return 0;
++    }
      pool[k].used = at_ + 8ull * n;
      return pool[k].page + at_;
  }
-@@ -2278,6 +2341,46 @@ bool hao_dsc_covers(uint64_t pc)
+@@ -2278,6 +2552,46 @@ bool hao_dsc_covers(uint64_t pc)
      return t >= D.start && t - D.start < D.size;
  }
  
@@ -389,7 +1013,7 @@ index 7ec06fe7634fb5a38003b4df491960792f365203..d481717e99febdc560ffaf0f81f735a5
      if (hao_opt.native_app_libs) {
          hao_opt.native_app_libs = false;
 diff --git a/src/jit.c b/src/jit.c
-index c361a233c57a91799771c5f61cd8dde5a758ab9e..9e9565576dca61a16f4d19a5d7f3317c156d8e5e 100644
+index c361a233c57a91799771c5f61cd8dde5a758ab9e..d2c6efcd676fd8b8da48e05b616d8a94e017164b 100644
 --- a/src/jit.c
 +++ b/src/jit.c
 @@ -65,7 +65,7 @@ static inline int64_t sext(uint64_t v, int bits) { return (int64_t)(v << (64 - b
@@ -401,8 +1025,246 @@ index c361a233c57a91799771c5f61cd8dde5a758ab9e..9e9565576dca61a16f4d19a5d7f3317c
  
  typedef struct { uint64_t pc; void *code; } tentry;
  
+@@ -401,6 +401,7 @@ static int wx_frozen;                  /* a fork child that could not take the m
+ #define WX_SLOTS (WX_WINDOW / WX_SLOT) /* 32 */
+ static uintptr_t wx_window;            /* reserved (no access) for the write mappings, which replace a part */
+ static uint64_t wx_busy;               /* a bit per slot with a write mapping in it */
++static int wx_forking;                 /* at-fork gate: no write mapping may span fork */
+ static uint64_t wx_rand;               /* xorshift state: no lock (arc4random has one) */
+ static uint64_t st_wx;
+ static int wx_cow_defeatured;          /* no memory entries of private memory: every region refused */
+@@ -544,14 +545,22 @@ void *hao_wx_begin(void *x, size_t n, hao_wx_win *win)
+     uint64_t rnd = __atomic_load_n(&wx_rand, __ATOMIC_RELAXED);
+     rnd ^= rnd << 13; rnd ^= rnd >> 7; rnd ^= rnd << 17;
+     __atomic_store_n(&wx_rand, rnd, __ATOMIC_RELAXED);
+-    /* a free slot from a random one on, and a random page in it */
+-    unsigned slot = WX_SLOTS;
+-    for (unsigned k = 0; k < WX_SLOTS && slot == WX_SLOTS; k++) {
+-        unsigned s = (unsigned)((rnd + k) % WX_SLOTS);
+-        uint64_t bit = 1ull << s;
+-        if (!(__atomic_fetch_or(&wx_busy, bit, __ATOMIC_ACQ_REL) & bit)) slot = s;
+-    }
+-    if (slot == WX_SLOTS) wx_fail("W^X: every slot of the write window is in use; range, error:", lo, hi, 0);
++    /* A fork child rebuilds this address window. Gate new writers and make a
++     * reservation visible before checking the gate again, so fork_prepare
++     * cannot miss a writer which is about to install a write mapping. */
++    unsigned slot;
++    for (;;) {
++        while (__atomic_load_n(&wx_forking, __ATOMIC_ACQUIRE)) usleep(100);
++        slot = WX_SLOTS;
++        for (unsigned k = 0; k < WX_SLOTS && slot == WX_SLOTS; k++) {
++            unsigned s = (unsigned)((rnd + k) % WX_SLOTS);
++            uint64_t bit = 1ull << s;
++            if (!(__atomic_fetch_or(&wx_busy, bit, __ATOMIC_ACQ_REL) & bit)) slot = s;
++        }
++        if (slot == WX_SLOTS) wx_fail("W^X: every slot of the write window is in use; range, error:", lo, hi, 0);
++        if (!__atomic_load_n(&wx_forking, __ATOMIC_ACQUIRE)) break;
++        __atomic_fetch_and(&wx_busy, ~(1ull << slot), __ATOMIC_RELEASE);
++    }
+     mach_vm_address_t w = wx_window + slot * WX_SLOT + ((rnd >> 8) % ((WX_SLOT - (hi - lo)) / WX_PAGE + 1)) * WX_PAGE;
+     kern_return_t kr = mach_vm_map(mach_task_self(), &w, hi - lo, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, r->entry, lo - r->x,
+                                    FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+@@ -561,6 +570,20 @@ void *hao_wx_begin(void *x, size_t n, hao_wx_win *win)
+     return (void *)((uintptr_t)w + (a - lo));
+ }
+ 
++/* No runtime mutex is held here: fork_prepare runs before libSystem's own
++ * prepare handlers. It only closes the W^X writer gate and drains active
++ * aliases, avoiding a child snapshot with a write alias installed. */
++void hao_jit_fork_prepare(void)
++{
++    __atomic_store_n(&wx_forking, 1, __ATOMIC_RELEASE);
++    while (__atomic_load_n(&wx_busy, __ATOMIC_ACQUIRE)) usleep(100);
++}
++
++void hao_jit_fork_parent(void)
++{
++    __atomic_store_n(&wx_forking, 0, __ATOMIC_RELEASE);
++}
++
+ /* The write is done: `written` bytes from its start changed */
+ void hao_wx_end(hao_wx_win *win, size_t written)
+ {
+@@ -595,19 +618,29 @@ bool hao_wx_write(void *x, const void *src, size_t n)
+ static void wx_fork_child(void)
+ {
+ #ifdef HAO_TEST_SWITCHES
+-    const bool intel = hao_opt.fork_noexec;
++    const bool intel = !wx_rosetta || hao_opt.fork_noexec;
+ #else
+-    const bool intel = false;
++    const bool intel = !wx_rosetta;
+ #endif
+     wx_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+-    /* another thread's write mapping was not inherited: its slot is a hole now; the whole window reserved again */
++    /* A native Intel child is frozen below; it will never map a write slot.
++     * Drop the inherited write window instead of replacing its slots in place:
++     * a slot may have been mapped by another thread at fork, and fixed-overwrite
++     * of that mixed reservation can kill the child on Intel macOS. Rosetta needs
++     * the reserved window again because its child can reacquire W^X entries. */
+     if (wx_window) {
+-        mach_vm_address_t w = wx_window;
+-        if (mach_vm_map(mach_task_self(), &w, WX_WINDOW, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL, 0, FALSE,
+-                        VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_COPY) != KERN_SUCCESS)
+-            __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
++        if (intel) {
++            if (mach_vm_deallocate(mach_task_self(), wx_window, WX_WINDOW) == KERN_SUCCESS) wx_window = 0;
++            else __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
++        } else {
++            mach_vm_address_t w = wx_window;
++            if (mach_vm_map(mach_task_self(), &w, WX_WINDOW, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL, 0, FALSE,
++                            VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_COPY) != KERN_SUCCESS)
++                __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
++        }
+     }
+     wx_busy = 0;
++    wx_forking = 0;
+     uint32_t k = __atomic_load_n(&wx_n, __ATOMIC_ACQUIRE);
+     bool ok = true;
+     for (uint32_t i = 0; i < k; i++) {
+diff --git a/src/macho.c b/src/macho.c
+index f2b89bcefcb98180f47a636bba8e5f2a7c3292e9..3fe97f24738457ba233911497aa37086caf87da8 100644
+--- a/src/macho.c
++++ b/src/macho.c
+@@ -345,6 +345,7 @@ typedef struct {
+     hao_image *image;
+     size_t order;
+     bool code;
++    bool identity;
+ } image_interval;
+ typedef struct {
+     hao_image *head;
+@@ -363,7 +364,7 @@ static void image_index_publish(hao_image *head)
+ {
+     size_t count = 0;
+     for (hao_image *im = head; im; im = hao_images_next(im)) {
+-        size_t add = 1 + (size_t)im->nseg + (size_t)im->ncode;
++        size_t add = 1 + (size_t)im->nseg + (size_t)im->ncode + (size_t)im->n_identity_ranges;
+         if (add > (SIZE_MAX - sizeof(image_index)) / sizeof(image_interval) - count) return;
+         count += add;
+     }
+@@ -374,13 +375,20 @@ static void image_index_publish(hao_image *head)
+     size_t order = 0;
+     for (hao_image *im = head; im; im = hao_images_next(im), order++) {
+         if (im->vmsize)
+-            s->r[s->n++] = (image_interval){im->base, im->base + im->vmsize, 0, im, order, false};
++            s->r[s->n++] = (image_interval){im->base, im->base + im->vmsize, 0, im, order, false, false};
+         for (int k = 0; k < im->nseg; k++)
+             if (im->seg_hi[k] > im->seg_lo[k])
+-                s->r[s->n++] = (image_interval){im->seg_lo[k], im->seg_hi[k], 0, im, order, false};
++                s->r[s->n++] = (image_interval){im->seg_lo[k], im->seg_hi[k], 0, im, order, false, false};
++        /* Identity ranges can include mapped shared-cache segments that are
++         * not represented by the fixed-size execution index. Keep them in
++         * a distinct index class so image extents with unmapped gaps never
++         * become false-positive identity matches. */
++        for (uint32_t k = 0; k < im->n_identity_ranges; k++)
++            if (im->identity_ranges[k][1] > im->identity_ranges[k][0])
++                s->r[s->n++] = (image_interval){im->identity_ranges[k][0], im->identity_ranges[k][1], 0, im, order, false, true};
+         for (int k = 0; k < im->ncode; k++)
+             if (im->code_hi[k] > im->code_lo[k])
+-                s->r[s->n++] = (image_interval){im->code_lo[k], im->code_hi[k], 0, im, order, true};
++                s->r[s->n++] = (image_interval){im->code_lo[k], im->code_hi[k], 0, im, order, true, false};
+     }
+     qsort(s->r, s->n, sizeof s->r[0], image_interval_cmp);
+     uint64_t max_hi = 0;
+@@ -391,7 +399,7 @@ static void image_index_publish(hao_image *head)
+     __atomic_store_n(&image_index_snap, s, __ATOMIC_RELEASE);
+ }
+ 
+-static bool image_index_lookup(hao_image *head, uint64_t a, bool code, hao_image **result)
++static bool image_index_lookup(hao_image *head, uint64_t a, bool code, bool identity, hao_image **result)
+ {
+     const image_index *s = __atomic_load_n(&image_index_snap, __ATOMIC_ACQUIRE);
+     if (!s || s->head != head) return false;
+@@ -403,7 +411,7 @@ static bool image_index_lookup(hao_image *head, uint64_t a, bool code, hao_image
+     }
+     while (lo && s->r[lo - 1].max_hi > a) {
+         const image_interval *r = &s->r[--lo];
+-        if (r->code != code || r->hi <= a || r->order >= order ||
++        if (r->code != code || r->identity != identity || r->hi <= a || r->order >= order ||
+             __atomic_load_n(&r->image->released, __ATOMIC_ACQUIRE)) continue;
+         *result = r->image;
+         order = r->order;
+@@ -418,7 +426,7 @@ hao_image *hao_image_for_addr(uint64_t a)
+     const range_snap *ranges = __atomic_load_n(&ranges_snap, __ATOMIC_ACQUIRE);
+     if (!ranges_envelope_maybe(ranges, a) || !ranges_maybe(ranges, a)) return NULL;
+     hao_image *indexed;
+-    if (image_index_lookup(first, a, false, &indexed)) return indexed;
++    if (image_index_lookup(first, a, false, false, &indexed)) return indexed;
+     for (hao_image *im = first; im; im = hao_images_next(im))
+         if (hao_image_extent(im, a) && !__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) return im;
+     return NULL;
+@@ -427,20 +435,26 @@ hao_image *hao_image_for_addr(uint64_t a)
+ /* Native frameworks make these queries on guest data without crossing a guest
+  * import trap (Mail's EmailFoundation localized-string lookup). The existing
+  * image registry is lock-free; its descriptor and ranges outlive release. */
+-bool hao_identity_guest_image(const void *address, hao_identity_info *info)
++static hao_image *identity_image_for_addr(uint64_t a)
+ {
+-    uint64_t a = (uint64_t)(uintptr_t)address;
+-    /* Do not use hao_image_for_addr's execution-range shortcut here: cache
+-     * images may have more segments than that fixed-size execution index. */
+-    for (hao_image *im = hao_images_first(); im; im = hao_images_next(im)) {
+-        for (uint32_t k = 0; k < im->n_identity_ranges; k++) {
+-            if (a < im->identity_ranges[k][0] || a >= im->identity_ranges[k][1]) continue;
+-            if (__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) break;
+-            *info = (hao_identity_info){im->path, (void *)(uintptr_t)im->base, (intptr_t)im->slide};
+-            return true;
+-        }
++    hao_image *im = hao_images_first(), *indexed = NULL;
++    if (image_index_lookup(im, a, false, true, &indexed)) {
++        return indexed;
+     }
+-    return false;
++    /* Index allocation/publication can fail; retain the old correctness path. */
++    for (hao_image *candidate = im; candidate; candidate = hao_images_next(candidate))
++        for (uint32_t k = 0; k < candidate->n_identity_ranges; k++)
++            if (a >= candidate->identity_ranges[k][0] && a < candidate->identity_ranges[k][1] &&
++                !__atomic_load_n(&candidate->released, __ATOMIC_ACQUIRE)) return candidate;
++    return NULL;
++}
++
++bool hao_identity_guest_image(const void *address, hao_identity_info *info)
++{
++    hao_image *im = identity_image_for_addr((uint64_t)(uintptr_t)address);
++    if (!im) return false;
++    *info = (hao_identity_info){im->path, (void *)(uintptr_t)im->base, (intptr_t)im->slide};
++    return true;
+ }
+ 
+ /* dladdr's dli_sname and dli_saddr for a guest address, as dyld answers for
+@@ -484,16 +498,11 @@ bool hao_image_closest_symbol(const hao_image *im, uint64_t a, const char **name
+ /* hao_identity_set_symbol_lookup's resolver (process_identity.c hao_dladdr) */
+ bool hao_identity_guest_symbol(const void *address, const char **name, const void **addr)
+ {
+-    hao_identity_info info;
+     uint64_t a = (uint64_t)(uintptr_t)address, sa;
+-    if (!hao_identity_guest_image(address, &info)) return false;
+-    for (hao_image *im = hao_images_first(); im; im = hao_images_next(im))
+-        if ((uint64_t)(uintptr_t)info.header == im->base && !__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) {
+-            if (!hao_image_closest_symbol(im, a, name, &sa)) return false;
+-            *addr = (const void *)(uintptr_t)sa;
+-            return true;
+-        }
+-    return false;
++    hao_image *im = identity_image_for_addr(a);
++    if (!im || !hao_image_closest_symbol(im, a, name, &sa)) return false;
++    *addr = (const void *)(uintptr_t)sa;
++    return true;
+ }
+ 
+ /* The image the last lookup found, one hint per slot of a small table
+@@ -529,7 +538,7 @@ static hao_image *image_for_code(uint64_t a, bool hint)
+     const range_snap *ranges = __atomic_load_n(&ranges_snap, __ATOMIC_ACQUIRE);
+     if (!ranges_envelope_maybe(ranges, a) || !ranges_maybe(ranges, a)) return NULL;
+     hao_image *indexed;
+-    if (image_index_lookup(first, a, true, &indexed)) {
++    if (image_index_lookup(first, a, true, false, &indexed)) {
+         if (hint && indexed && indexed != last) __atomic_store_n(&code_hint[slot].img, indexed, __ATOMIC_RELEASE);
+         return indexed;
+     }
 diff --git a/src/main.c b/src/main.c
-index 8e4e72fc07a9545d93a0a99740672a7609d1c18e..3a52c437093e0df8b449dd5674ce74be8e222af1 100644
+index 8e4e72fc07a9545d93a0a99740672a7609d1c18e..110bd4d70ff9cc34bd42ff5995571c4b76c45906 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -139,6 +139,7 @@ void hao_guest_image_init(hao_image *img)
@@ -413,6 +1275,69 @@ index 8e4e72fc07a9545d93a0a99740672a7609d1c18e..3a52c437093e0df8b449dd5674ce74be
      for (uint64_t k = 0; k < img->init_ptrs_count; k++)
          hao_call_guest(t, ((uint64_t *)(uintptr_t)img->init_ptrs)[k], args, 5);
      for (uint64_t k = 0; k < img->init_offs_count; k++)
+@@ -189,6 +190,7 @@ static int oslog_immutable(const void *p, size_t n)
+ }
+ 
+ static int run_guest(const char *path, int fd, hao_slice *mapped, const char *mapped_path, int entry, int argc, char **argv, char **envp);
++static void hao_asset_tool_jsc_policy(const char *argv0);
+ static int refuse(const char *exe, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+ 
+ /*
+@@ -1022,6 +1024,10 @@ int hao_cli_main(int argc, char **argv, char **envp)
+     base = strrchr(base, '/') ? strrchr(base, '/') + 1 : base;
+     int procname[2] = {CTL_KERN, KERN_PROCNAME};
+     sysctl(procname, 2, NULL, NULL, (void *)base, strlen(base));
++    /* The CLI guest path does not pass through hao_self_main. Apply the same
++     * narrowly scoped JavaScriptCore policy before run_guest loads actool or
++     * ibtoold and their image graphs. */
++    hao_asset_tool_jsc_policy(guest_path);
+     return run_guest(guest_path, fd, NULL, NULL, HAO_ENTRY_CLI, argc, argv, envp);
+ }
+ 
+@@ -1110,9 +1116,43 @@ static int refuse(const char *exe, const char *fmt, ...)
+     return 126;
+ }
+ 
++/* JavaScriptCore's ARM JIT creates anonymous executable pages at runtime.
++ * Those pages are not Mach-O images and cannot be translated by Hao. Keep
++ * the fallback narrow: actool and ibtoold can use JSC's interpreter while
++ * Xcode and unrelated tools retain their normal JIT behavior. This must run
++ * before guest dyld loads the tool's image graph. */
++static void hao_asset_tool_jsc_policy(const char *argv0)
++{
++    const char *name = argv0 ? strrchr(argv0, '/') : NULL;
++    name = name ? name + 1 : argv0;
++    /* Xcode exposes Interface Builder through `ibtool`; its implementation
++     * later reports itself as `ibtoold` while running in the same process.
++     * Match both names before the guest image graph is initialized. */
++    if (!name || (strcmp(name, "actool") != 0 && strcmp(name, "ibtool") != 0 &&
++                  strcmp(name, "ibtoold") != 0)) return;
++
++    const char *setting = getenv("INTEL_HAO_JSC_USE_JIT");
++    if (!setting || (strcmp(setting, "0") != 0 && strcmp(setting, "1") != 0)) setting = "0";
++    if (setenv("JavaScriptCoreUseJIT", setting, 1) != 0) {
++        fprintf(stderr, "hao: cannot set JavaScriptCoreUseJIT for %s: %s\n", name, strerror(errno));
++        return;
++    }
++    /* JSC also exposes runtime options through JSC_<option>. The legacy
++     * switch alone is not sufficient on current WebKit builds: JSC may still
++     * create ARM executable pages while initializing the asset tools. */
++    if (setenv("JSC_useJIT", setting, 1) != 0) {
++        fprintf(stderr, "hao: cannot set JSC_useJIT for %s: %s\n", name, strerror(errno));
++        return;
++    }
++    if (getenv("HAO_VERBOSE"))
++        fprintf(stderr, "hao: %s JavaScriptCore JIT %s (JavaScriptCoreUseJIT=%s, JSC_useJIT=%s)\n",
++                name, strcmp(setting, "0") == 0 ? "disabled" : "enabled", setting, setting);
++}
++
+ int hao_self_main(int argc, char **argv, char **envp, char **apple)
+ {
+     char exe[1100], vpath[MAXPATHLEN], self[64];
++    hao_asset_tool_jsc_policy(argc > 0 && argv ? argv[0] : NULL);
+     hao_phase_mark();
+     int pid1 = getpid() == 1;
+     if (pid1) pid1_setup();
 diff --git a/src/nullmoth_exports.c b/src/nullmoth_exports.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..02b31c412c3593203526cd6229a9e38ecda2ba43
@@ -569,8 +1494,62 @@ index 0000000000000000000000000000000000000000..e4cab9a1a4a4f142716413ebedcbb8b8
 +bool hao_nullmoth_export(const char *image_path, const char *symbol, void **address);
 +
 +#endif
+diff --git a/src/objc.c b/src/objc.c
+index 4c30b06a0dd86a20487e867364630da25912002e..97a0f3298af9b2a72ce266ba0a5dd751b55e41df 100644
+--- a/src/objc.c
++++ b/src/objc.c
+@@ -1640,8 +1640,32 @@ static bool msgsend_varsniff(hao_thread *t, Class cls, SEL sel, IMP imp, const c
+     if (hao_opt.no_varsniff) return false;
+     bool fresh;
+     int g, nfp;
+-    if (!hao_varsniff_imp((uint64_t)(uintptr_t)imp, !hao_bridge_in_signal_handler(t), &g, &nfp, &fresh)) return false;
+-    return msgsend_varsniff_with(t, cls, sel, imp, enc, g, nfp, fresh);
++    bool detected = hao_varsniff_imp((uint64_t)(uintptr_t)imp, !hao_bridge_in_signal_handler(t), &g, &nfp, &fresh);
++    if (detected && msgsend_varsniff_with(t, cls, sel, imp, enc, g, nfp, fresh)) return true;
++    {
++        /* Some Foundation/CFString format IMPs hide their va_start prologue
++         * behind a shared implementation that the instruction scanner cannot
++         * classify. The SDK format-attribute table and method encoding still
++         * establish the fixed ABI exactly. Force only these attributed
++         * Foundation IMPs with a matching scalar signature. */
++        const char *name = sel_getName(sel);
++        const hao_fmtattr *fa = hao_fmtattr_sel(name);
++        Dl_info info = {0};
++        int eg, ef, ngp, fmt;
++        char fk;
++        bool foundation = dladdr((void *)(uintptr_t)imp, &info) && info.dli_fname &&
++                          (strstr(info.dli_fname, "/Foundation.framework/") ||
++                           strstr(info.dli_fname, "/CoreFoundation.framework/"));
++        if (foundation && fa && fa->first >= 0 &&
++            hao_sig_scalar_args(enc, &eg, &ef) &&
++            hao_objcva_plan(eg, ef, enc, name, &ngp, &fmt, &fk)) {
++            if (hao_verbose)
++                fprintf(stderr, "hao: using SDK-verified variadic ABI for Foundation %c[%s %s]\n",
++                        class_isMetaClass(cls) ? '+' : '-', class_getName(cls), name);
++            return msgsend_varsniff_with(t, cls, sel, imp, enc, eg, ef, false);
++        }
++        return false;
++    }
+ }
+ 
+ void hao_note_native_block(uint64_t block);   /* blocks.c */
+@@ -2102,7 +2126,13 @@ static int msgsend(hao_thread *t, uint64_t kind)
+         hao_objc_enum_result(c, enum_result);
+         return MSG_NATIVE;
+     }
+-    if (r->varsniff && msgsend_varsniff_with(t, cls, sel, imp, enc, r->va_g, r->va_f, fresh)) return MSG_NATIVE;
++    /* appendFormat: can be a variadic Foundation/CFString IMP whose shared
++     * implementation defeats the prologue classifier (so r->varsniff is
++     * false). Give this one SDK-annotated selector the guarded signature
++     * fallback in msgsend_varsniff; that helper still requires a Foundation
++     * image and a scalar encoding matching the SDK format table. */
++    if ((r->varsniff || hao_fmtattr_sel(sel_getName(sel))) &&
++        msgsend_varsniff(t, cls, sel, imp, enc)) return MSG_NATIVE;
+     /* native methods taking a va_list ([1{__va_list_tag=...}] in the x86
+      * encoding): the guest passes an arm64 va_list (pointer to its stack
+      * slots); hand the native method an equivalent x86 va_list */
 diff --git a/src/runtime.c b/src/runtime.c
-index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5439570aa 100644
+index 01bb5a5f201f92cba4d1fed3b52c83d760901def..a96d14e9c1f6b5e82a7b28b100d1ccf1cbcc9d61 100644
 --- a/src/runtime.c
 +++ b/src/runtime.c
 @@ -24,6 +24,7 @@
@@ -597,7 +1576,86 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
  
  /* Per-thread state is reached through two TSD keys: the hao_thread, and the
   * thread's critical-section depth (a plain integer, so entering a section
-@@ -1253,6 +1256,13 @@ static void run_loop(void *arg)
+@@ -295,28 +298,42 @@ hao_thread *hao_current(void)
+  * would stay held forever and the child would hang at its first new block,
+  * thunk, signature or block invoke. The child handler re-initialises them
+  * (unlocking is wrong: the owner and any waiter state belong to threads
+- * the child does not have). There is deliberately no prepare handler; the
+- * lock comment in jit.c says why and what that requires of every critical
+- * section. Registered before any guest code runs, so it runs after
++ * the child does not have). The prepare handler touches only the independent
++ * W^X alias gate; it takes no runtime mutex, avoiding the lock-order cycle
++ * described in jit.c. Registered before any guest code runs, so it runs after
+  * libSystem's own child handlers and before every guest child handler,
+  * which may translate. */
+ static void traps_fork_child(void);
+ static void loads_fork_child(void);
++static void fork_prepare(void) { hao_jit_fork_prepare(); }
++static void fork_parent_handler(void) { hao_jit_fork_parent(); }
+ static pid_t fork_parent;   /* abort reports: this process is a fork child of it */
+ static uint64_t fork_at;
++#ifdef HAO_TEST_SWITCHES
++static bool fork_trace;
++#define HAO_FORK_TRACE_MARK(s) do { if (fork_trace) (void)write(2, s, sizeof(s) - 1); } while (0)
++#else
++#define HAO_FORK_TRACE_MARK(s) ((void)0)
++#endif
+ static void fork_child(void)
+ {
++    HAO_FORK_TRACE_MARK("hao-fork: begin\n");
+     fork_parent = getppid();
+     fork_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     hao_ncache_invalidate();   /* a plan another thread published may not have bumped it before the fork */
++    HAO_FORK_TRACE_MARK("hao-fork: core metadata reset\n");
+     traps_fork_child();
+     loads_fork_child();
++    HAO_FORK_TRACE_MARK("hao-fork: traps and loads reset\n");
+     hao_jit_fork_child();
++    HAO_FORK_TRACE_MARK("hao-fork: jit reset\n");
+     hao_code_fork_child();   /* after hao_jit_fork_child's executable memory; guest pages hao was writing */
++    HAO_FORK_TRACE_MARK("hao-fork: code reset\n");
+     hao_abi_fork_child();
+     hao_ffi_fork_child();
+     hao_blocks_fork_child();
+     hao_bridge_fork_child();
++    HAO_FORK_TRACE_MARK("hao-fork: bridge reset\n");
+     hao_dsc_fork_child();
+     hao_gss_fork_child();
+     hao_machexc_fork_child();
+@@ -335,11 +352,19 @@ static void fork_child(void)
+     hao_varsniff_fork_child();
+     hao_signals_fork_child();
+     hao_vafmt_fork_child();
++    HAO_FORK_TRACE_MARK("hao-fork: done\n");
+ }
+ 
+ static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
+-static void fork_register(void) { pthread_atfork(NULL, NULL, fork_child); }
+-void hao_fork_init(void) { pthread_once(&fork_once, fork_register); }
++static void fork_register(void) { pthread_atfork(fork_prepare, fork_parent_handler, fork_child); }
++void hao_fork_init(void)
++{
++#ifdef HAO_TEST_SWITCHES
++    const char *trace = getenv("HAO_FORK_TRACE");
++    fork_trace = trace && *trace == '1' && trace[1] == '\0';
++#endif
++    pthread_once(&fork_once, fork_register);
++}
+ 
+ /* ------------------------------------------------ critical sections */
+ 
+@@ -848,6 +873,10 @@ static inline void native_call(hao_cpu *c, uint64_t pc, const hao_plan *p)
+     /* swift_dynamicCast: the source lent native-encoded, the destination to the guest's (swiftvalue.c) */
+     hao_dyncast_call dyncast;
+     bool dyncast_on = p && p->swiftfn == 0 && hao_swift_dyncast_before(c, p->native, &dyncast);
++    if (dyncast_on && dyncast.force_failure) {
++        c->x[0] = 0;  /* conditional cast failed before native code could publish an unbridged value */
++        return;
++    }
+     /* async function values for a native Swift function's async parameters (swiftmeta.c) */
+     if (p && (p->flags & HAO_PLAN_ASYNCARG)) hao_swiftmeta_async_args(c);
+     /* the Swift call map's row (swiftcall.c): arguments to the native encoding, results after the call
+@@ -1253,6 +1282,13 @@ static void run_loop(void *arg)
                      c->pc = g;
                      continue;
                  }
@@ -611,7 +1669,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
                  /* remembered unless the redirect could still find a target later, or pc is hao's own code */
                  if (!hao_dsc_covers(pc) && !hao_in_code_cache(pc) && !hao_swiftmeta_is_island(pc)) {
                      seg->nc_key = chain_from ? chain_from : pc;
-@@ -4599,6 +4609,27 @@ static hao_image *load_cache_image(hao_image *loader, const char *path)
+@@ -4599,6 +4635,27 @@ static hao_image *load_cache_image(hao_image *loader, const char *path)
      return im;
  }
  
@@ -639,7 +1697,46 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
  /* A guest framework is not a dyld image, so CoreFoundation never makes its
   * bundle: CFBundleGetBundleWithIdentifier and +[NSBundle bundleWithIdentifier:]
   * miss it, and a framework that finds its own resources by its identifier
-@@ -4999,6 +5030,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
+@@ -4740,10 +4797,38 @@ static hao_image *load_guest_canonical(hao_image *loader, const char *rp)
+     return im;
+ }
+ 
++static bool guest_private_framework_overlay_path(const char *candidate, char *out, size_t out_size)
++{
++    static const char developer_private_frameworks[] = "/Library/Developer/PrivateFrameworks/";
++    const char *root = getenv("HAO_GUEST_FRAMEWORK_ROOT");
++    if (!root || !*root || !candidate ||
++        strncmp(candidate, developer_private_frameworks, sizeof developer_private_frameworks - 1))
++        return false;
++    int n = snprintf(out, out_size, "%s%s", root, candidate);
++    return n > 0 && (size_t)n < out_size && access(out, R_OK) == 0;
++}
++
+ static hao_image *load_guest_file(hao_image *loader, const char *cand, bool os)
+ {
+     char path[2048], rp[PATH_MAX];
+     const char *root = hao_opt.guest_root;
++    /* Xcode's private developer frameworks use absolute /Library install
++     * names, so dyld's normal DYLD_FRAMEWORK_PATH does not redirect them.
++     * When explicitly configured, let a packaged guest framework root supply
++     * those arm64e images to Hao before falling back to the host copy. This
++     * is intentionally limited to Apple's developer PrivateFrameworks tree;
++     * callers without the environment switch keep the ordinary loader path. */
++    if (guest_private_framework_overlay_path(cand, path, sizeof path)) {
++        if (realpath(path, rp)) {
++            if (hao_verbose) fprintf(stderr, "hao: selected private guest framework overlay %s\n", rp);
++            return load_guest_canonical(loader, rp);
++        }
++    } else if (getenv("HAO_GUEST_FRAMEWORK_ROOT") && *getenv("HAO_GUEST_FRAMEWORK_ROOT") &&
++               !strncmp(cand, "/Library/Developer/PrivateFrameworks/",
++                        sizeof "/Library/Developer/PrivateFrameworks/" - 1)) {
++        if (hao_verbose > 1)
++            fprintf(stderr, "hao: no readable private guest framework overlay for %s; using the host path\n", cand);
++    }
+     if (os && *root)
+         snprintf(path, sizeof path, "%s%s", root, cand);
+     else
+@@ -4999,6 +5084,8 @@ static bool native_edge_completes_launch(const native_load_scope *scope)
   * This callback must not load another image, run guest code or call observers. */
  extern intptr_t _dyld_get_image_slide(const struct mach_header *);
  extern void _dyld_register_for_bulk_image_loads(void (*)(unsigned, const struct mach_header **, const char **));
@@ -648,7 +1745,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
  
  static void register_ready_owner(unsigned count, const struct mach_header **headers, const char **paths)
  {
-@@ -5027,7 +5060,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
+@@ -5027,7 +5114,10 @@ static void register_ready_owner(unsigned count, const struct mach_header **head
      hao_image *im = scope->owner;
      scope->resuming = true;
      void *handle = runtime_dlopen(scope->path, RTLD_LAZY | RTLD_NOLOAD);
@@ -660,7 +1757,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
          scope->pinned = handle;
          im->dep_handle[scope->ordinal - 1] = scope->pinned;
          im->native_ctor_pending = true;
-@@ -5096,6 +5132,192 @@ static void resume_native_constructor(void)
+@@ -5096,14 +5186,319 @@ static void resume_native_constructor(void)
      scope->resuming = false;
  }
  
@@ -695,6 +1792,31 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
 +           st.st_uid == geteuid() && !(st.st_mode & (S_IWGRP | S_IWOTH));
 +}
 +
++/* A user-space worker can translate a missing ARM-only dependency after the
++ * current load has taken Hao's normal guest/JIT fallback. Keep this queue
++ * advisory: runtime loading never waits for a translation to finish. */
++static void nullmoth_queue_miss(const char *candidate)
++{
++    const char *queue = getenv("HAO_NULLMOTH_MISS_QUEUE");
++    char source[PATH_MAX], line[PATH_MAX + 2];
++    if (!queue || !*queue || !candidate || !realpath(candidate, source) ||
++        strchr(source, '\n') || strchr(source, '\r')) return;
++    /* Avoid hashing a potentially large dylib on Xcode's load thread. The
++     * worker canonicalizes, allow-lists, and hashes it before translation. */
++    int n = snprintf(line, sizeof line, "%s\n", source);
++    if (n <= 0 || (size_t)n >= sizeof line) return;
++    int fd = open(queue, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
++    if (fd < 0) return;
++    struct stat st;
++    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_size > (1 << 20)) {
++        close(fd);
++        return;
++    }
++    if (st.st_mode & (S_IWGRP | S_IWOTH)) fchmod(fd, 0600);
++    (void)write(fd, line, (size_t)n);
++    close(fd);
++}
++
 +/* Cache layout written by scripts/prepare-nullmoth-provider.sh:
 + *   $HAO_NULLMOTH_CACHE/<source-sha256>/provider.dylib + provider.meta
 + * The marker binds both byte sequences. This is not a signature; it only
@@ -710,8 +1832,34 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
 +            return false;
 +        root = fallback;
 +    }
-+    char canonical[PATH_MAX], source[PATH_MAX], digest[65];
-+    if (!realpath(root, canonical) || !realpath(candidate, source)) return false;
++    char canonical[PATH_MAX], source[PATH_MAX], guest_candidate[PATH_MAX], digest[65];
++    if (!realpath(root, canonical)) {
++        if (why && whyn) snprintf(why, whyn, "provider cache root is unavailable");
++        return false;
++    }
++    if (hao_verbose > 1)
++        fprintf(stderr, "hao: NullMoth cache root %s (env %s)\n", canonical,
++                getenv("HAO_NULLMOTH_CACHE") ? getenv("HAO_NULLMOTH_CACHE") : "<default>");
++    /* A dependency keeps its guest install name (for example
++     * /System/Library/PrivateFrameworks/Foo.framework/Versions/A/Foo), while
++     * its bytes may be supplied by HAO_GUEST_ROOT. Providers are keyed to the
++     * exact ARM source bytes, so resolve that guest-root copy before hashing;
++     * otherwise the runtime looks up a host-path hash and silently misses a
++     * valid provider prepared from the guest image. Fall back to the original
++     * path for app/Xcode images that are not rooted in the guest OS. */
++    bool source_found = false;
++    if (hao_opt.guest_root[0] && candidate[0] == '/') {
++        int n = snprintf(guest_candidate, sizeof guest_candidate, "%s%s", hao_opt.guest_root, candidate);
++        if (n > 0 && (size_t)n < sizeof guest_candidate && realpath(guest_candidate, source))
++            source_found = true;
++    }
++    if (!source_found && !realpath(candidate, source)) {
++        if (why && whyn) snprintf(why, whyn, "guest-root and host source paths are unavailable");
++        return false;
++    }
++    if (hao_verbose > 1)
++        fprintf(stderr, "hao: NullMoth lookup source %s (candidate %s, guest root %s)\n",
++                source, candidate, hao_opt.guest_root[0] ? hao_opt.guest_root : "<unset>");
 +    if (!nullmoth_user_file(canonical, true)) {
 +        if (why && whyn) snprintf(why, whyn, "cache root ownership or permissions are unsafe");
 +        return false;
@@ -725,17 +1873,28 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
 +        snprintf(closure, sizeof closure, "%s/MacOS-arm2x86", dir) >= (int)sizeof closure) return false;
 +    if (!nullmoth_user_file(dir, true) || !nullmoth_user_file(meta, false) ||
 +        !nullmoth_user_file(dylib, false) || !nullmoth_user_file(abi, false) ||
-+        !nullmoth_user_file(closure, true)) return false;
++        !nullmoth_user_file(closure, true)) {
++        if (why && whyn) snprintf(why, whyn, "provider cache entry has unsafe ownership or permissions");
++        return false;
++    }
 +    int fd = open(meta, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY);
 +    if (fd < 0) return false;
 +    char record[512]; ssize_t len = read(fd, record, sizeof record - 1); close(fd);
 +    if (len <= 0 || len >= (ssize_t)sizeof record - 1) return false;
 +    record[len] = 0;
 +    char expected[96];
++    const char *tool_fingerprint = getenv("HAO_NULLMOTH_TOOL_FINGERPRINT");
 +    if (!strstr(record, "format=NullMoth-xlat2-dylib-v5\n") ||
 +        snprintf(expected, sizeof expected, "source_sha256=%s\n", digest) >= (int)sizeof expected ||
 +        !strstr(record, expected) || !strstr(record, "bundle_base=0x") ||
 +        !strstr(record, "status=ready\n")) return false;
++    if (tool_fingerprint && *tool_fingerprint) {
++        if (snprintf(expected, sizeof expected, "tool_fingerprint=%s\n", tool_fingerprint) >= (int)sizeof expected ||
++            !strstr(record, expected)) {
++            if (why && whyn) snprintf(why, whyn, "NullMoth provider tool fingerprint is stale");
++            return false;
++        }
++    }
 +    /* Swift-heavy xlat2 providers currently fail inside translated Swift
 +     * entry points (observed with IconComposerFoundation.ToolCommandRegistry).
 +     * Keep them on Hao's established guest/JIT path until the Swift ABI is
@@ -820,12 +1979,37 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
 +                                     candidate ? candidate : "<null>", enabled ? enabled : "<unset>");
 +        return NULL;
 +    }
++    /* A provider is an x86_64 dylib generated from guest ARM code. The
++     * runtime's normal guest loader verifies Apple's original ARM signature,
++     * but this provider is loaded by native dyld and has no Apple Team ID.
++     * When Hao mirrors the guest's Library Validation policy, dyld correctly
++     * refuses that dylib (and Hao itself sets CS_REQUIRE_LV for the process).
++     * Do not hash, queue, or repeatedly attempt a provider that cannot satisfy
++     * this process policy. A future provider path must keep the original
++     * signature/provenance inside Hao's validated loader rather than asking
++     * native dyld to map a user-cache dylib.
++     */
++    if (hao_libval_mode() == HAO_LIBVAL_KERNEL) {
++        if (why && whyn)
++            snprintf(why, whyn, "native NullMoth dylib is not loadable while Hao mirrors guest Library Validation; using the verified guest/JIT path");
++        if (hao_verbose > 1)
++            fprintf(stderr, "hao: NullMoth provider skipped for %s: %s\n",
++                    candidate ? candidate : "<null>", why && *why ? why : "guest Library Validation is enabled");
++        return NULL;
++    }
 +    char provider[PATH_MAX], abi[PATH_MAX];
 +    if (!nullmoth_candidate(candidate)) {
 +        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider skipped non-path dependency %s\n", candidate ? candidate : "<null>");
 +        return NULL;
 +    }
 +    if (!nullmoth_provider_path(candidate, provider, sizeof provider, abi, sizeof abi, why, whyn)) {
++        /* A structurally valid provider that only uses unsupported translated
++         * Swift calling conventions will not become usable by translating the
++         * same image again. Avoid feeding that permanent limitation back into
++         * the background queue on every load. Missing, stale, or incomplete
++         * providers remain retryable and are queued as usual. */
++        if (!why || !strstr(why, "translated Swift ABI is not enabled"))
++            nullmoth_queue_miss(candidate);
 +        if (hao_verbose > 1) fprintf(stderr, "hao: NullMoth provider unavailable for %s: %s\n",
 +                                     candidate ? candidate : "<null>", why && *why ? why : "no matching ready cache entry");
 +        return NULL;
@@ -853,7 +2037,29 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
  static bool try_candidate(const char *cand, bool os, void *c)
  {
      struct try_ctx *x = c;
-@@ -5104,6 +5326,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
++    /* A configured guest overlay is an explicit request to use the matching
++     * ARM private developer framework. Apply it before both companion
++     * resolution and native dlopen: either path can otherwise short-circuit
++     * the later load_guest_file() overlay branch and select the older host
++     * framework at the same install name. This stays opt-in and limited to
++     * the exact /Library/Developer/PrivateFrameworks namespace. */
++    char guest_overlay[PATH_MAX], guest_overlay_real[PATH_MAX];
++    if (guest_private_framework_overlay_path(cand, guest_overlay, sizeof guest_overlay) &&
++        realpath(guest_overlay, guest_overlay_real)) {
++        last_load_err[0] = 0;
++        x->guest = load_guest_canonical(x->loader, guest_overlay_real);
++        if (x->guest) {
++            if (hao_verbose)
++                fprintf(stderr, "hao: selected private guest framework overlay before dependency resolution %s\n",
++                        guest_overlay_real);
++            return true;
++        }
++        if (hao_verbose > 1)
++            fprintf(stderr, "hao: private guest framework overlay failed for %s: %s\n",
++                    guest_overlay_real, last_load_err[0] ? last_load_err : "guest load failed");
++    }
+     if (hao_companions_active()) {
+         char real[PATH_MAX];
          const char *original = hao_companion_original(cand);
          if (!original && realpath(cand, real)) original = hao_companion_original(real);
          if (original) {
@@ -871,7 +2077,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
              x->guest = load_guest_canonical(x->loader, original);
              x->refused_companion = !x->guest;
              if (!x->guest && x->tried && x->tn) snprintf(x->tried, x->tn, "%s", last_load_err);
-@@ -5124,9 +5357,24 @@ static bool try_candidate(const char *cand, bool os, void *c)
+@@ -5124,9 +5519,24 @@ static bool try_candidate(const char *cand, bool os, void *c)
      }
      bool app = guest_app_library(cand);
      if (app) {
@@ -896,7 +2102,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
          goto failed;   /* never bypass guest signature/library validation with a native fallback */
      }
      hao_image *gl = guest_libcxx(x->loader, cand, os);
-@@ -5170,6 +5418,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
+@@ -5170,6 +5580,17 @@ static bool try_candidate(const char *cand, bool os, void *c)
          return true;
      }
      if (h) { x->handle = h; return true; }
@@ -914,7 +2120,7 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
      if (hao_verbose > 1) fprintf(stderr, "hao: native dlopen %s: %s\n", cand, dlerror());
      last_load_err[0] = 0;
      hao_image *g = load_guest_file(x->loader, cand, os);
-@@ -5549,6 +5808,10 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
+@@ -5549,6 +5970,10 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
      const char *nname = p ? v->native : name;
      char *alt = NULL;
      if (!p) p = native_dlsym(h, sym, flat);
@@ -925,24 +2131,111 @@ index 01bb5a5f201f92cba4d1fed3b52c83d760901def..e1c308eeea550b02f1ab595b2b4cd3d5
      if (!p && (p = native_bool_spelling(h, name, flat, &alt))) nname = alt;
      if (!p) return false;
      if (hao_ffi_native(name, p, addr)) {
-@@ -5665,6 +5928,17 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
-             goto out;
-         } else if (interposed(name, &a, true) || native_sym(h == MISSING_DEP ? RTLD_DEFAULT : h, name, true, &a) ||
-                    missing_swift_symbol(img, ordinal, h, name, &a)) goto out;
-+        /* Newer ARM-only libobjc exports this tagged-pointer permutation
-+         * table as data. It is intentionally not present in Intel libobjc;
-+         * point at the guest shared-cache copy instead of inventing a table
-+         * or loading a second Objective-C runtime. */
-+        else if (!strcmp(img->deps[ordinal - 1], "/usr/lib/libobjc.A.dylib") &&
-+                 !strcmp(name, "_objc_debug_tag60_permutations") &&
-+                 hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, &a)) {
-+            if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest shared cache\n", name);
-+            goto out;
-+        }
+@@ -5629,16 +6054,39 @@ static bool guest_lookup(hao_image *im, const char *name, uint64_t *addr, int de
+     return false;
+ }
+ 
++/* ARM-only libobjc exports this data symbol from the guest shared cache;
++ * Intel libobjc does not provide it. Keep this fallback narrowly tied to the
++ * exact cache image and symbol, and make it available before refused
++ * companion dependencies take the early unresolved-import path. */
++static bool guest_libobjc_data_import(const char *name, uint64_t *address)
++{
++    bool exact = name && address && !strcmp(name, "_objc_debug_tag60_permutations");
++    bool found = exact && hao_dsc_data_symbol("/usr/lib/libobjc.A.dylib", name, address);
++    if (exact && (hao_verbose || getenv("HAO_VERBOSE") || getenv("INTEL_HAO_TRACE_LIBOBJC_IMPORT")))
++        fprintf(stderr, "hao: ARM-only libobjc data lookup %s: %s\n", name, found ? "found" : "not found");
++    return found;
++}
 +
-     }
+ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool weak, bool *found)
+ {
+     uint64_t a = 0;
+     *found = true;
+     lock_loads();
++    /* This data export exists only in ARM libobjc. Resolve the exact cache
++     * symbol before dependency handling: weak and missing companion paths
++     * intentionally return early and otherwise bypass the fallback. */
++    if (guest_libobjc_data_import(name, &a)) {
++        if (hao_verbose) fprintf(stderr, "hao: resolved ARM-only data import %s from the guest libobjc shared-cache image\n", name);
++        goto out;
++    }
+     /* Load the library the import names even when a trap answers it (a trap
+      * finds its native function with dlsym(RTLD_DEFAULT) at call time). */
+     if (ordinal > 0) {
+         void *handle = dep_handle(img, ordinal);
+         if (handle == REFUSED_COMPANION_DEP) {
++            /* A weak dependency normally resolves its imports to NULL, but
++             * this particular ARM-only libobjc data export is present in the
++             * selected guest cache and was checked above, before this shortcut. */
+             if (img->dep_weak[ordinal - 1]) goto out;
+             goto unresolved;
+         }
+@@ -5669,6 +6117,11 @@ uint64_t hao_resolve_import(hao_image *img, int ordinal, const char *name, bool
  unresolved:
      *found = false;
+     unlock_loads();
++    if (hao_verbose > 0 && !strcmp(name, "_objc_debug_tag60_permutations")) {
++        const char *dep = ordinal > 0 && ordinal <= img->ndeps ? img->deps[ordinal - 1] : "<ordinal outside dependency table>";
++        fprintf(stderr, "hao: unresolved dependency diagnostic: %s ordinal %d of %d (%s)\n",
++                img->path, ordinal, img->ndeps, dep);
++    }
+     if (weak) return 0;
+     /* Legacy lazy-binding stubs import dyld_stub_binder; hao binds lazy
+      * pointers eagerly (macho.c), so nothing calls it and it is not missing. */
+@@ -5803,6 +6256,18 @@ bool hao_run_initializers(void)
+  * Never retry a universal bundle's native validation failure as guest code. */
+ struct bundle_handle { struct bundle_handle *next; hao_image *image; unsigned refs; bool first, global; };
+ static struct bundle_handle *bundle_handles;
++/* Guest handles live until process exit. Their immutable next pointers can
++ * be inspected without the loader lock after acquire publication. Native
++ * dlsym callers may hold dyld's lock while a different thread is loading a
++ * guest image and waiting for dyld. Avoid taking our loader lock for native
++ * handles in that case, which would invert the two locks. */
++static bool is_published_bundle_handle(const void *handle)
++{
++    for (struct bundle_handle *h = __atomic_load_n(&bundle_handles, __ATOMIC_ACQUIRE);
++         h; h = h->next)
++        if (h == handle) return true;
++    return false;
++}
+ static struct bundle_handle *bundle_handle(void *handle)
+ {
+     for (struct bundle_handle *h = bundle_handles; h; h = h->next)
+@@ -5929,6 +6394,15 @@ static void *bundle_open_impl(const char *path, int flags, bool dylib, bool app,
+     const int supported = RTLD_LAZY | RTLD_NOW | RTLD_LOCAL | RTLD_GLOBAL | RTLD_NOLOAD | RTLD_NODELETE | RTLD_FIRST;
+     if (flags & ~supported) { snprintf(why, n, "unsupported guest bundle dlopen flags"); return NULL; }
+     char resolved[PATH_MAX];
++    char overlay[PATH_MAX];
++    /* Explicit guest dlopen calls bypass load_guest_file() and arrive here
++     * with the original absolute install name. Apply the same overlay mapping
++     * before canonicalization so direct loads and dependency loads share one
++     * canonical image instead of loading both the host and packaged copies. */
++    if (!pinned && guest_private_framework_overlay_path(path, overlay, sizeof overlay)) {
++        if (hao_verbose) fprintf(stderr, "hao: selected private guest framework overlay for dlopen %s\n", overlay);
++        path = overlay;
++    }
+     const char *real = pinned ? path : realpath(path, resolved);
+     if (!real) return NULL;
+     lock_loads();
+@@ -5958,7 +6432,8 @@ static void *bundle_open_impl(const char *path, int flags, bool dylib, bool app,
+     if (!h) {
+         h = calloc(1, sizeof *h);
+         if (!h) { snprintf(why, n, "guest bundle handle allocation failed"); unlock_loads(); return NULL; }
+-        h->image = im; h->first = !!(flags & RTLD_FIRST); h->next = bundle_handles; bundle_handles = h;
++        h->image = im; h->first = !!(flags & RTLD_FIRST); h->next = bundle_handles;
++        __atomic_store_n(&bundle_handles, h, __ATOMIC_RELEASE);
+     }
+     h->global |= !(flags & RTLD_LOCAL);
+     h->refs++;
+@@ -5994,6 +6469,7 @@ static int bundle_sym(void *handle, const char *name, bool guest_caller, void **
+ static int native_bundle_sym(void *handle, const char *name, void **result) { return bundle_sym(handle, name, false, result); }
+ static int native_bundle_sym2(void *handle, const char *name, const void *ra, void **result)
+ {
++    if (handle != RTLD_DEFAULT && !is_published_bundle_handle(handle)) return -1;
+     return bundle_sym(handle, name, guest_caller_image(ra) != NULL, result);
+ }
+ /* Opened by guest dlopen only with RTLD_LOCAL (no global handle for it). */
 diff --git a/src/spawn_pref.c b/src/spawn_pref.c
 index 24c5276b444c778711e7c88601c688e09ea31dfd..e6d3a83db76504111d85a0904b07c1669eafec22 100644
 --- a/src/spawn_pref.c
@@ -959,8 +2252,297 @@ index 24c5276b444c778711e7c88601c688e09ea31dfd..e6d3a83db76504111d85a0904b07c166
  #define SAFE_OPEN (O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_CLOFORK | O_NONBLOCK)
  
  static bool protected_node(int fd, bool directory, dev_t device)
+diff --git a/src/swiftcall.c b/src/swiftcall.c
+index 9f0b330879b76b6d8c7a70f270a32b27c1c44480..cd0d2f613ccf1bf82604289a0bf98dd9efff7643 100644
+--- a/src/swiftcall.c
++++ b/src/swiftcall.c
+@@ -21,9 +21,11 @@
+  * A row the walk cannot apply is refused per the boundary policy
+  * (swiftvalue.c), at the call: a REFUSE verdict, a type that does not
+  * resolve or whose size is not the row's words, a location hao_native_call
+- * does not pass, a value of an indirect result, a coroutine or an async
+- * function that needs more than a move. A function without a row keeps the
+- * policy for uncertified values.
++ * does not pass, an unsupported indirect result, a coroutine or an async
++ * function that needs more than a move. Mapped indirect results use the
++ * metadata's native size and are converted in the caller-provided buffer
++ * after the native call; no size or layout is inferred from the result
++ * pointer. A function without a row keeps the policy for uncertified values.
+  *
+  * The callback direction: a METHOD_DESCRIPTOR row names a protocol
+  * requirement or a class method (...Tq) the other way round when native code
+@@ -65,6 +67,12 @@
+ #include <string.h>
+ #include <strings.h>
+ 
++/* libdyld's direct image queries avoid dladdr's additional closest-symbol
++ * walk. Hao's identity interposer routes guest addresses through its image
++ * registry and leaves native addresses to dyld. */
++extern const struct mach_header *dyld_image_header_containing_address(const void *addr);
++extern const char *dyld_image_path_containing_address(const void *addr);
++
+ enum { SWIFTCALL_GETTER = 1, SWIFTCALL_SETTER, SWIFTCALL_MODIFY, SWIFTCALL_FUNCTION, SWIFTCALL_DISPATCH_THUNK,
+        SWIFTCALL_METHOD_DESCRIPTOR, SWIFTCALL_ASYNC_FUNCTION_POINTER };
+ #define SWIFTWALK_SAME 'S'
+@@ -111,12 +119,15 @@ struct hao_swiftcall {
+     sc_value v[MAX_VALUES];
+     uint64_t addr, impl;       /* resolved in its library: the symbol, a descriptor's implementation; */
+     bool resolved;             /* both final once this is set (release; read with acquire) */
++    uint32_t resolving;         /* one resolver; never hold the table lock across dyld */
+ };
+ static hao_swiftcall **rows;
+ static unsigned nrows;
+ static bool loaded;
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static hao_gmap libs = HAO_GMAP_INIT(2, 1, 4, 14);   /* mach header -> 1 no rows, 2 rows */
++static const char foundation_next_symbol[] = "_$sSo12NSDictionaryC10FoundationE8IteratorC4nextyp3key_yp5valuetSgyF";
++static const char foundation_next_type[] = "yp3key_yp5valuetSg";
+ /* A fork that cut off a writer: a load not yet published is redone from the
+  * start (its rows are dropped, not freed: the writer may have been in malloc);
+  * a resolution not yet published is redone at the next bind (resolve). */
+@@ -124,6 +135,9 @@ void hao_swiftcall_fork_child(void)
+ {
+     lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+     if (!__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) { rows = NULL; nrows = 0; }
++    else for (unsigned i = 0; i < nrows; i++)
++        if (!__atomic_load_n(&rows[i]->resolved, __ATOMIC_ACQUIRE))
++            __atomic_store_n(&rows[i]->resolving, 0, __ATOMIC_RELEASE);
+ }
+ 
+ static int arm_slot(const char *s, size_t n)
+@@ -206,7 +220,9 @@ static void settle(hao_swiftcall *r)
+     for (unsigned i = 0; i < r->nvalues; i++) {
+         const sc_value *v = &r->v[i];
+         if (v->verdict != SWIFTWALK_SAME) moves_only = false;
+-        if (v->verdict != SWIFTWALK_SAME && v->role == 'i' && !r->why) r->why = "an indirect result's value is not converted by this runtime";
++        if (v->verdict != SWIFTWALK_SAME && v->role == 'i' &&
++            (r->kind != SWIFTCALL_FUNCTION || v->n != 1 || v->arm[0] != 8 || v->in[0] != 8 || !v->key) && !r->why)
++            r->why = "the indirect result does not have a supported x8/rax metadata contract";
+         if (v->verdict != SWIFTWALK_SAME && !v->key && !r->why) r->why = "a class reference that is not SAME";
+         if (v->verdict == SWIFTWALK_REFUSE && !r->why) r->why = "a value the call map refuses";
+     }
+@@ -394,14 +410,16 @@ static uint64_t descriptor_impl(const void *d)
+     return rel ? (uint64_t)(uintptr_t)d + 4 + (uint64_t)(int64_t)rel : 0;
+ }
+ 
+-/* Under lock: R's addresses in its library (HANDLE, at header H). */
++/* R's addresses in its library (HANDLE, at header H). Never hold the table
++ * lock here: dlsym can re-enter Hao's loader on another dispatch queue. */
+ static void resolve(hao_swiftcall *r, void *handle, const void *h)
+ {
+     if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE)) return;
+-    Dl_info di;
++    uint32_t expected = 0;
++    if (!__atomic_compare_exchange_n(&r->resolving, &expected, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+     uint64_t addr = 0, impl = 0;
+     void *a = dlsym(handle, r->symbol + (r->symbol[0] == '_'));
+-    if (a && dladdr(a, &di) && di.dli_fbase == h) addr = (uint64_t)(uintptr_t)a;
++    if (a && dyld_image_header_containing_address(a) == h) addr = (uint64_t)(uintptr_t)a;
+     size_t n = strlen(r->symbol);
+     if (r->kind == SWIFTCALL_METHOD_DESCRIPTOR) impl = descriptor_impl((const void *)(uintptr_t)addr);
+     else if (r->kind == SWIFTCALL_DISPATCH_THUNK && n > 2 && n < 1024 && !strcmp(r->symbol + n - 2, "Tj")) {
+@@ -409,12 +427,49 @@ static void resolve(hao_swiftcall *r, void *handle, const void *h)
+         memcpy(tq, r->symbol + (r->symbol[0] == '_'), n + 1 - (r->symbol[0] == '_'));
+         tq[strlen(tq) - 1] = 'q';
+         const void *d = dlsym(handle, tq);
+-        if (d && dladdr(d, &di) && di.dli_fbase == h) impl = descriptor_impl(d);
++        if (d && dyld_image_header_containing_address(d) == h) impl = descriptor_impl(d);
+     }
+-    if (impl && (!dladdr((const void *)(uintptr_t)impl, &di) || di.dli_fbase != h)) impl = 0;
++    if (impl && dyld_image_header_containing_address((const void *)(uintptr_t)impl) != h) impl = 0;
+     r->addr = addr;
+     r->impl = impl;
+     __atomic_store_n(&r->resolved, true, __ATOMIC_RELEASE);   /* last: a fork before this redoes it */
++    __atomic_store_n(&r->resolving, 0, __ATOMIC_RELEASE);
++}
++
++/* Foundation's NSDictionary.Iterator.next returns Optional<(key: Any,
++ * value: Any)>, an indirect Swift result on both ABIs. The generated call map
++ * is pinned to one OS cache UUID and does not include this Foundation entry.
++ * Admit only the exact exported function in the exact system Foundation
++ * image; its result is converted by the metadata-sized buffer path below. */
++static bool is_foundation_image(const char *path)
++{
++    return path && strstr(path, "/System/Library/Frameworks/Foundation.framework/") &&
++           strstr(path, "/Versions/C/Foundation");
++}
++static bool foundation_row(hao_swiftcall **out, const char *uuid, const void *h, uint64_t native,
++                           const char *path)
++{
++    if (!is_foundation_image(path)) return false;
++    void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
++    if (!handle) return false;
++    void *target = dlsym(handle, foundation_next_symbol + 1);
++    if ((uint64_t)(uintptr_t)target != native) { dlclose(handle); return false; }
++    hao_swiftcall *r = NULL;
++    hao_crit_enter(); pthread_mutex_lock(&lock);
++    for (unsigned i = 0; i < nrows; i++)
++        if (!strcmp(rows[i]->symbol, foundation_next_symbol) && !strcmp(rows[i]->uuid, uuid)) { r = rows[i]; break; }
++    if (!r) {
++        r = new_row(foundation_next_symbol, uuid, SWIFTCALL_FUNCTION, SWIFTWALK_CONVERT);
++        if (r) {
++            (void)add_value(r, "i", foundation_next_type, SWIFTWALK_CONVERT, "x8:rax");
++            settle(r);
++        }
++    }
++    pthread_mutex_unlock(&lock); hao_crit_leave();
++    if (r) resolve(r, handle, h);
++    dlclose(handle);
++    *out = r;
++    return r != NULL;
+ }
+ 
+ static const void *value_type(sc_value *v);
+@@ -423,36 +478,60 @@ const hao_swiftcall *hao_swiftcall_bind(uint64_t native)
+     if (!native || hao_opt.no_swift_values) return NULL;
+     load();
+     if (!nrows) return NULL;
+-    extern const struct mach_header *dyld_image_header_containing_address(const void *addr);   /* libdyld */
+     hao_crit_enter();
+     const struct mach_header *h = dyld_image_header_containing_address((const void *)(uintptr_t)native);
+     hao_crit_leave();
+     if (!h) return NULL;
+-    const uint64_t *e = hao_gmap_get1(&libs, (uint64_t)(uintptr_t)h);
+-    if (e && e[1] == 1) return NULL;
+     char uuid[33];
+-    bool any = false;
+-    if (header_uuid((const struct mach_header_64 *)h, uuid))
+-        for (unsigned i = 0; i < nrows && !any; i++) any = !strcmp(rows[i]->uuid, uuid);
++    bool have_uuid = header_uuid((const struct mach_header_64 *)h, uuid);
++    const uint64_t *e = hao_gmap_get1(&libs, (uint64_t)(uintptr_t)h);
+     const hao_swiftcall *found = NULL;
++    const char *path = dyld_image_path_containing_address(h);
++    bool foundation = is_foundation_image(path);
++    /* Foundation probing calls dlopen/dlsym. Do it before taking the Swift
++     * table lock: dyld can re-enter Hao and invert the loader/table lock order. */
++    if (have_uuid && foundation && path) {
++        hao_swiftcall *dynamic = NULL;
++        (void)foundation_row(&dynamic, uuid, h, native, path);
++    }
+     hao_crit_enter(); pthread_mutex_lock(&lock);
++    bool any = false;
++    if (have_uuid) for (unsigned i = 0; i < nrows && !any; i++) any = !strcmp(rows[i]->uuid, uuid);
++    if (e && e[1] == 1 && !any) {
++        pthread_mutex_unlock(&lock);
++        hao_crit_leave();
++        return NULL;
++    }
+     if (!e) {
+         bool fresh;
+         uint64_t *s = hao_gmap_claim1(&libs, (uint64_t)(uintptr_t)h, &fresh);
+-        if (s && fresh) { s[1] = any ? 2 : 1; hao_gmap_publish1(&libs, s, (uint64_t)(uintptr_t)h); }
++        if (s && fresh) { s[1] = any ? 2 : foundation ? 0 : 1; hao_gmap_publish1(&libs, s, (uint64_t)(uintptr_t)h); }
+     }
++    hao_swiftcall **candidates = NULL;
++    unsigned ncandidates = 0;
+     if (any) {
+-        Dl_info di;
+-        void *handle = dladdr(h, &di) && di.dli_fname ? dlopen(di.dli_fname, RTLD_LAZY | RTLD_NOLOAD) : NULL;
+-        for (unsigned i = 0; i < nrows && !found; i++) {
+-            hao_swiftcall *r = rows[i];
+-            if (strcmp(r->uuid, uuid)) continue;
+-            if (handle) resolve(r, handle, h);
+-            if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE) && (r->addr == native || r->impl == native)) found = r;
+-        }
+-        if (handle) dlclose(handle);
++        for (unsigned i = 0; i < nrows; i++) if (!strcmp(rows[i]->uuid, uuid)) ncandidates++;
++        if (ncandidates) candidates = malloc((size_t)ncandidates * sizeof *candidates);
++        if (candidates) {
++            unsigned j = 0;
++            for (unsigned i = 0; i < nrows; i++) if (!strcmp(rows[i]->uuid, uuid)) candidates[j++] = rows[i];
++        } else ncandidates = 0;
+     }
+     pthread_mutex_unlock(&lock);
++    /* Resolve symbols outside the table lock. dlsym can invoke the interposed
++     * NSBundle/dyld path and re-enter this function on another dispatch queue. */
++    if (ncandidates && path) {
++        void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
++        if (handle) {
++            for (unsigned i = 0; i < ncandidates && !found; i++) {
++                hao_swiftcall *r = candidates[i];
++                resolve(r, handle, h);
++                if (__atomic_load_n(&r->resolved, __ATOMIC_ACQUIRE) && (r->addr == native || r->impl == native)) found = r;
++            }
++            dlclose(handle);
++        }
++    }
++    free(candidates);
+     /* the values' types, now: never first on a call's path (a guest signal handler's call included) */
+     for (unsigned i = 0; found && i < found->nvalues; i++)
+         if (found->v[i].key && found->v[i].verdict != SWIFTWALK_SAME) (void)value_type((sc_value *)&found->v[i]);
+@@ -500,6 +579,7 @@ static void convert(hao_cpu *c, const hao_swiftcall *cs, uint64_t native, bool r
+     hao_crit_enter();   /* the walk allocates and takes the Swift runtime's locks: no guest signal on top */
+     for (unsigned i = 0; i < s->nvalues; i++) {
+         sc_value *v = &s->v[i];
++        if (v->role == 'i') continue; /* buffer pointer is ABI plumbing, not the result value */
+         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
+         for (unsigned w = 0; w < v->n; w++) buf[i][w] = before[results ? v->out[w] : v->arm[w]];
+         if (v->verdict == SWIFTWALK_SAME || !v->key) continue;
+@@ -507,9 +587,30 @@ static void convert(hao_cpu *c, const hao_swiftcall *cs, uint64_t native, bool r
+         if (!type) { hao_swift_call_refused(NULL, v->key, "the value's type does not resolve", s->symbol, lr, native); continue; }
+         hao_swift_call_value(type, buf[i], v->n * 8, results, s->symbol, lr, native);
+     }
++    /* A mapped Swift indirect result uses arm64 x8 / x86_64 swiftcc rax to
++     * carry the destination pointer. The native function writes its result
++     * into that shared guest buffer in the host representation. Convert that
++     * buffer in place after return, using the exact metadata size. */
++    if (results && !threw) for (unsigned i = 0; i < s->nvalues; i++) {
++        sc_value *v = &s->v[i];
++        if (v->role != 'i' || v->verdict == SWIFTWALK_SAME) continue;
++        const void *type = value_type(v);
++        if (!type) {
++            hao_swift_call_refused(NULL, v->key, "the indirect result type does not resolve", s->symbol, lr, native);
++            continue;
++        }
++        uint64_t address = before[v->arm[0]];
++        uint64_t bytes = hao_swift_call_value_size(type);
++        if (!address || !bytes) {
++            hao_swift_call_refused(type, v->key, "the indirect result buffer or metadata size is invalid", s->symbol, lr, native);
++            continue;
++        }
++        hao_swift_call_value(type, (void *)(uintptr_t)address, bytes, true, s->symbol, lr, native);
++    }
+     hao_crit_leave();
+     for (unsigned i = 0; i < s->nvalues; i++) {
+         const sc_value *v = &s->v[i];
++        if (v->role == 'i') continue;
+         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
+         for (unsigned w = 0; w < v->n; w++) *slot(c, results ? v->arm[w] : v->in[w]) = buf[i][w];
+     }
+@@ -521,10 +622,13 @@ void hao_swiftcall_after(hao_cpu *c, const hao_swiftcall *s, uint64_t native) {
+ const char *hao_swiftcall_symbol_at(uint64_t native)
+ {
+     if (!__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) return NULL;
++    hao_crit_enter(); pthread_mutex_lock(&lock);
++    const char *symbol = NULL;
+     for (unsigned i = 0; i < nrows; i++)
+         if (__atomic_load_n(&rows[i]->resolved, __ATOMIC_ACQUIRE) && (rows[i]->addr == native || rows[i]->impl == native))
+-            return rows[i]->symbol;
+-    return NULL;
++            { symbol = rows[i]->symbol; break; }
++    pthread_mutex_unlock(&lock); hao_crit_leave();
++    return symbol;
+ }
+ 
+ /* The row of the protocol requirement or class method whose descriptor is at
+@@ -571,6 +675,7 @@ void hao_swiftcall_callback(hao_cpu *c, hao_cb_frame *f, const hao_swiftcall *cs
+     hao_crit_enter();
+     for (unsigned i = 0; i < s->nvalues; i++) {
+         sc_value *v = &s->v[i];
++        if (v->role == 'i') continue; /* buffer pointer is ABI plumbing, not the result value */
+         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
+         for (unsigned w = 0; w < v->n; w++) buf[i][w] = results ? *slot(c, v->arm[w]) : frame_word(f, v->cb[w]);
+         if (v->verdict == SWIFTWALK_SAME || !v->key) continue;
+@@ -581,6 +686,7 @@ void hao_swiftcall_callback(hao_cpu *c, hao_cb_frame *f, const hao_swiftcall *cs
+     hao_crit_leave();
+     for (unsigned i = 0; i < s->nvalues; i++) {
+         const sc_value *v = &s->v[i];
++        if (v->role == 'i') continue;
+         if (is_result(v->role) != results || (threw && v->role == 'r')) continue;
+         for (unsigned w = 0; w < v->n; w++) {
+             if (results) frame_set(f, v->cb[w], buf[i][w]);
 diff --git a/src/swiftvalue.c b/src/swiftvalue.c
-index 99176ac33fbe8ee504afbe362ffdbdbaf6084cee..d86b64d2294b21f62f39cad9851511c682d4e9ce 100644
+index 99176ac33fbe8ee504afbe362ffdbdbaf6084cee..e92467dac1cc6a058e982f9c5b8feaa90e7d3b3c 100644
 --- a/src/swiftvalue.c
 +++ b/src/swiftvalue.c
 @@ -632,6 +632,15 @@ static bool report_listed(const void *type, const void *walked, const void *valu
@@ -979,6 +2561,54 @@ index 99176ac33fbe8ee504afbe362ffdbdbaf6084cee..d86b64d2294b21f62f39cad9851511c6
      char line[1024] = "hao: Swift value report-only: skipped_patches=";
      size_t len = strlen(line);
      len += hao_diag_fmt_u64(line + len,count,10);
+@@ -769,6 +778,17 @@ void hao_swift_call_value(const void *type, void *value, uint64_t bytes, bool to
+     }
+ }
+ 
++/* A mapped indirect result is written by native Swift into a guest-provided
++ * result buffer. Its size must come from the resolved native metadata; never
++ * infer it from the one pointer carried in x8/rax. Keep this boundary small:
++ * callers may only ask us to convert ordinary fixed-size values. */
++uint64_t hao_swift_call_value_size(const void *type)
++{
++    if (!type) return 0;
++    uint64_t size = vwt(type)->size;
++    return size && size <= (1u << 20) ? size : 0;
++}
++
+ /* Under HAO_BRIDGE_CHECK, the pass classes by which a certified value of
+  * TYPE goes on with parts as found, once per (type, class) in a process. */
+ static void pass_note(const void *type, unsigned passes)
+@@ -2420,7 +2440,29 @@ bool hao_swift_dyncast_before(hao_cpu *c, uint64_t native, hao_dyncast_call *k)
+     k->copy = NULL;
+     k->dest = c->x[0];
+     k->target = (const void *)(uintptr_t)c->x[3];
++    k->force_failure = false;
+     hao_crit_enter();   /* the walk and its copy allocate */
++    int target_state = witness_state(k->target);
++    if (target_state == WITNESS_UNPROVEN || target_state == WITNESS_UNCERTIFIABLE || target_state == WITNESS_INVALID) {
++        /* A native cast would publish its x86 value into guest storage. If
++         * Hao cannot prove the target's active representation, report a
++         * failed cast without calling through and exposing malformed bytes
++         * to guest code. Failure leaves the source untouched, matching a
++         * non-consuming conditional cast. */
++        const char *reason = target_state == WITNESS_UNPROVEN ?
++            "dynamic cast target has unresolved active representation" :
++            "dynamic cast target representation cannot be certified";
++        if (target_state == WITNESS_UNPROVEN)
++            decline(k->target,reason,NULL,NULL,k->target,c->x[30],0);
++        else {
++            hao_diag_prefix(HAO_DIAG);
++            fprintf(HAO_DIAG,"hao: refusing Swift dynamic cast to uncertifiable target metadata=%p state=%d\n",
++                    k->target,target_state);
++        }
++        k->force_failure = true;
++        hao_crit_leave();
++        return true;
++    }
+     void *copy = hao_swift_borrow_to_native((const void *)(uintptr_t)c->x[2],(const void *)(uintptr_t)c->x[1]);
+     hao_crit_leave();
+     if (copy) { k->copy = copy; c->x[1] = (uint64_t)(uintptr_t)copy; }
 diff --git a/src/swiftvalue/Common.c b/src/swiftvalue/Common.c
 index 4ea85ff03cc183a096d113a8827097527de9bbc5..dbdc1e8dcc404987385cd53fb7a5551e490be5b8 100644
 --- a/src/swiftvalue/Common.c
@@ -994,11 +2624,896 @@ index 4ea85ff03cc183a096d113a8827097527de9bbc5..dbdc1e8dcc404987385cd53fb7a5551e
      if (u32(record)) return NULL; /* direct ordinary case, no unknown flags */
      const char *name = relative(record + 4);
      if (!name) return NULL;
+diff --git a/src/swiftvalue/Enum.c b/src/swiftvalue/Enum.c
+index a620044647094e03f0aac2eccfcd736bf5a4db8f..263a1fa13be6de9cabc0384075724130c2c4416d 100644
+--- a/src/swiftvalue/Enum.c
++++ b/src/swiftvalue/Enum.c
+@@ -757,7 +757,14 @@ static int spare_bit_case(const void *type, const enum_facts *f, const void *val
+                           const mpenum_row *row)
+ {
+     native_spare_facts l;
+-    if (enum_layout(type, f, EL_NATIVE_SPARE, native_spare_of, row, &l, sizeof l) <= 0) return 0;
++    int proved = enum_layout(type, f, EL_NATIVE_SPARE, native_spare_of, row, &l, sizeof l);
++    /* A prior lookup without a generated row may have memoized EL_NO because
++     * the native enum has empty cases (which require table facts). A later
++     * UUID-independent, runtime-validated row must be allowed to prove that
++     * same layout. Re-run the proof with the row; it checks the live case
++     * table, witness XI count, flags, and injected tags before use. */
++    if (proved <= 0 && row) proved = native_spare_of(type, f, row, &l);
++    if (proved <= 0) return 0;
+     const void *payloads[HAO_SV_MAX_ENUM_PAYLOADS];
+     unsigned empty;
+     uint64_t maximum;
+diff --git a/src/swiftvalue/Tables.c b/src/swiftvalue/Tables.c
+index 4c842460b0a77cc94c4936037c93be8d5175d462..45473f9ecb8509f6c1401c047966dfdcfad178bf 100644
+--- a/src/swiftvalue/Tables.c
++++ b/src/swiftvalue/Tables.c
+@@ -4,6 +4,7 @@
+  * LC_UUID: a different build of an image has another UUID and no row, so a
+  * row never describes a binary it was not derived from. */
+ #include "Tables.h"
++#include "Facts.h"
+ #include "hao/gen_stamp.h"
+ #include "hao/gmap.h"
+ #include "hao/macho.h"
+@@ -151,8 +152,31 @@ int native_type_place(const void *type, char uuid[33], uint64_t *offset)
+ int mpenum_type(const void *type, mpenum_row *out)
+ {
+     uint64_t m = rows_of(type) >> 8;
+-    if (!m) return 0;
+-    if (out) *out = row_at((long)m - 1);
++    if (m) {
++        if (out) *out = row_at((long)m - 1);
++        return 1;
++    }
++
++    /* Foundation.Data._Representation keeps this fixed multi-payload
++     * layout across the Tahoe cache builds used by Xcode 27, while its
++     * defining image UUID changes with each OS build. The generated table
++     * above is intentionally UUID-bound, so it cannot describe a newer or
++     * older host cache. Offer only the known x86_64 shape as a candidate;
++     * Enum.c still checks the live case count, empty-case count, XI count,
++     * value-witness functions, and every injected tag before using it. A
++     * different layout therefore falls back to the normal conservative
++     * path. This avoids treating the entire native Data enum as opaque just
++     * because the host cache UUID is absent from the generated table. */
++    uint64_t length = 0;
++    const char *name = walk_fact_mangled(type, &length);
++    static const unsigned char x86_mask[] = {0xff}, arm_mask[] = {0xf0};
++    static const mpenum_row data_representation = {
++        3, 1, 252, MPENUM_CASES | MPENUM_EMPTY, 12, 0, 0, 15, 1,
++        x86_mask, arm_mask
++    };
++    static const char data_key[] = "10Foundation4DataV15_RepresentationO";
++    if (!name || length != sizeof data_key - 1 || memcmp(name, data_key, sizeof data_key - 1)) return 0;
++    if (out) *out = data_representation;
+     return 1;
+ }
+ 
+diff --git a/src/vafmt.c b/src/vafmt.c
+index 313f38904343fdfb1bb99c6ddaa56b1e219b97e5..7cd9c4541b302c0d5c5b59480234d12cd1e2cc19 100644
+--- a/src/vafmt.c
++++ b/src/vafmt.c
+@@ -329,7 +329,12 @@ int hao_fmt_types_chars(const void *s, int w, uint64_t len, char *ty, int max, b
+         if (!c || n >= max) return -1;
+         if (in(c, "aA") && hex_open && !L) ty[n++] = addr ? 'a' : 'x';
+         else if (in(c, "aAeEfFgG")) ty[n++] = L ? 'L' : 'd';
+-        else if (in(c, "diouxXcCsSpn@DOU")) ty[n++] = 'i';
++        /* Keep Objective-C object conversions distinct from integers. The
++         * native formatter asks the host ObjC runtime to inspect %@ values;
++         * a malformed guest Optional can otherwise pass a small sentinel
++         * such as 0x10 and crash inside objc_opt_respondsToSelector. */
++        else if (c == '@') ty[n++] = 'o';
++        else if (in(c, "diouxXcCsSpnDOU")) ty[n++] = 'i';
+         else return -1;
+     }
+     return n;
+diff --git a/src/varsniff.c b/src/varsniff.c
+index b284551e027ef1b77acd07552fe3327b3d35aeed..56b73cca9097e2391529f26b3ddbdb02c143808c 100644
+--- a/src/varsniff.c
++++ b/src/varsniff.c
+@@ -360,6 +360,18 @@ bool hao_varsniff_call(hao_thread *t, uint64_t fn, int ngp, int nfp, char narrow
+             memcpy(&stk[ns], &ld, 10);
+             ns += 2;
+         } else {
++            if (ty_k == 'o' && s && s < 0x1000) {
++                /* Objective-C tagged pointers use high address bits on this
++                 * host; a low-page value cannot be a valid object. Treat the
++                 * malformed guest value as nil so Foundation's %@ formatter
++                 * can continue instead of dereferencing (for example) 0x10.
++                 * This is intentionally limited to object format slots. */
++                static uint32_t warned_bad_format_object;
++                if (!__atomic_exchange_n(&warned_bad_format_object, 1, __ATOMIC_RELAXED) && hao_verbose)
++                    fprintf(stderr, "hao: replaced invalid low-address %%@ argument %#llx with nil\n",
++                            (unsigned long long)s);
++                s = 0;
++            }
+             if (hao_is_guest_function(s)) s = hao_thunk_for(s);
+             if (gi < 6) gpr[gi++] = s;
+             else stk[ns++] = s;
+diff --git a/tests/README.md b/tests/README.md
+index 6209375cd769a50789ab1a6bd8f006ab6455b1d3..e31f2d82137a605e5c400ba2fdea6b2e2eeb58f6 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -388,6 +388,15 @@ parent's JIT workers now translate without running; `JIT_RUN=1` restores
+ the old behaviour. The earlier SIGSEGVs in bridge binding were the label
+ initialization race (see [remaining issues](../docs/ISSUES.md)).
+ 
++On native Intel macOS, a separate intermittent SIGKILL was traced to a fork
++snapshot taken while a W^X write alias occupied Hao's reserved JIT window.
++The runtime's at-fork prepare callback now gates new aliases and drains active
++ones before the snapshot; it takes no Hao runtime mutex. The parent reopens
++the gate after `fork`, while the child resets its private window state. The
++normal runtime passed 300/300 combined host stress forks on Intel Tahoe after
++this change. This Intel-specific result does not replace the Apple silicon /
++Rosetta full oracle gate above.
++
+ Host load: `make oracle`'s `atomic16` race cases once failed their control
+ ("two 8-byte halves (must tear)") with 0 torn loads of 300000 at a load
+ average of about 20, because the writer thread barely ran during the reads.
+diff --git a/tests/aot/run.sh b/tests/aot/run.sh
+index ec0c1cd7d92a6b225c4405370189360648c7746a..2a306109015f612d8e8fd7e9ff2f4109739d89a0 100755
+--- a/tests/aot/run.sh
++++ b/tests/aot/run.sh
+@@ -525,15 +525,15 @@ env HAO_DIAG_DIR="$M" timeout -s KILL "$T" "$HAO" "$G" >/dev/null 2>&1; rc=$?
+ m1=$(stat -f %Lp "$M/console.log" 2>/dev/null); m2=$(stat -f %Lp "$M/.lock" 2>/dev/null)
+ [ $rc = 7 ] && [ "$m1" = 600 ] && [ "$m2" = 600 ] && pass "M log and lock are 0600" || bad "M modes: rc=$rc console.log $m1 .lock $m2"
+ chmod 644 "$M/console.log"
+-m=$(python3 -I - "$HAO" "$G" "$M" "$T" <<'EOF'
++m=$(python3 -I - "$HAO" "$G" "$M" "$T" "$repo/tools/timeout" <<'EOF'
+ import fcntl, os, subprocess, sys, time
+-hao, guest, d, t = sys.argv[1:]
++hao, guest, d, t, timeout = sys.argv[1:]
+ fd = os.open(d, os.O_RDONLY)
+ fcntl.flock(fd, fcntl.LOCK_EX)
+ runs = []
+ for k in range(5):
+     t0 = time.monotonic()
+-    r = subprocess.run(['timeout', '-s', 'KILL', t, hao, guest], env={'HAO_DIAG_DIR': d, 'PATH': '/usr/bin:/bin'}, capture_output=True)
++    r = subprocess.run([timeout, '-s', 'KILL', t, hao, guest], env={'HAO_DIAG_DIR': d, 'PATH': '/usr/bin:/bin'}, capture_output=True)
+     runs.append((time.monotonic() - t0, r.returncode))
+ mode = os.stat(d + '/console.log').st_mode & 0o7777
+ print('%s %o %.0f' % ('ok' if all(rc == 7 for _, rc in runs) else 'rc', mode, 1000 * min(s for s, _ in runs)))
+@@ -549,7 +549,7 @@ set -- $m
+ # which any user may read from a public one. The timed run emits startup diagnostics through the same private sink.
+ # Confirm the selected guest emits a record beyond the normal boot header.
+ producer=$(mktemp -d "$OUT/diag-producer.XXXXXXXX") || exit 1
+-timeout -s KILL "$T" env -i PATH=/usr/bin:/bin HAO_DIAG_DIR="$producer" HAO_DIAG_TIME=1 "$HAO" "$G" >/dev/null 2>&1
++"$repo/tools/timeout" -s KILL "$T" env -i PATH=/usr/bin:/bin HAO_DIAG_DIR="$producer" HAO_DIAG_TIME=1 "$HAO" "$G" >/dev/null 2>&1
+ if [ "$?" -ne 7 ] || ! grep -q 'phase ' "$producer/console.log"; then bad "M timed guest produced no phase diagnostic"; fi
+ for d in w777 r555; do mkdir -p "$OUT/$d"; done; chmod 777 "$OUT/w777"; chmod 555 "$OUT/r555"
+ m=$(python3 -I - "$HAO" "$G" "$OUT" "$T" <<'EOF'
+diff --git a/tests/check.list b/tests/check.list
+index fb3c920952fc51d64db6cf5f8106df550d684d2e..341819eb49c569f2948b62db4be44739a850ee4f 100644
+--- a/tests/check.list
++++ b/tests/check.list
+@@ -100,6 +100,7 @@ guest/svdeepleaf	300	par	tests/guest/svdeepleaf.sh
+ guest/svrowimage	300	par	tests/guest/svrowimage.sh
+ guest/svnoncopy	300	par	tests/guest/svnoncopy.sh
+ guest/swiftcallres	300	par	tests/guest/swiftcallres.sh
++guest/foundation-dictiter	120	par	tests/guest/foundation-dictiter.sh
+ guest/swiftcallcb	300	par	tests/guest/swiftcallcb.sh
+ guest/gencall-self	400	par	tests/guest/gencall_self.sh
+ guest/gencall	400	par	tests/guest/gencall.sh
+diff --git a/tests/guest/catunits.sh b/tests/guest/catunits.sh
+index 83fe8e6075a7e4b073695eb743a7eefa8dc3dc89..155a0600980fbb3b9513ef42fe3ec84840ff08f9 100755
+--- a/tests/guest/catunits.sh
++++ b/tests/guest/catunits.sh
+@@ -31,12 +31,14 @@ done
+ mkdir emb
+ python3 -I "$repo/tools/hao-embed" --host-test --stub "$B/hao-stub" -o emb catunits.arm64e >embed.log 2>&1
+ CACHE=
+-for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld/dyld_shared_cache_x86_64 \
+-         /System/Library/dyld/dyld_shared_cache_x86_64 \
+-         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64; do
+-    [ -f "$c" ] && { CACHE=$c; break; }
++for d in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld \
++         /System/Library/dyld \
++         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld; do
++    for n in dyld_shared_cache_x86_64 dyld_shared_cache_x86_64h; do
++        [ -f "$d/$n" ] && { CACHE=$d/$n; break 2; }
++    done
+ done
+-[ -n "$CACHE" ] || { echo "catunits: no x86_64 shared cache on this host"; exit 1; }
++[ -n "$CACHE" ] || { echo "catunits: no x86_64/x86_64h shared cache on this host"; exit 1; }
+ N=$(python3 -I - "$repo/tools" "$CACHE" "$here/catunits.tsv" "$OUT/if" <<'EOF'
+ import os, subprocess, sys
+ tools, cache, tsv, out = sys.argv[1:5]
+diff --git a/tests/guest/foundation-dictiter.sh b/tests/guest/foundation-dictiter.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..7a023331428bfc59d7a006cb47f7a0cafb2fa6e0
+--- /dev/null
++++ b/tests/guest/foundation-dictiter.sh
+@@ -0,0 +1,24 @@
++#!/bin/sh
++# Regression for Foundation NSDictionary.Iterator.next(): Optional<(Any, Any)>
++# is returned indirectly. Its value buffer needs the native metadata-sized
++# Swift conversion; the row is intentionally resolved by exact symbol and
++# Foundation image at runtime rather than pinned to one OS cache UUID.
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++repo=$(cd "$here/../.." && pwd)
++OUT=${OUT:-$(mktemp -d -t hao-foundation-dictiter)}
++HAO=${HAO:-$repo/build/hao}
++SWIFTC=${SWIFTC:-$(xcrun --find swiftc)}
++SDK=${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}
++mkdir -p "$OUT"
++"$SWIFTC" -module-cache-path "$OUT/module-cache" -sdk "$SDK" -target arm64e-apple-macos26.0 \
++    -O "$here/foundation-dictiter.swift" -o "$OUT/foundation-dictiter.arm64e"
++"$SWIFTC" -module-cache-path "$OUT/module-cache" -sdk "$SDK" -target x86_64-apple-macos26.0 \
++    -O "$here/foundation-dictiter.swift" -o "$OUT/foundation-dictiter.x86_64"
++codesign -s - -f "$OUT/foundation-dictiter.arm64e" >/dev/null 2>&1
++codesign -s - -f "$OUT/foundation-dictiter.x86_64" >/dev/null 2>&1
++"$OUT/foundation-dictiter.x86_64" > "$OUT/native.out"
++HAO_NO_AOT=1 "$HAO" --allow-unsigned "$OUT/foundation-dictiter.arm64e" > "$OUT/hao.out"
++cmp "$OUT/native.out" "$OUT/hao.out"
++grep -q '^alpha=42,beta=hello$' "$OUT/hao.out"
++echo "foundation-dictiter: PASS"
+diff --git a/tests/guest/foundation-dictiter.swift b/tests/guest/foundation-dictiter.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d88c22f0b75d60137c0c0ffbd251558ba910b38
+--- /dev/null
++++ b/tests/guest/foundation-dictiter.swift
+@@ -0,0 +1,9 @@
++import Foundation
++
++let dictionary: NSDictionary = ["alpha": 42, "beta": "hello"]
++var iterator = dictionary.makeIterator()
++var entries: [String] = []
++while let (key, value) = iterator.next() {
++    entries.append("\(key)=\(value)")
++}
++print(entries.sorted().joined(separator: ","))
+diff --git a/tests/guest/ifunitspot.sh b/tests/guest/ifunitspot.sh
+index 551b550fd2c6b0fe249236e851bab18218f7293a..e97536668860f8fdcc7f4b484a2a968954dd1532 100755
+--- a/tests/guest/ifunitspot.sh
++++ b/tests/guest/ifunitspot.sh
+@@ -24,12 +24,14 @@ for a in arm64 arm64e; do
+     codesign -s - -f "$OUT/ifunitspot.$a" 2>/dev/null
+ done
+ CACHE=
+-for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld/dyld_shared_cache_x86_64 \
+-         /System/Library/dyld/dyld_shared_cache_x86_64 \
+-         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64; do
+-    [ -f "$c" ] && { CACHE=$c; break; }
++for d in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld \
++         /System/Library/dyld \
++         /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld; do
++    for n in dyld_shared_cache_x86_64 dyld_shared_cache_x86_64h; do
++        [ -f "$d/$n" ] && { CACHE=$d/$n; break 2; }
++    done
+ done
+-[ -n "$CACHE" ] || { echo "ifunitspot: no x86_64 shared cache on this host"; exit 1; }
++[ -n "$CACHE" ] || { echo "ifunitspot: no x86_64/x86_64h shared cache on this host"; exit 1; }
+ # one unit per library: its UUID from the cache, its records from the TSV
+ python3 -I - "$repo/tools" "$CACHE" "$here/ifunitspot.tsv" "$OUT/if" <<'EOF'
+ import os, subprocess, sys
+diff --git a/tests/guest/legacy-fixups/run.py b/tests/guest/legacy-fixups/run.py
+index 5c6b9c174c8454f810c7fac5ecc6168aedc9667f..c04959c3f14a5ce7c28173eff1ee860c156becfb 100644
+--- a/tests/guest/legacy-fixups/run.py
++++ b/tests/guest/legacy-fixups/run.py
+@@ -2,6 +2,7 @@
+ """Legacy pointer fixups: own CLI and two guest dylibs versus native ARM."""
+ import json
+ import os
++import platform
+ from pathlib import Path
+ import struct
+ import subprocess
+@@ -43,7 +44,9 @@ for arch in ('arm64','x86_64'):
+         if binary!='main': assert sizes[2], 'dylib must exercise weak-bind definitions'
+         if binary!='liba.dylib': assert sizes[1] and sizes[3], 'must exercise bind and lazy-bind'
+ 
+-reference=command([OUT/'arm64/main']).stdout
++host_arch = platform.machine()
++reference_arch = 'arm64' if host_arch in ('arm64', 'aarch64') else 'x86_64'
++reference=command([OUT/reference_arch/'main']).stdout
+ expected=b'rebase=37 addend=29 indirect=22 calls=34,37 missing=1 weak_values=23,23 weak_identity=1 stable_identity=1\n'
+ assert reference==expected, reference
+ cache=OUT/'aot'
+@@ -53,12 +56,15 @@ for binary in ('liba.dylib','libb.dylib','main'):
+     p=command([HAO,'--aot','--cache',cache,OUT/'arm64'/binary],aot_env)
+     (OUT/('aot-build-'+binary+'.log')).write_bytes(p.stdout+p.stderr)
+ rows=[]
+-for mode,args,policy in [
+-    ('native-arm',[OUT/'arm64/main'],env),
+-    ('native-x86',[OUT/'x86_64/main'],env),
++comparisons = [
++    (f'native-{reference_arch}', [OUT/reference_arch/'main'], env),
+     ('jit',[HAO,OUT/'arm64/main'],dict(env,HAO_NO_AOT='1')),
+     ('interp',[HAO,'--interp',OUT/'arm64/main'],dict(env,HAO_NO_AOT='1')),
+-    ('aot',[HAO,OUT/'arm64/main'],aot_env)]:
++    ('aot',[HAO,OUT/'arm64/main'],aot_env),
++]
++if reference_arch == 'arm64':
++    comparisons.append(('native-x86', [OUT/'x86_64/main'], env))
++for mode,args,policy in comparisons:
+     p=command(args,policy)
+     (OUT/(mode+'.out')).write_bytes(p.stdout)
+     (OUT/(mode+'.err')).write_bytes(p.stderr)
+diff --git a/tests/guest/run-async.sh b/tests/guest/run-async.sh
+index cc4e62efbd86c5787f2fae7fc5b9422d887ddb8f..063e287df19420b3e2c1c4be8212db1e731fd093 100755
+--- a/tests/guest/run-async.sh
++++ b/tests/guest/run-async.sh
+@@ -1,6 +1,8 @@
+ #!/bin/bash
+ # Swift concurrency ladder: build tests/guest/async-*.swift for arm64e, run
+-# each natively (expected output) and under hao, compare stdout + exit code.
++# each against a reference execution and under Hao, compare stdout + exit code.
++# On arm64 the reference is native ARM64e; on Intel use REFERENCE=interpreter
++# to compare Hao JIT with Hao's interpreter.
+ #
+ #   tests/guest/run-async.sh [-k] [TEST...]     TEST = async-3-actor or 3
+ #   A test containing "hao-lib: async-lib/X.swift" links a universal
+@@ -8,7 +10,8 @@
+ #   hao runs natively, calling the translated test code.
+ #   (no TEST: all async-*.swift)
+ #
+-# Env: HAO (default build/hao), SWIFTFLAGS (default -Onone), TIMEOUT (s, 20),
++# Env: HAO (default build/hao), REFERENCE (native or interpreter),
++#      SWIFTFLAGS (default -Onone), TIMEOUT (s, 20),
+ #      OUT (build dir, default build/guest-async), HAO_ENV ("HAO_INTERP=1 ...",
+ #      extra environment for the hao run), RUNS (repeat each hao run N times).
+ # -k keeps going quietly; failures print the first lines of the diff and of
+@@ -23,9 +26,13 @@ OUT=${OUT:-$ROOT/build/guest-async}
+ TIMEOUT=${TIMEOUT:-20}
+ SWIFTFLAGS=${SWIFTFLAGS:--Onone}
+ RUNS=${RUNS:-1}
++REFERENCE=$(printenv REFERENCE 2>/dev/null || echo native)
++HAO_ENV=$(printenv HAO_ENV 2>/dev/null || true)
+ QUIET=0
+ [ "${1:-}" = "-k" ] && { QUIET=1; shift; }
+ mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd)   # the runs cd into OUT
++MODULE_CACHE="$OUT/module-cache"
++mkdir -p "$MODULE_CACHE"
+ 
+ tests=()
+ if [ $# -gt 0 ]; then
+@@ -52,7 +59,7 @@ for t in ${tests[@]+"${tests[@]}"}; do
+         if [ ! -f "$dylib" ] || [ "$libsrc" -nt "$dylib" ]; then
+             rm -f "$dylib"
+             for arch in x86_64 arm64e; do
+-                xcrun swiftc -target $arch-apple-macos27.0 $SWIFTFLAGS -parse-as-library -emit-library -module-name "$mod" \
++                xcrun swiftc -module-cache-path "$MODULE_CACHE" -target $arch-apple-macos27.0 $SWIFTFLAGS -parse-as-library -emit-library -module-name "$mod" \
+                     -emit-module -emit-module-path "$OUT/$mod.$arch/$mod.swiftmodule" \
+                     -Xlinker -install_name -Xlinker "$dylib" -o "$OUT/lib$mod.$arch.dylib" "$libsrc" || break
+             done >"$OUT/$mod.build.log" 2>&1
+@@ -68,18 +75,24 @@ for t in ${tests[@]+"${tests[@]}"}; do
+         libflags=(-I "$OUT/$mod.arm64e" -L "$OUT" -l"$mod")
+     fi
+     if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
+-        if ! xcrun swiftc -target arm64e-apple-macos27.0 $SWIFTFLAGS ${libflags[@]+"${libflags[@]}"} -o "$bin" "$src" 2>"$OUT/$t.build.log" ||
++        if ! xcrun swiftc -module-cache-path "$MODULE_CACHE" -target arm64e-apple-macos27.0 $SWIFTFLAGS ${libflags[@]+"${libflags[@]}"} -o "$bin" "$src" 2>"$OUT/$t.build.log" ||
+            ! codesign -s - -f "$bin" 2>>"$OUT/$t.build.log"; then
+             echo "FAIL $t (build: $(head -1 "$OUT/$t.build.log"))"; fail=$((fail + 1)); failed+=("$t"); continue
+         fi
+     fi
+-    (cd "$OUT" && timeout "$TIMEOUT" "$bin" >"$OUT/$t.native.out" 2>"$OUT/$t.native.err"); nrc=$?
++    if [ "$REFERENCE" = interpreter ]; then
++        (cd "$OUT" && env $HAO_ENV timeout "$TIMEOUT" "$HAO" --interp "$bin" >"$OUT/$t.reference.out" 2>"$OUT/$t.reference.err"); nrc=$?
++        reference_out=$OUT/$t.reference.out
++    else
++        (cd "$OUT" && timeout "$TIMEOUT" "$bin" >"$OUT/$t.native.out" 2>"$OUT/$t.native.err"); nrc=$?
++        reference_out=$OUT/$t.native.out
++    fi
+     verdict=PASS why=""
+     for ((r = 1; r <= RUNS; r++)); do
+         (cd "$OUT" && env ${HAO_ENV:-} timeout "$TIMEOUT" "$HAO" "$bin" >"$OUT/$t.hao.out" 2>"$OUT/$t.hao.err"); hrc=$?
+         if [ $hrc -eq 124 ]; then why="timeout ${TIMEOUT}s"
+         elif [ $hrc -ne $nrc ]; then why="exit $hrc, native $nrc"
+-        elif ! cmp -s "$OUT/$t.native.out" "$OUT/$t.hao.out"; then why="stdout differs"
++        elif ! cmp -s "$reference_out" "$OUT/$t.hao.out"; then why="stdout differs from $REFERENCE reference"
+         fi
+         [ -n "$why" ] && { verdict=FAIL; why="$why (run $r/$RUNS)"; break; }
+     done
+@@ -88,7 +101,7 @@ for t in ${tests[@]+"${tests[@]}"}; do
+     else
+         echo "FAIL $t: $why"; fail=$((fail + 1)); failed+=("$t")
+         if [ $QUIET = 0 ]; then
+-            diff "$OUT/$t.native.out" "$OUT/$t.hao.out" | head -8 | sed 's/^/    /'
++            diff "$reference_out" "$OUT/$t.hao.out" | head -8 | sed 's/^/    /'
+             grep -v '^hao: [-<]' "$OUT/$t.hao.err" | head -6 | sed 's/^/    stderr: /'
+         fi
+     fi
+diff --git a/tests/guest/swiftcallres.sh b/tests/guest/swiftcallres.sh
+index bff2d92ba8d5fbbc4d628a3c1bb0c29e91a01f64..25e9ae6f8cf13935a8c5861a9a82cf258d10eb2b 100755
+--- a/tests/guest/swiftcallres.sh
++++ b/tests/guest/swiftcallres.sh
+@@ -39,7 +39,10 @@ for variant in vtable resilient; do
+     done
+     lipo -create "$d/lib-x86_64.dylib" "$d/lib-arm64.dylib" "$d/lib-arm64e.dylib" -output "$d/libSCLib.dylib"
+     codesign -s - -f "$d/libSCLib.dylib" 2>/dev/null
+-    for t in arm64 arm64e; do
++    # Keep an x86_64 native oracle as well as the ARM guests. This test is also
++    # run on Intel hosts, where the ARM executables cannot serve as the native
++    # baseline and attempting to launch one produces rc=127.
++    for t in x86_64 arm64 arm64e; do
+         swiftc -target $t-apple-macos14 -O -parse-as-library -I "$d/mod-$t" -L"$d" -lSCLib -o "$d/swiftcallres.$t" \
+             "$here/swiftcallres.swift" 2>"$d/build.err" || { cat "$d/build.err"; exit 2; }
+         codesign -s - -f "$d/swiftcallres.$t" 2>/dev/null
+@@ -80,7 +83,7 @@ EOF
+         "$pair" "$U" >"$d/perm.facts"
+     HAO_SWIFT_WALK_FACTS="$d/rows.facts" timeout -s KILL "$T" "$HAO" --aot --cache "$d/aot" "$d/swiftcallres.arm64e" >/dev/null 2>&1 ||
+         echo "$variant: aot generation failed"
+-    timeout -s KILL "$T" "$d/swiftcallres.arm64" >"$d/native.out" 2>/dev/null; nrc=$?
++    timeout -s KILL "$T" "$d/swiftcallres.x86_64" >"$d/native.out" 2>/dev/null; nrc=$?
+     echo "$variant native    rc=$nrc lines=$(wc -l <"$d/native.out" | tr -d ' ')"
+     [ $nrc = 0 ] || fail=1
+     for mode in jit interp aot; do
+diff --git a/tests/host/dscselhoist.sh b/tests/host/dscselhoist.sh
+index 5c6f4becf03579e12c1fc90dedef6babc2f63e4a..b18daa0b66289d2da0e8e1ca0b836a1dfea42518 100755
+--- a/tests/host/dscselhoist.sh
++++ b/tests/host/dscselhoist.sh
+@@ -8,4 +8,13 @@ mkdir -p "$OUT"
+ clang -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -I"$repo/include" \
+     "$here/dscselhoist.c" -L"$B" -lhao -Wl,-rpath,"$B" -lobjc -o "$OUT/dscselhoist"
+ codesign -s - -f "$OUT/dscselhoist" 2>/dev/null
+-timeout -s KILL 30 "$OUT/dscselhoist"
++python3 - "$OUT/dscselhoist" <<'PY'
++import subprocess
++import sys
++
++try:
++    result = subprocess.run([sys.argv[1]], timeout=30, check=False)
++except subprocess.TimeoutExpired:
++    raise SystemExit("dscselhoist timed out after 30 seconds")
++raise SystemExit(result.returncode)
++PY
+diff --git a/tests/host/fork.c b/tests/host/fork.c
+index ce952357d6a7423c21c8e2021dfaf2a866811233..7d15795597757806d831430862ae8d8dcc45aca2 100644
+--- a/tests/host/fork.c
++++ b/tests/host/fork.c
+@@ -13,23 +13,25 @@
+  * signature the parent had cached reads back as NULL).
+  *
+  *   test_fork [FORKS] [all|jit|thunk|sig|bridge|sigaction|names]
+- *                                             SIG_SLOW=us throttles the sig
+- *                                             workers so the cache never fills
++ *                                             SIG_SLOW=us and THUNK_SLOW=us
++ *                                             throttle cache-populating workers
+  * Prints one summary line; exit 0 only if every child exited 0.
+  *
+  * hao_fork_init is looked up at run time, so the same source runs against a
+  * libhao without it (the line then says "absent") to show the failure.
+  *
+- * Under Rosetta the parent's jit workers translate without running: Rosetta
++ * The parent's jit workers can translate without running: Rosetta
+  * write-protects a page of x86 code once it has run code from it and lifts
+  * that on the next write, but a write to such a page on another thread while
+  * the process forks kills the process (SIGBUS, KERN_PROTECTION_FAILURE; the
+  * same in tests/host/mapjit_fork.c, which has no hao linked). Code that has
+  * not run is not protected. Forks still cut off translations under jit_lock,
+  * and each child still runs one new translation. JIT_RUN=1 runs the parent's
+- * translations under Rosetta as well. */
++ * translations under Rosetta as well; JIT_RUN=0 forces translation-only
++ * workers on hosts where concurrent JIT execution with fork is unstable. */
+ #include "hao/runtime.h"
+ #include "hao/bridge.h"
++#include "hao/opts.h"
+ #include <dlfcn.h>
+ #include <pthread.h>
+ #include <signal.h>
+@@ -52,6 +54,7 @@ static uint32_t next_sig;
+ static volatile int stop;
+ static volatile int *stage;             /* MAP_SHARED: how far the child got */
+ static int sig_slow;
++static int thunk_slow;
+ static int jit_run = 1;                 /* parent jit workers run what they translate */
+ 
+ static void run_one(uint32_t i)
+@@ -80,7 +83,10 @@ static void *w_jit(void *a)
+ static void *w_thunk(void *a)
+ {
+     (void)a;
+-    while (!stop) hao_thunk_for(__atomic_fetch_add(&next_guest, 4, __ATOMIC_RELAXED));
++    while (!stop) {
++        hao_thunk_for(__atomic_fetch_add(&next_guest, 4, __ATOMIC_RELAXED));
++        if (thunk_slow) usleep((useconds_t)thunk_slow);
++    }
+     return NULL;
+ }
+ 
+@@ -184,15 +190,18 @@ int main(int argc, char **argv)
+     int forks = argc > 1 ? atoi(argv[1]) : 300;
+     const char *mode = argc > 2 ? argv[2] : "all";
+     if (getenv("SIG_SLOW")) sig_slow = atoi(getenv("SIG_SLOW"));
++    if (getenv("THUNK_SLOW")) thunk_slow = atoi(getenv("THUNK_SLOW"));
++    if (getenv("HAO_FORK_NOEXEC") && atoi(getenv("HAO_FORK_NOEXEC")) != 0) hao_opt.fork_noexec = true;
+     int translated = 0;
+     size_t tn = sizeof translated;
+     if (sysctlbyname("sysctl.proc_translated", &translated, &tn, NULL, 0) != 0) translated = 0;
+-    jit_run = translated != 1 || (getenv("JIT_RUN") && atoi(getenv("JIT_RUN")));
++    jit_run = getenv("JIT_RUN") ? atoi(getenv("JIT_RUN")) != 0 : translated != 1;
+     hao_jit_init();
+     hao_bridge_init();
+     void (*fork_init)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "hao_fork_init");
+-    if (fork_init) fork_init();
+-    printf("hao_fork_init: %s\n", fork_init ? "registered" : "absent");
++    bool register_fork = fork_init && !(getenv("NO_HAO_FORK_INIT") && atoi(getenv("NO_HAO_FORK_INIT")) != 0);
++    if (register_fork) fork_init();
++    printf("hao_fork_init: %s\n", register_fork ? "registered" : "absent");
+     code = mmap(NULL, NPC * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+     stage = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+     if (code == MAP_FAILED || stage == MAP_FAILED) { perror("mmap"); return 2; }
+@@ -212,7 +221,7 @@ int main(int argc, char **argv)
+     if (!n) { fprintf(stderr, "mode: all | jit | thunk | sig | bridge | sigaction | names\n"); return 2; }
+     usleep(20000);
+ 
+-    int ok = 0, hung = 0, bad = 0, hung_at[8] = {0};
++    int ok = 0, hung = 0, bad = 0, hung_at[8] = {0}, bad_at[8] = {0};
+     for (int f = 0; f < forks; f++) {
+         *stage = 0;
+         pid_t p = fork();
+@@ -224,15 +233,25 @@ int main(int argc, char **argv)
+             hung++; hung_at[*stage]++;
+             kill(p, SIGKILL); waitpid(p, &st, 0);
+         } else if (WIFEXITED(st) && WEXITSTATUS(st) == 0) ok++;
+-        else bad++;
++        else {
++            bad++;
++            bad_at[*stage <= 7 ? *stage : 0]++;
++            if (bad <= 8) {
++                if (WIFSIGNALED(st)) fprintf(stderr, "child %d terminated by signal %d at stage %d\n", f, WTERMSIG(st), *stage);
++                else if (WIFEXITED(st)) fprintf(stderr, "child %d exited %d at stage %d\n", f, WEXITSTATUS(st), *stage);
++                else fprintf(stderr, "child %d ended with wait status 0x%x at stage %d\n", f, st, *stage);
++            }
++        }
+         usleep(2000);
+     }
+     stop = 1;
+     for (int k = 0; k < n; k++) pthread_join(th[k], NULL);
+     uint32_t blocks = __atomic_load_n(&next_pc, __ATOMIC_RELAXED);
+     printf("mode=%s forks=%d ok=%d hung=%d bad=%d (hung in: thunk_for=%d entry_for_sig=%d translate=%d sig_check=%d bridge=%d "
+-           "sigaction=%d names=%d) parent jit: %s, %u blocks\n",
++           "sigaction=%d names=%d; bad in: thunk_for=%d entry_for_sig=%d translate=%d sig_check=%d bridge=%d sigaction=%d names=%d before-stage-1=%d) "
++           "parent jit: %s, %u blocks\n",
+            mode, forks, ok, hung, bad, hung_at[1], hung_at[2], hung_at[3], hung_at[4], hung_at[5], hung_at[6], hung_at[7],
++           bad_at[1], bad_at[2], bad_at[3], bad_at[4], bad_at[5], bad_at[6], bad_at[7], bad_at[0],
+            jit_run ? "run" : "translated, not run", blocks < 900000 ? blocks : 900000);
+     return hung || bad ? 1 : 0;
+ }
+diff --git a/tests/host/jit-arena.sh b/tests/host/jit-arena.sh
+index 2827deb0a7aa1a2ea3debf5c37e02ea0b24a232e..a0c2272106cca5990673e2b964ea0e1cae63cf18 100755
+--- a/tests/host/jit-arena.sh
++++ b/tests/host/jit-arena.sh
+@@ -23,10 +23,14 @@ for stage in 1 2; do
+ done
+ grep -q 'JIT arena data protection failed (mach_vm_protect:' "$OUT/failure-1.err"
+ grep -q 'no W^X mapping for translated code' "$OUT/failure-2.err"
+-# Exercise both users of the async record pool under the redirected-data policy,
+-# comparing real Swift values and callbacks against the native ARM executions.
+-OUT="$OUT/async" HAO="$LIB/hao" \
+-    HAO_ENV="DYLD_INSERT_LIBRARIES=$OUT/libarena-map.dylib HAO_FLAGS=s" \
++# Exercise both users of the async record pool under the redirected-data policy.
++# Intel cannot execute the ARM64e fixtures natively, so compare JIT against the
++# same runtime's interpreter there; Apple Silicon retains the native reference.
++reference=native
++[ "$(uname -m)" = x86_64 ] && reference=interpreter
++arena_map="$OUT/libarena-map.dylib"
++REFERENCE=$reference OUT="$OUT/async" HAO="$LIB/hao" \
++    HAO_ENV="DYLD_INSERT_LIBRARIES=$arena_map HAO_FLAGS=s" \
+     "$here/../guest/run-async.sh" -k 2 14
+ for test in async-2-taskgroup async-14-native-callers; do
+     grep -Eq ' task_entry=[1-9][0-9]* task_entry_unmade=0 ' "$OUT/async/$test.hao.err"
+diff --git a/tests/loader/test_images.c b/tests/loader/test_images.c
+index 38985d05d45936c3f89fe9d9bee0395918cefd8e..22a91ff4866ca2f13e5cef0ede0c45f2be0f7745 100644
+--- a/tests/loader/test_images.c
++++ b/tests/loader/test_images.c
+@@ -15,6 +15,7 @@
+  *   test_images CORPUS_DIR SCRATCH_DIR [ITERATIONS [held|stress]]
+  */
+ #include "hao/macho.h"
++#include "hao/identity.h"
+ #include <fcntl.h>
+ #include <mach-o/loader.h>
+ #include <pthread.h>
+@@ -98,9 +99,15 @@ static void held(void)
+     if (!img || !img->nfstarts) { fprintf(stderr, "test_images: seed did not load: %s\n", err); exit(2); }
+     uint64_t f = img->fstarts[0];
+     hao_image *h = hao_image_for_code(f);
++    hao_identity_info identity;
++    check(hao_identity_guest_image((const void *)(uintptr_t)f, &identity) &&
++          identity.header == (const void *)(uintptr_t)h->base,
++          "identity-range index finds a mapped guest address");
+     uint64_t want = touch(h);
+     hao_unload_image(img);
+     check(!hao_image_for_code(f) && !hao_image_for_addr(f) && !hao_is_guest_function(f), "unloaded image: lookups miss it");
++    check(!hao_identity_guest_image((const void *)(uintptr_t)f, &identity),
++          "identity-range index ignores an unloaded image");
+     check(touch(h) == want, "unloaded image: a held lookup result is still readable");
+ 
+     seen = NULL;
+diff --git a/tests/tools/aotpayload.sh b/tests/tools/aotpayload.sh
+index 7179c7a223cb728b5f21ad153c6f3e7cd4945792..166c39fdf08878c229241c784a8b99a2f9dad72a 100755
+--- a/tests/tools/aotpayload.sh
++++ b/tests/tools/aotpayload.sh
+@@ -34,7 +34,7 @@ OUT=${OUT:-$(mktemp -d -t hao-pkgtest-aotpayload)}
+ B=$repo/build
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ fails=0
+ pass() { echo "PASS $*"; }
+diff --git a/tests/tools/bundle.sh b/tests/tools/bundle.sh
+index 226ca74e06cfc9529d713070f896c9694926b409..3211eba2623d25a7265d9a9016c02663bf78cfe2 100755
+--- a/tests/tools/bundle.sh
++++ b/tests/tools/bundle.sh
+@@ -19,7 +19,7 @@ fails=0
+ # the x86_64 shared cache payload stubs (--stubs) are linked against: this host's
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ pass() { echo "PASS $*"; }
+ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+diff --git a/tests/tools/identity.sh b/tests/tools/identity.sh
+index 0476a8c8a99d3b549cb2ec9ed4bb0e1add987283..b8cfa29d3afcc9f44c59804354632e59f15e99c7 100755
+--- a/tests/tools/identity.sh
++++ b/tests/tools/identity.sh
+@@ -28,7 +28,7 @@ GATE=${GATE:-$repo/tools/stub_identity_gate.py}
+ fails=0
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ pass() { echo "PASS $*"; }
+ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+diff --git a/tests/tools/platform.sh b/tests/tools/platform.sh
+index 9e450ba779cb6de1138da7ca64736c046515f3cf..458e434d9b856c187ea6701d190be90ad5c73638 100755
+--- a/tests/tools/platform.sh
++++ b/tests/tools/platform.sh
+@@ -25,7 +25,7 @@ EMBED=${EMBED:-$repo/tools/hao-embed}
+ fails=0
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ pass() { echo "PASS $*"; }
+ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+diff --git a/tests/tools/run.sh b/tests/tools/run.sh
+index 458c5b531741cb786275381418d6e08c12a48cc6..7237fb48c213179cf4d94f7ff88d3d8e471e5c80 100755
+--- a/tests/tools/run.sh
++++ b/tests/tools/run.sh
+@@ -28,7 +28,7 @@ fails=0
+ # the x86_64 shared cache payload stubs (--stubs) are linked against: this host's
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ pass() { echo "PASS $*"; }
+ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+diff --git a/tests/tools/stubdeps.sh b/tests/tools/stubdeps.sh
+index 4cc138d1c5ef9a2ac504d41cc32b0743ed20ed02..6b028cfdc1b9b96ed2ed0e3afbb64265eafb631f 100755
+--- a/tests/tools/stubdeps.sh
++++ b/tests/tools/stubdeps.sh
+@@ -32,7 +32,7 @@ fails=0
+ # the x86_64 shared cache payload stubs (--stubs) are linked against: this host's
+ X86=${X86_CACHE:-}
+ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
+-    [ -n "$X86" ] || { [ -f "$c/dyld_shared_cache_x86_64" ] && X86=$c; }
++    [ -n "$X86" ] || { { [ -f "$c/dyld_shared_cache_x86_64" ] || [ -f "$c/dyld_shared_cache_x86_64h" ]; } && X86=$c; }
+ done
+ pass() { echo "PASS $*"; }
+ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+diff --git a/tests/tools/test_hao_embed_entitlements.py b/tests/tools/test_hao_embed_entitlements.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..81a79e4ec53235d87b1680f63d4a7f61bf98f050
+--- /dev/null
++++ b/tests/tools/test_hao_embed_entitlements.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++"""The Xcode ad-hoc stub must not inherit Apple-restricted entitlements."""
++
++import importlib.machinery
++import importlib.util
++from pathlib import Path
++import sys
++
++TOOLS = Path(sys.argv[1]).resolve().parent if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "tools"
++sys.dont_write_bytecode = True
++loader = importlib.machinery.SourceFileLoader("hao_embed", str(TOOLS / "hao-embed"))
++spec = importlib.util.spec_from_loader(loader.name, loader)
++hao_embed = importlib.util.module_from_spec(spec)
++loader.exec_module(hao_embed)
++
++
++def test_public_entitlement_filter():
++    original = {
++        "application-identifier": "TEAM.com.apple.dt.Xcode",
++        "com.apple.private.system_installd.connection": True,
++        "com.apple.security.temporary-exception.files.absolute-path.read-only": ["/private/tmp/*"],
++        "com.apple.security.cs.allow-jit": True,
++        "com.apple.security.cs.disable-library-validation": True,
++        "com.apple.security.get-task-allow": True,
++    }
++    assert hao_embed.stub_entitlements(original, public_only_mode=True, keep_library_validation=True) == {
++        "com.apple.security.cs.allow-jit": True,
++        "com.apple.security.get-task-allow": True,
++    }
++
++
++if __name__ == "__main__":
++    test_public_entitlement_filter()
++    print("PASS: public entitlement filter removes Apple-private, identity, and temporary-exception entitlements")
+diff --git a/tests/tools/test_ifunit_match.py b/tests/tools/test_ifunit_match.py
+index 29a12b19d8d3fbec51c0cdb7c40285092df3f936..bf0aef157894f53d399504dd55764092a191f15d 100644
+--- a/tests/tools/test_ifunit_match.py
++++ b/tests/tools/test_ifunit_match.py
+@@ -60,6 +60,15 @@ class MatchTests(unittest.TestCase):
+         self.assertEqual(hao_ifunit.match(str(self.units), str(self.cache / 'dyld_shared_cache_x86_64'))[1],
+                          {LIB_UUID: '/usr/lib/libfixture.dylib'})
+ 
++    def test_x86_64h_cache_discovered_in_directory(self):
++        hcache = self.d / 'x86_64h-only'
++        hcache.mkdir()
++        cache_file(hcache / 'dyld_shared_cache_x86_64h', LIB_UUID, arch=b'x86_64h', cpu=0x01000007)
++        unit(self.units / LIB_UUID, LIB_UUID)
++        r = self.run_match(hcache)
++        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
++        self.assertIn(CACHE_UUID.upper(), r.stdout)
++
+     def test_unit_of_another_library(self):
+         other = 'f' * 32
+         unit(self.units / LIB_UUID, LIB_UUID)
+diff --git a/tests/xcode-fixtures/Demo/HaoStress.xcodeproj/xcshareddata/xcschemes/HaoStress.xcscheme b/tests/xcode-fixtures/Demo/HaoStress.xcodeproj/xcshareddata/xcschemes/HaoStress.xcscheme
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e6ab5cf57b96273748a4d145446dcef54f36d31
+--- /dev/null
++++ b/tests/xcode-fixtures/Demo/HaoStress.xcodeproj/xcshareddata/xcschemes/HaoStress.xcscheme
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<Scheme LastUpgradeVersion="2720" version="1.7">
++   <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
++      <BuildActionEntries>
++         <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
++            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="000000000000000000000006" BuildableName="HaoStress.app" BlueprintName="HaoStress" ReferencedContainer="container:HaoStress.xcodeproj"/>
++         </BuildActionEntry>
++      </BuildActionEntries>
++   </BuildAction>
++   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES"/>
++   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES"/>
++   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES"/>
++   <AnalyzeAction buildConfiguration="Debug"/>
++   <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
++</Scheme>
+diff --git a/tests/xcode-fixtures/Demo/InterfaceBuilderProbe.storyboard b/tests/xcode-fixtures/Demo/InterfaceBuilderProbe.storyboard
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e8c8cc6f064c32fa85d00327a895d6adeb1913b
+--- /dev/null
++++ b/tests/xcode-fixtures/Demo/InterfaceBuilderProbe.storyboard
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<document type="com.apple.InterfaceBuilder3.Cocoa.Storyboard.XIB" version="3.0" toolsVersion="23094" targetRuntime="MacOSX.Cocoa" useAutolayout="YES" initialViewController="probe-controller">
++    <scenes>
++        <scene sceneID="probe-scene">
++            <objects>
++                <viewController id="probe-controller" sceneMemberID="viewController">
++                    <view key="view" id="probe-view">
++                        <rect key="frame" x="0.0" y="0.0" width="480" height="320"/>
++                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
++                    </view>
++                </viewController>
++                <placeholder placeholderIdentifier="IBFirstResponder" id="probe-first-responder" sceneMemberID="firstResponder"/>
++            </objects>
++        </scene>
++    </scenes>
++</document>
+diff --git a/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/AccentColor.colorset/Contents.json b/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/AccentColor.colorset/Contents.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..646c9f92eca6f581e789f797c338360182140b65
+--- /dev/null
++++ b/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/AccentColor.colorset/Contents.json
+@@ -0,0 +1,20 @@
++{
++  "colors" : [
++    {
++      "color" : {
++        "color-space" : "srgb",
++        "components" : {
++          "alpha" : "1.000",
++          "blue" : "0.800",
++          "green" : "0.400",
++          "red" : "0.100"
++        }
++      },
++      "idiom" : "universal"
++    }
++  ],
++  "info" : {
++    "author" : "xcode",
++    "version" : 1
++  }
++}
+diff --git a/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/Contents.json b/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/Contents.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..73c00596a7fca3f3d4bdd64053b69d86745f9e10
+--- /dev/null
++++ b/tests/xcode-fixtures/InterfaceBuilderProbe/Assets.xcassets/Contents.json
+@@ -0,0 +1,6 @@
++{
++  "info" : {
++    "author" : "xcode",
++    "version" : 1
++  }
++}
+diff --git a/tests/xcode-fixtures/InterfaceBuilderProbe/InterfaceBuilderProbe.storyboard b/tests/xcode-fixtures/InterfaceBuilderProbe/InterfaceBuilderProbe.storyboard
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e8c8cc6f064c32fa85d00327a895d6adeb1913b
+--- /dev/null
++++ b/tests/xcode-fixtures/InterfaceBuilderProbe/InterfaceBuilderProbe.storyboard
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<document type="com.apple.InterfaceBuilder3.Cocoa.Storyboard.XIB" version="3.0" toolsVersion="23094" targetRuntime="MacOSX.Cocoa" useAutolayout="YES" initialViewController="probe-controller">
++    <scenes>
++        <scene sceneID="probe-scene">
++            <objects>
++                <viewController id="probe-controller" sceneMemberID="viewController">
++                    <view key="view" id="probe-view">
++                        <rect key="frame" x="0.0" y="0.0" width="480" height="320"/>
++                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
++                    </view>
++                </viewController>
++                <placeholder placeholderIdentifier="IBFirstResponder" id="probe-first-responder" sceneMemberID="firstResponder"/>
++            </objects>
++        </scene>
++    </scenes>
++</document>
+diff --git a/tests/xcode-fixtures/InterfaceBuilderProbe/MinimalIBProbe.xcodeproj/project.pbxproj b/tests/xcode-fixtures/InterfaceBuilderProbe/MinimalIBProbe.xcodeproj/project.pbxproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0fc47fc4bde30aebc70d0941627cbbcce4f9be9
+--- /dev/null
++++ b/tests/xcode-fixtures/InterfaceBuilderProbe/MinimalIBProbe.xcodeproj/project.pbxproj
+@@ -0,0 +1,23 @@
++// !$*UTF8*$!
++{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
++A00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2720;}; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; mainGroup = A00000000000000000000003; productRefGroup = A00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000005,);};
++A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000011,A00000000000000000000012,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
++A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000006,A00000000000000000000007,A00000000000000000000008,A00000000000000000000019,); sourceTree = "<group>";};
++A00000000000000000000004 = {isa = PBXGroup; children = (A00000000000000000000009,); name = Products; sourceTree = "<group>";};
++A00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000010; buildPhases = (A00000000000000000000013,A00000000000000000000014,); buildRules = (); dependencies = (); name = MinimalIBProbe; productName = MinimalIBProbe; productReference = A00000000000000000000009; productType = "com.apple.product-type.application";};
++A00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>";};
++A00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = InterfaceBuilderProbe.storyboard; sourceTree = "<group>";};
++A00000000000000000000008 = {isa = PBXGroup; children = (); name = Products; sourceTree = "<group>";};
++A00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MinimalIBProbe.app; sourceTree = BUILT_PRODUCTS_DIR;};
++A00000000000000000000015 = {isa = PBXBuildFile; fileRef = A00000000000000000000006;};
++A00000000000000000000016 = {isa = PBXBuildFile; fileRef = A00000000000000000000007;};
++A00000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000015,); runOnlyForDeploymentPostprocessing = 0;};
++A00000000000000000000014 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000016,A00000000000000000000020,); runOnlyForDeploymentPostprocessing = 0;};
++A00000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000017,A00000000000000000000018,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
++A00000000000000000000011 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0;};};
++A00000000000000000000012 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0;};};
++A00000000000000000000017 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {CODE_SIGNING_ALLOWED = NO; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.hao.MinimalIBProbe; PRODUCT_NAME = "$(TARGET_NAME)"; OTHER_LDFLAGS = "-framework AppKit"; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0;};};
++A00000000000000000000018 = {isa = XCBuildConfiguration; name = Release; buildSettings = {CODE_SIGNING_ALLOWED = NO; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.hao.MinimalIBProbe; PRODUCT_NAME = "$(TARGET_NAME)"; OTHER_LDFLAGS = "-framework AppKit"; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0;};};
++A00000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
++A00000000000000000000020 = {isa = PBXBuildFile; fileRef = A00000000000000000000019;};
++}; rootObject = A00000000000000000000001; }
+diff --git a/tests/xcode-fixtures/InterfaceBuilderProbe/main.m b/tests/xcode-fixtures/InterfaceBuilderProbe/main.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe714ab6a223c3d0ac746d53f06aea558eeec6cc
+--- /dev/null
++++ b/tests/xcode-fixtures/InterfaceBuilderProbe/main.m
+@@ -0,0 +1,2 @@
++#import <Cocoa/Cocoa.h>
++int main(int argc, const char *argv[]) { @autoreleasepool { return NSApplicationMain(argc, argv); } }
 diff --git a/tools/hao-embed b/tools/hao-embed
-index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8d4268618 100755
+index 5f682f7cc605897c010cb623561a8318f3eccd98..a05e49f14c957c41f703d24927007e62feaa3e79 100755
 --- a/tools/hao-embed
 +++ b/tools/hao-embed
-@@ -9,8 +9,8 @@ the kernel selects it, so the process keeps the program's path, name and
+@@ -2,15 +2,15 @@
+ """hao-embed: give arm64/arm64e-only Mach-O executables an x86_64 slice.
+ 
+ The new slice is hao-stub signed ad hoc with the program's own signing
+-identifier and entitlements (plus the JIT entitlements hao needs), with the
++identifier and selected entitlements (plus the JIT entitlements hao needs), with the
+ hardened runtime when the program is a platform or hardened-runtime binary
+ (dyld then ignores DYLD_* variables for the stub, as for the program). On Intel
+ the kernel selects it, so the process keeps the program's path, name and
  code identity; the stub runs the file's own arm64e slice through libhao.
  The original slices are copied byte for byte (tools/hao_fat.py).
  
@@ -1027,6 +3542,15 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
  --cryptex NAME=DIR: ROOT is the IPSW's system image alone and the cryptex NAME (OS, App) is its own image mounted
  at DIR. Everything under ROOT/System/Volumes/Preboot/Cryptexes/NAME, where the installed system mounts it, is read
  from DIR, and every path recorded is the one a ROOT with the cryptex in place gives (tools/hao_root.py), so the
+@@ -56,7 +67,7 @@ dyld has initialised when libSystem starts (libsecinit sets up the app
+ sandbox then, and grants launchservicesd only if CoreFoundation is among
+ them) are the native program's. A dependency loads natively when, as
+ src/runtime.c binds it, it is an install name of the target's x86_64 shared
+-cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64;
++cache (--x86-cache DIR: the directory of its dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h;
+ default with --stubs the one under --root, else this host's) or a file under
+ ROOT with an x86_64 slice; an @rpath one resolves through the program's LC_RPATHs (which
+ every stub carries). Not linked: arm64-only libraries (guest images), missing ones,
 @@ -64,7 +75,7 @@ lazy loads, and a fat file the program calls with C++ names (the runtime may
  run it as guest code, src/runtime.c guest_cxx_library). Nor is a file outside
  protected storage (the sealed system volume less its firmlinks, the
@@ -1036,7 +3560,20 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
  and what dyld loads at launch runs its initializers before hao sets
  CS_REQUIRE_LV, so a bundle's or /Library's x86_64 library would run unchecked
  in the program's process. hao's binder loads it with the program's image,
-@@ -322,20 +333,25 @@ def identity(path):
+@@ -143,6 +154,12 @@ compares the slots against the same file, not the manifest.
+ A symlink is refused (embed the file it names).
+ --host-test keeps only public entitlements and adds an rpath to that build
+ directory, so a stub run on the development host finds its libhao.dylib.
++--public-entitlements-only keeps that public entitlement set without adding
++the development build rpath. Use this for Xcode's ad-hoc signed Intel stubs:
++Apple-private entitlements and application-identifier are restricted to
++Apple-authorized signatures and make AMFI kill the executable before Hao can
++start. Xcode-only capabilities backed by those entitlements may consequently
++be unavailable; they cannot safely be copied onto an ad-hoc signature.
+ 
+ Files that are not LC_MAIN executables are skipped, and so is a PROGRAM
+ whose real path was already given (a repeated path or a symlink alias).
+@@ -322,27 +339,48 @@ def identity(path):
      for line in (r.stderr + r.stdout).splitlines():
          if line.startswith("Identifier="):
              ident = line.split("=", 1)[1].strip()
@@ -1075,7 +3612,33 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      return ident or os.path.basename(path), ents
  
  
-@@ -539,7 +555,7 @@ HAO_LIBS = ("@rpath/libhao.dylib", "@rpath/libhao_identity.dylib")
+ def public_only(ents):
+-    """Host testing: an enforcing AMFI kills ad hoc code claiming restricted
+-    entitlements, so keep only the public com.apple.security.* set."""
+-    return {k: v for k, v in ents.items() if k.startswith("com.apple.security.") and ".private." not in k}
++    """An enforcing AMFI rejects ad-hoc code claiming restricted entitlements.
++    Keep the transferable public com.apple.security.* set, but exclude the
++    temporary-exception namespace as well as private keys. Temporary
++    exceptions are Apple-authorized compatibility grants even though their
++    names do not contain ``.private.``."""
++    return {
++        k: v for k, v in ents.items()
++        if k.startswith("com.apple.security.")
++        and ".private." not in k
++        and not k.startswith("com.apple.security.temporary-exception.")
++    }
++
++
++def stub_entitlements(ents, *, public_only_mode=False, keep_library_validation=False):
++    """Apply the entitlement policy before adding Hao's own runtime grants."""
++    result = public_only(ents) if public_only_mode else dict(ents)
++    if keep_library_validation:
++        result.pop("com.apple.security.cs.disable-library-validation", None)
++    return result
+ 
+ 
+ def carried(seg, sect, initprot, flags):
+@@ -539,7 +577,7 @@ HAO_LIBS = ("@rpath/libhao.dylib", "@rpath/libhao_identity.dylib")
  HAO_LIB_DIR = "/usr/lib/hao"
  
  
@@ -1084,7 +3647,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      """Give the relinked (unsigned) stub at PATH the arm slice ARM's load-time
      identity by tools/stub_identity_gate.py's RULES: the copied commands
      (LC_BUILD_VERSION whole, with its tools; LC_SOURCE_VERSION; the
-@@ -565,7 +581,18 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
+@@ -565,7 +603,18 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
      if stub_rpaths != list(own_rpaths):
          raise RuntimeError(f"the relinked stub's rpaths {stub_rpaths} are not hao-stub's {list(own_rpaths)}")
      extra = [b for b in of(arm_cmds, LC_RPATH) if identity_rules.lc_str(b) not in stub_rpaths]
@@ -1104,7 +3667,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      arm_libsystem = [(cur, compat) for kind, name, cur, compat in dylib_commands(arm) if name == LIBSYSTEM]
      out, inserted = [], False
      last_rpath = max([k for k, (c, _) in enumerate(stub_cmds) if c == LC_RPATH], default=None)
-@@ -585,8 +612,9 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
+@@ -585,8 +634,9 @@ def apply_identity(path, arm, own_rpaths, absolute_hao=False):
              b = bytearray(b)
              b[16:24] = arm_main[0][16:24]
              b = bytes(b)
@@ -1116,7 +3679,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
              name += bytes(-(24 + len(name)) % 8)
              b = struct.pack("<IIIIII", cmd, 24 + len(name), 24, *struct.unpack_from("<III", b, 12)) + name
          elif cmd in (0xC, 0x80000018) and arm_libsystem and identity_rules.lc_str(b) == LIBSYSTEM:
-@@ -626,7 +654,7 @@ HOST_X86_CACHES = ("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyl
+@@ -626,7 +676,7 @@ HOST_X86_CACHES = ("/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyl
                     "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld", "/System/Library/dyld")
  ROOT_X86_CACHES = ("System/Library/dyld", "System/Cryptexes/OS/System/Library/dyld",
                     "System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld")
@@ -1125,7 +3688,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
  LIBCXX = "/usr/lib/libc++.1.dylib"
  CF_PATH = "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
  
-@@ -665,8 +693,13 @@ class X86Libraries:
+@@ -665,8 +715,13 @@ class X86Libraries:
          self.bc = hao_macho
          self.root = os.path.abspath(root)
          self.tree = hao_root.Root(root, cryptexes)   # paths under ROOT are paths in the tree; tree.host reads them
@@ -1141,7 +3704,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
          self.ids = self.cache.ids()
          self.uuid = self.cache.uuid
          self._disk = {}
-@@ -1079,7 +1112,8 @@ def fill_skeleton(sections, key, out):
+@@ -1079,7 +1134,8 @@ def fill_skeleton(sections, key, out):
      return out
  
  
@@ -1151,7 +3714,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      """hao-stub linked again with the program's carried sections (unsigned),
      from BUILD/front/stub.o at that object's own deployment target, with the
      rpaths STUB (the Makefile's hao-stub) was linked with; LINKS (native_deps)
-@@ -1125,7 +1159,11 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
+@@ -1125,7 +1181,11 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
      if uuid_of is not None:
          set_uuid(out, stub_uuid(uuid_of, open(out, "rb").read()))
      if arm is not None:
@@ -1164,7 +3727,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      return out
  
  
-@@ -1165,10 +1203,24 @@ INFO_SECTION = ("__TEXT", "__info_plist")
+@@ -1165,10 +1225,24 @@ INFO_SECTION = ("__TEXT", "__info_plist")
  
  
  def bundle_contents(path):
@@ -1190,17 +3753,17 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      return None
  
  
-@@ -1292,7 +1344,8 @@ def mapped_main_payload(arm):
+@@ -1292,7 +1366,8 @@ def mapped_main_payload(arm):
      return mapped
  
  
 -def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None, self_contained=False, arm_app_member=None):
 +def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None, self_contained=False, arm_app_member=None,
-+                bundle_runtime=None, keep_library_validation=False):
++                bundle_runtime=None, keep_library_validation=False, public_entitlements_only=False):
      """Sign a copy of the stub as SRC's identity; returns (path, identifier,
      entitlement keys, bound, deps, constraints) with bound from bound_data (the
      slots set), deps (links, skipped) from native_deps and constraints
-@@ -1328,14 +1381,22 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
+@@ -1328,14 +1403,26 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
          if arm_app_member:
              links = [link for link in links if link[1] in x86.ids and link[1].startswith("/")]
          stub = relink_stub(sections, work, os.path.dirname(os.path.abspath(stub)), stub, host_test,
@@ -1210,7 +3773,12 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      elif sections or host_test:
          stub = relink_stub(sections, work, os.path.dirname(os.path.abspath(stub)), stub, host_test)
      ident, ents = identity(src)
-     ents = public_only(ents) if host_test else dict(ents)
+-    ents = public_only(ents) if host_test else dict(ents)
++    ents = stub_entitlements(
++        ents,
++        public_only_mode=(host_test or public_entitlements_only),
++        keep_library_validation=keep_library_validation,
++    )
      if data is not None and hao_codesig.library_validated(hao_codesig.info(arm_slice(data) or b"")):
          ents.pop(hao_codesig.DYLD_ENV, None)   # a library-validated program's stub honours no DYLD_* variable
 -    ents.update(JIT_ENTITLEMENTS)
@@ -1225,7 +3793,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      entfile = os.path.join(work, "ents.plist")
      with open(entfile, "wb") as f:
          plistlib.dump(ents, f)
-@@ -1396,14 +1457,16 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
+@@ -1396,14 +1483,16 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
  
  
  def x86_cache_dir(a):
@@ -1245,16 +3813,18 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
               ("" if a.x86_cache else " (give --x86-cache DIR: the release's RosettaOS or OS cryptex dyld directory)"))
  
  
-@@ -1499,6 +1562,8 @@ def main():
+@@ -1499,6 +1588,10 @@ def main():
      ap.add_argument("--host-test", action="store_true",
                      help="keep only public entitlements and add an rpath to the stub's build directory "
                           "(for running on an AMFI-enforcing development host)")
++    ap.add_argument("--public-entitlements-only", action="store_true",
++                    help="drop Apple-private and identity entitlements that AMFI rejects on ad-hoc Xcode stubs")
 +    ap.add_argument("--bundle-runtime", metavar="RELATIVE_DIR",
 +                    help="load Hao from a runtime directory relative to each executable, not /usr/lib/hao")
      ap.add_argument("--self-contained", action="store_true",
                      help="map the signed main program in a read-only, non-executable segment of its local stub")
      ap.add_argument("--arm-app-member", metavar="INSTALLED_EXECUTABLE",
-@@ -1506,6 +1571,8 @@ def main():
+@@ -1506,6 +1599,8 @@ def main():
                           "and bind the native launcher to its canonical installed member path")
      ap.add_argument("--translate", action="store_true",
                      help="also give universal programs the stub, in place of their own x86_64 slices")
@@ -1263,7 +3833,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      if len(sys.argv) == 3 and sys.argv[1] == "--scan":
          print("\n".join(scan(hao_root.Root(sys.argv[2]))))
          return 0
-@@ -1526,8 +1593,8 @@ def main():
+@@ -1526,8 +1621,8 @@ def main():
      ap.add_argument("--allow-dropped-constraints", metavar="FILE",
                      help="constraints codesign cannot carry that may be left out: one per line, PATH (relative "
                           "to --root, or as given) SLOT CDHASH (the arm slice's) SHA256 (the constraint blob's)")
@@ -1274,7 +3844,7 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
                           "the one under --root; otherwise this host's)")
      sk = ap.add_mutually_exclusive_group()
      sk.add_argument("--save-skeletons", metavar="DIR",
-@@ -1536,6 +1603,10 @@ def main():
+@@ -1536,6 +1631,10 @@ def main():
                      help="fill the skeletons in DIR from each program instead of running ld")
      ap.add_argument("programs", nargs="*")
      a = ap.parse_args()
@@ -1285,17 +3855,18 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
      try:
          SKELETONS["save"], SKELETONS["use"] = OutDir(a.save_skeletons) if a.save_skeletons else None, a.skeletons
      except (OSError, RuntimeError) as e:
-@@ -1619,7 +1690,8 @@ def main():
+@@ -1619,7 +1718,9 @@ def main():
                  rel = tree.relpath(p) if a.root else None
                  may_drop = set().union(*(drop_ok.get(k, set()) for k in {p, real, rel}))
                  stub, ident, keys, bound, (links, skipped), (carried, dropped) = signed_stub(
 -                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.self_contained, a.arm_app_member)
 +                    src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.self_contained,
-+                    a.arm_app_member, a.bundle_runtime, a.keep_library_validation)
++                    a.arm_app_member, a.bundle_runtime, a.keep_library_validation,
++                    a.public_entitlements_only)
                  stub_bytes = open(stub, "rb").read()
                  merged = hao_fat.combine(data, stub_bytes, drop_x86_64=translate)
                  if a.stubs:
-@@ -1660,6 +1732,12 @@ def main():
+@@ -1660,6 +1761,12 @@ def main():
                          dst = os.path.join(a.out, os.path.basename(p))
                      else:
                          dst = a.out
@@ -1308,3 +3879,227 @@ index 5f682f7cc605897c010cb623561a8318f3eccd98..fce8b570ccfc1b35e381c1a01c754fb8
                      write_like(dst, merged, p, in_place=a.in_place, target=target)
                  print(f"{'translated' if translate else 'ok'}\t{p}\t{ident}\tlinks {len(links)}" +
                        (f" (not {len(skipped)})" if skipped else "") +
+diff --git a/tools/hao-image-payload b/tools/hao-image-payload
+index b6906de09cf9a500a393c960cea7a63bb7151c42..739784cc301ffd0cc050654552ee4780364be310 100755
+--- a/tools/hao-image-payload
++++ b/tools/hao-image-payload
+@@ -65,7 +65,7 @@
+ #   on a 27.x ROOT, where PID 1 needs the fix, and with --require-dyld-fix in
+ #   any mode (the build then needs "fixed" or "not affected"); otherwise a
+ #   warning.
+-#   --x86-cache names the directory of the release's dyld_shared_cache_x86_64 (RosettaOS, or the
++#   --x86-cache names the directory of the release's dyld_shared_cache_x86_64 or _x86_64h (RosettaOS, or the
+ #   OS cryptex): every stub links the program's dependencies that load natively (that cache's
+ #   install names, or files under ROOT with an x86_64 slice; tools/hao-embed), so the images
+ #   present at launch are the native program's. Default: the cache under ROOT;
+@@ -299,9 +299,13 @@ if [ -n "$UNITS" ]; then
+     # build's (or the _x86_64h cache's) library is never used
+     UCACHE=$X86C
+     for d in System/Library/dyld System/Cryptexes/OS/System/Library/dyld System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld; do
+-        [ -n "$UCACHE" ] || { [ -f "$ROOT/$d/dyld_shared_cache_x86_64" ] && UCACHE=$ROOT/$d; }
++        [ -n "$UCACHE" ] || {
++            if [ -f "$ROOT/$d/dyld_shared_cache_x86_64" ] || [ -f "$ROOT/$d/dyld_shared_cache_x86_64h" ]; then
++                UCACHE=$ROOT/$d
++            fi
++        }
+     done
+-    [ -n "$UCACHE" ] || { echo "hao-image-payload: --units: no dyld_shared_cache_x86_64 under ROOT to check the units against (give --x86-cache)" >&2; exit 1; }
++    [ -n "$UCACHE" ] || { echo "hao-image-payload: --units: no x86_64 or x86_64h dyld cache under ROOT to check the units against (give --x86-cache)" >&2; exit 1; }
+     if ! python3 -I "$H/tools/hao_ifunit.py" match "$OUT/root/usr/lib/hao/if" "$UCACHE" > "$OUT/units-match.txt"; then
+         head -20 "$OUT/units-match.txt" >&2
+         echo "hao-image-payload: interface units that name no library of $UCACHE (see $OUT/units-match.txt)" >&2
+diff --git a/tools/hao-install.py b/tools/hao-install.py
+index 535e855cf3b345d4032dffe1067de015c9565157..6b00dc22e9e999f34e3a331863c3b04743136df8 100644
+--- a/tools/hao-install.py
++++ b/tools/hao-install.py
+@@ -1103,10 +1103,11 @@ def system_identity(system, x86=None):
+     build = os_build(system)
+     dirs = [x86] if x86 else [os.path.join(system, d) for d in CACHE_DIRS]
+     for d in dirs:
+-        f = os.path.join(d, "dyld_shared_cache_x86_64")
+-        if os.path.isfile(f):
+-            return build, x86_cache_uuid(f)
+-    raise Unsafe("no dyld_shared_cache_x86_64 in %s; name its directory with --x86-cache" % ", ".join(dirs))
++        for name in ("dyld_shared_cache_x86_64", "dyld_shared_cache_x86_64h"):
++            f = os.path.join(d, name)
++            if os.path.isfile(f):
++                return build, x86_cache_uuid(f)
++    raise Unsafe("no x86_64 or x86_64h dyld shared cache in %s; name its directory with --x86-cache" % ", ".join(dirs))
+ 
+ 
+ def read_record(system):
+diff --git a/tools/hao-runtime-on-mac b/tools/hao-runtime-on-mac
+index 18810dc7b669b5774a230654f09eccc555e06dd0..fb46c86224708065c42257a73c559c5bf2549b04 100755
+--- a/tools/hao-runtime-on-mac
++++ b/tools/hao-runtime-on-mac
+@@ -188,7 +188,7 @@ rewritten. With --system DIR the install goes into DIR. Without it, on the runni
+ protection must be off (csrutil authenticated-root disable, from Recovery); the booted system volume is mounted
+ writable at a private mount point, updated, and blessed as a new boot snapshot; one reboot is needed. --dry-run
+ writes nothing: it prints the changes and the commands it would run. --x86-cache names the directory of the
+-dyld_shared_cache_x86_64 to identify (default: the system's). --booted DIR reads the running system from DIR
++dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h to identify (default: the system's). --booted DIR reads the running system from DIR
+ instead of / (tests)."""
+ 
+ LIVE_CACHES = ('System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld', 'System/Cryptexes/OS/System/Library/dyld',
+@@ -239,10 +239,11 @@ def installed_identity(inst, system, booted, x86):
+         raise Refused('cannot read the installed os_build (System/Library/CoreServices/SystemVersion.plist: %s)' % e)
+     dirs = [x86] if x86 else [os.path.join(booted, d) for d in LIVE_CACHES]
+     for d in dirs:
+-        f = os.path.join(d, 'dyld_shared_cache_x86_64')
+-        if os.path.isfile(f):
+-            return build, cache_uuid(f)
+-    raise Refused('no dyld_shared_cache_x86_64 found to identify the installed cache (%s); name it with --x86-cache DIR'
++        for name in ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h'):
++            f = os.path.join(d, name)
++            if os.path.isfile(f):
++                return build, cache_uuid(f)
++    raise Refused('no x86_64 or x86_64h dyld shared cache found to identify the installed cache (%s); name it with --x86-cache DIR'
+                   % ', '.join(dirs))
+ 
+ 
+diff --git a/tools/hao_catalog_gate.py b/tools/hao_catalog_gate.py
+index aa74a8b0455c6709d40709c154a63fc50e4ded92..ffd7233b0e37b4b9ca07be60ca20d05e48bb0aa6 100644
+--- a/tools/hao_catalog_gate.py
++++ b/tools/hao_catalog_gate.py
+@@ -4,8 +4,8 @@
+ The checks an x86_64 shared cache with prespecialized Swift metadata (a
+ libswiftPrespecialized catalog) must pass before hao runs on it
+ (docs/swift-metadata.md, "Requirements a cache with prespecialized metadata
+-must meet"). CACHE is the main dyld_shared_cache_x86_64 file or its
+-directory; subcaches are read next to it.
++must meet"). CACHE is the main dyld_shared_cache_x86_64 or
++dyld_shared_cache_x86_64h file or its directory; subcaches are read next to it.
+ 
+ 1. Optional witnesses (fails closed). Every prespecialized Optional in the
+    catalog must use libswiftCore's generic Optional value witnesses, the ones
+@@ -62,7 +62,7 @@ sys.path.insert(0, HERE)
+ 
+ PRESPECIALIZED = '/usr/lib/libswiftPrespecialized.dylib'
+ SWIFTCORE = '/usr/lib/swift/libswiftCore.dylib'
+-X86_CACHE_FILE = 'dyld_shared_cache_x86_64'
++X86_CACHE_FILES = ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h')
+ OPTIONAL_SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13)
+ KIND_STRUCT, KIND_ENUM, KIND_OPTIONAL = 0x200, 0x201, 0x202
+ KIND_NAMES = {0x200: 'struct', 0x201: 'enum', 0x202: 'optional', 0x300: 'foreign-class', 0x301: 'opaque',
+@@ -141,7 +141,10 @@ class View:
+ def open_cache(path):
+     """View of the x86_64 shared cache at PATH (file or directory)"""
+     import hao_macho
+-    if os.path.isdir(path): path = os.path.join(path, X86_CACHE_FILE)
++    if os.path.isdir(path):
++        path = next((os.path.join(path, name) for name in X86_CACHE_FILES
++                     if os.path.isfile(os.path.join(path, name))),
++                    os.path.join(path, X86_CACHE_FILES[0]))
+     try:
+         c = hao_macho.Cache(path)
+     except (OSError, ValueError) as e:
+diff --git a/tools/hao_ifunit.py b/tools/hao_ifunit.py
+index c79a961735bbbd4c9feeeee7e839d5224eda6640..21ea94e12d2d5ec2519ae609c18c31053fdd1781 100755
+--- a/tools/hao_ifunit.py
++++ b/tools/hao_ifunit.py
+@@ -13,14 +13,15 @@ both enforce the same rules.
+   hao_ifunit.py match UNITDIR CACHE  each unit in UNITDIR (the files named by 32 hex digits, as
+                                     installed in /usr/lib/hao/if) against the images of the x86_64
+                                     shared cache CACHE (the file, or its directory's
+-                                    dyld_shared_cache_x86_64; refused unless it is an x86_64 cache,
++                                    dyld_shared_cache_x86_64 or dyld_shared_cache_x86_64h; refused unless it is an x86_64 cache,
+                                     and only x86_64 images count); exit 1 if a unit names no image
+                                     of it or is not valid under its name
+ 
+ A unit is used only for a loaded library with its UUID, so a unit that names no image of the
+ cache the target loads is never used, and that library's calls go unbound by it. The UUIDs differ
+ between releases and between dyld_shared_cache_x86_64 and _x86_64h (Haswell and later), whose
+-libraries are built separately.
++libraries are built separately. Either cache flavor can be discovered; units remain bound to the
++exact image UUIDs and are never interchangeable across caches.
+ 
+ RECORDS.tsv, one exported symbol per line ('#' comments; '-' for an empty field):
+   name     Mach-O symbol name with its leading '_'
+@@ -296,14 +297,19 @@ def read(data, want_uuid=None, *, allow_legacy_code=False):
+     return uuid.hex(), out
+ 
+ 
+-X86_CACHE_FILE = 'dyld_shared_cache_x86_64'
++X86_CACHE_FILES = ('dyld_shared_cache_x86_64', 'dyld_shared_cache_x86_64h')
+ 
+ 
+ def match(unitdir, cache):
+     """(cache uuid, {unit name: install path}, [(unit name, why)]) for the units in UNITDIR
+     against the images of the x86_64 shared cache CACHE (file or directory)"""
+     import hao_macho
+-    path = os.path.join(cache, X86_CACHE_FILE) if os.path.isdir(cache) else cache
++    if os.path.isdir(cache):
++        path = next((os.path.join(cache, name) for name in X86_CACHE_FILES
++                     if os.path.isfile(os.path.join(cache, name))),
++                    os.path.join(cache, X86_CACHE_FILES[0]))
++    else:
++        path = cache
+     try:
+         c = hao_macho.Cache(path)
+     except (OSError, ValueError) as e:
+diff --git a/tools/timeout b/tools/timeout
+new file mode 100755
+index 0000000000000000000000000000000000000000..f322251a4ba5da2959d8502190b78d5cc1b322f9
+--- /dev/null
++++ b/tools/timeout
+@@ -0,0 +1,3 @@
++#!/bin/sh
++set -eu
++exec python3 "$(dirname "$0")/timeout.py" "$@"
+diff --git a/tools/timeout.py b/tools/timeout.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e234e4588cea6c63d14fb31c5bb5e871bdaa772
+--- /dev/null
++++ b/tools/timeout.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++"""Small standard-library timeout wrapper for macOS test targets.
++
++Supports ``timeout [-s SIGNAL] SECONDS COMMAND [ARGS...]``. The child runs in
++its own process group so a timeout cannot leave compiler/test subprocesses
++behind.
++"""
++
++from __future__ import annotations
++
++import os
++import signal
++import subprocess
++import sys
++
++
++def main(argv: list[str]) -> int:
++    if argv and argv[0] == "-s":
++        if len(argv) < 4:
++            print("usage: timeout.py [-s SIGNAL] SECONDS COMMAND [ARGS...]", file=sys.stderr)
++            return 125
++        signal_name, duration, command = argv[1], argv[2], argv[3:]
++    else:
++        if len(argv) < 2:
++            print("usage: timeout.py [-s SIGNAL] SECONDS COMMAND [ARGS...]", file=sys.stderr)
++            return 125
++        signal_name, duration, command = "TERM", argv[0], argv[1:]
++    try:
++        sig = getattr(signal, "SIG" + signal_name.upper())
++        seconds = float(duration)
++    except (AttributeError, ValueError):
++        print("timeout.py: invalid signal or duration", file=sys.stderr)
++        return 125
++    try:
++        process = subprocess.Popen(command, start_new_session=True)
++    except OSError as error:
++        print(f"timeout.py: cannot start {command[0]}: {error}", file=sys.stderr)
++        return 127
++    try:
++        return process.wait(timeout=seconds)
++    except subprocess.TimeoutExpired:
++        try:
++            os.killpg(process.pid, sig)
++        except ProcessLookupError:
++            pass
++        process.wait()
++        return 124
++
++
++if __name__ == "__main__":
++    raise SystemExit(main(sys.argv[1:]))

@@ -778,6 +778,17 @@ void hao_swift_call_value(const void *type, void *value, uint64_t bytes, bool to
     }
 }
 
+/* A mapped indirect result is written by native Swift into a guest-provided
+ * result buffer. Its size must come from the resolved native metadata; never
+ * infer it from the one pointer carried in x8/rax. Keep this boundary small:
+ * callers may only ask us to convert ordinary fixed-size values. */
+uint64_t hao_swift_call_value_size(const void *type)
+{
+    if (!type) return 0;
+    uint64_t size = vwt(type)->size;
+    return size && size <= (1u << 20) ? size : 0;
+}
+
 /* Under HAO_BRIDGE_CHECK, the pass classes by which a certified value of
  * TYPE goes on with parts as found, once per (type, class) in a process. */
 static void pass_note(const void *type, unsigned passes)
@@ -2429,7 +2440,29 @@ bool hao_swift_dyncast_before(hao_cpu *c, uint64_t native, hao_dyncast_call *k)
     k->copy = NULL;
     k->dest = c->x[0];
     k->target = (const void *)(uintptr_t)c->x[3];
+    k->force_failure = false;
     hao_crit_enter();   /* the walk and its copy allocate */
+    int target_state = witness_state(k->target);
+    if (target_state == WITNESS_UNPROVEN || target_state == WITNESS_UNCERTIFIABLE || target_state == WITNESS_INVALID) {
+        /* A native cast would publish its x86 value into guest storage. If
+         * Hao cannot prove the target's active representation, report a
+         * failed cast without calling through and exposing malformed bytes
+         * to guest code. Failure leaves the source untouched, matching a
+         * non-consuming conditional cast. */
+        const char *reason = target_state == WITNESS_UNPROVEN ?
+            "dynamic cast target has unresolved active representation" :
+            "dynamic cast target representation cannot be certified";
+        if (target_state == WITNESS_UNPROVEN)
+            decline(k->target,reason,NULL,NULL,k->target,c->x[30],0);
+        else {
+            hao_diag_prefix(HAO_DIAG);
+            fprintf(HAO_DIAG,"hao: refusing Swift dynamic cast to uncertifiable target metadata=%p state=%d\n",
+                    k->target,target_state);
+        }
+        k->force_failure = true;
+        hao_crit_leave();
+        return true;
+    }
     void *copy = hao_swift_borrow_to_native((const void *)(uintptr_t)c->x[2],(const void *)(uintptr_t)c->x[1]);
     hao_crit_leave();
     if (copy) { k->copy = copy; c->x[1] = (uint64_t)(uintptr_t)copy; }

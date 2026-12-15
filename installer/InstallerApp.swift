@@ -1,6 +1,30 @@
 import AppKit
 import SwiftUI
 import Security
+import CryptoKit
+
+private func runtimeManifestMatches(_ manifest: [String: Any], baseline: [String: Any], digest: String) -> Bool {
+    guard manifest["release_eligible"] as? Bool == true,
+          manifest["compatible_with_host_cache"] as? Bool != false,
+          ((manifest["artifact"] as? [String: Any])?["sha256"] as? String)?.lowercased() == digest.lowercased()
+    else { return false }
+    let validation = (manifest["abi_tables"] as? [String: Any])?["host_cache_validation"] as? String
+    if validation != "passed" {
+        guard validation == "legacy-unverified",
+              let approved = (baseline["legacy_tested_runtime"] as? [String: Any])?["libhao_sha256"] as? String,
+              (manifest["legacy_tested_runtime"] as? [String: Any])?["libhao_sha256"] as? String == approved,
+              (manifest["files_sha256"] as? [String: String])?["lib/libhao.dylib"] == approved
+        else { return false }
+    } else if manifest["compatible_with_host_cache"] as? Bool != true {
+        return false
+    }
+    for group in ["target", "xcode", "cache", "guest_cache"] {
+        guard let actual = manifest[group] as? NSDictionary,
+              let expected = baseline[group] as? NSDictionary,
+              actual.isEqual(expected) else { return false }
+    }
+    return true
+}
 
 private func launchTerminalCommand(_ contents: String) throws {
     let commandURL = FileManager.default.temporaryDirectory
@@ -436,7 +460,11 @@ final class InstallerModel: ObservableObject {
                 let currentManifest = (try? Data(contentsOf: manifestURL))
                     .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let currentDigest = (currentManifest?["artifact"] as? [String: Any])?["sha256"] as? String
-                var candidates: [RuntimeUpdate] = []
+                guard let baseline = currentManifest else {
+                    runtimeUpdateStatus = "The selected runtime manifest cannot be read."
+                    return
+                }
+                var candidates: [(update: RuntimeUpdate, manifestURL: URL, manifestDigest: String)] = []
                 for release in releases {
                     guard release["draft"] as? Bool != true,
                           release["prerelease"] as? Bool == true,
@@ -453,17 +481,46 @@ final class InstallerModel: ObservableObject {
                               let range = assetDigest.range(of: #"^sha256:([a-f0-9]{64})$"#, options: .regularExpression) else { continue }
                         guard let assetID = asset["id"] as? Int64 else { continue }
                         let digest = String(assetDigest[range].dropFirst("sha256:".count))
-                        candidates.append(RuntimeUpdate(tag: tag, filename: name, downloadURL: url,
+                        guard let sidecar = assets.first(where: { $0["name"] as? String == name + ".manifest.json" }),
+                              let sidecarURLString = sidecar["browser_download_url"] as? String,
+                              sidecarURLString == url + ".manifest.json",
+                              let sidecarURL = URL(string: sidecarURLString),
+                              let sidecarDigest = sidecar["digest"] as? String,
+                              sidecarDigest.range(of: #"^sha256:[a-f0-9]{64}$"#, options: .regularExpression) != nil
+                        else { continue }
+                        let update = RuntimeUpdate(tag: tag, filename: name, downloadURL: url,
                                                         sha256: digest,
                                                         updatedAt: asset["updated_at"] as? String ?? asset["created_at"] as? String ?? release["published_at"] as? String ?? "",
-                                                        assetID: assetID))
+                                                        assetID: assetID)
+                        candidates.append((update, sidecarURL, String(sidecarDigest.dropFirst("sha256:".count))))
                     }
                 }
-                guard let newest = candidates.max(by: {
-                    $0.updatedAt == $1.updatedAt ? $0.assetID < $1.assetID : $0.updatedAt < $1.updatedAt
-                }) else {
+                candidates.sort {
+                    $0.update.updatedAt == $1.update.updatedAt
+                        ? $0.update.assetID > $1.update.assetID : $0.update.updatedAt > $1.update.updatedAt
+                }
+                var newestCompatible: RuntimeUpdate?
+                for candidate in candidates {
+                    // The pinned legacy runtime needs no migration. New assets
+                    // must advertise a validated, matching ABI before the UI
+                    // offers them for installation.
+                    if candidate.update.sha256 == currentDigest {
+                        newestCompatible = candidate.update
+                        break
+                    }
+                    guard let (manifestData, manifestResponse) = try? await URLSession.shared.data(from: candidate.manifestURL),
+                          (manifestResponse as? HTTPURLResponse)?.statusCode == 200,
+                          manifestData.count <= 4 * 1024 * 1024,
+                          SHA256.hash(data: manifestData).map({ String(format: "%02x", $0) }).joined() == candidate.manifestDigest,
+                          let manifest = (try? JSONSerialization.jsonObject(with: manifestData)) as? [String: Any],
+                          runtimeManifestMatches(manifest, baseline: baseline, digest: candidate.update.sha256)
+                    else { continue }
+                    newestCompatible = candidate.update
+                    break
+                }
+                guard let newest = newestCompatible else {
                     availableRuntimeUpdate = nil
-                    runtimeUpdateStatus = "No compatible GitHub Hao runtime prerelease was found."
+                    runtimeUpdateStatus = "No validated compatible GitHub Hao runtime prerelease was found."
                     return
                 }
                 guard newest.sha256 != currentDigest else {
@@ -1242,12 +1299,12 @@ struct InstallerView: View {
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .disabled(model.running)
 
-                Button("Translate ARM-only Xcode libraries") {
+                Button("Translate / cache ARM-only libraries") {
                     model.startNullMothTranslation()
                 }
                 .frame(maxWidth: .infinity, minHeight: 38)
                 .disabled(model.running)
-                .help("Prepare resumable NullMoth providers for ARM-only dylibs in Xcode and Developer private frameworks. Hao prefers a matching provider for embedded guest tools and falls back to its JIT path when a provider is missing or rejected. The separate simctl/CoreSimulatorService executable experiment remains unverified.")
+                .help("Run the resumable broad NullMoth scan for ARM-only dynamic libraries. In parallel with normal Xcode use, a background worker also prepares missing providers observed at runtime. Completed cache entries are reused and the scan pauses before the configured free-space reserve. Hao keeps using guest/JIT while translations run.")
 
                 Button {
                     reportLoading = true
@@ -1390,7 +1447,7 @@ struct InstallerView: View {
                         infoSection("3 · Platform handling", "Moves unsupported XROS/watchOS platform bundles out of Xcode while retaining them for restore. Existing different backups are archived with a dated name rather than overwritten.")
                         infoSection("4 · Launcher and first start", "Builds and installs the Xcode 27 via Hao launcher, hides the original Xcode bundle, then starts Xcode. System components are handled by Xcode itself.")
                         infoSection("5 · Hao live JIT cache", "After Xcode starts, Hao's worker polls JIT-use records every 30 seconds and prewarms eligible images into Hao's own trusted cache. This is separate from NullMoth translation and remains resumable.")
-                        infoSection("6 · NullMoth library providers", "The bundled NullMoth xlat2 translator scans Xcode Contents and Developer private frameworks for ARM-only dynamic libraries, then builds resumable, source-hash-keyed providers in the user cache. When Hao loads an ARM guest dependency, it resolves callable exports from the translated Mach-O export trie and calls the translated function. The launcher prefers a matching provider; absent or rejected providers fall back to Hao guest/JIT. Universal executables in Xcode/Contents/Applications are also embedded as Hao stubs, including Icon Composer, its extensions, ictool, and icrtool, so their ARM dependencies can reach this resolver. A small C function passed an end-to-end call test; general Swift/C++ ABI and developer-tool launches remain unverified. This is separate from HAOAOT2 and does not provide launchd/XPC service identity.")
+                        infoSection("6 · NullMoth translation and cache", "The installer bundles NullMoth xlat2 and Hao's provider interface. A low-priority worker watches for missing ARM-only dynamic-library dependencies from Xcode; it records the exact source hash, translates in the user cache, validates the x86_64 provider and callable exports, and makes it available on a later load. Xcode continues immediately through Hao guest/JIT while the worker runs. The manual broad scan inventories Xcode and Developer private frameworks and is resumable; it preserves a 10 GiB free-space reserve by default. Hao rejects stale hashes, incomplete providers and currently unsupported Swift ABI providers. HAOAOT2 is a separate format for images actually JIT-used; neither cache provides launchd/XPC identity. Simulator service translation and general Swift/C++ provider execution remain unverified.")
                         infoSection("Reports", "Reports include full installer logs and macOS, hardware, firmware, graphics, connectivity, Xcode, SIP, and loaded kernel-extension details. Common identifiers are redacted locally. GitHub issues in this public repository are public.")
                         infoSection("Local MCP server", "The MCP starts automatically with the full filesystem root /. Agents can read, write, move, delete, build, test, and run unsandboxed shell commands as your macOS user. The MCP can switch among full, read-only, and off (control-only) profiles. Off keeps only the control endpoint available so an agent can re-enable tools; the app's Stop MCP button terminates the service. macOS permissions, SIP, TCC privacy restrictions, and administrator authorization still apply; the app cannot grant those privileges itself. If a saved OpenAI tunnel is configured, it reconnects automatically when file tools are enabled and exposes the active profile to that remote MCP client.")
                         infoSection("MCP and AI support", "AI Assisted Installation can start supported installer or Hao AOT actions through MCP. MCP actions run directly in the app; macOS still owns any administrator authorization. The app also bundles OpenAI's official tunnel-client for macOS Intel so ChatGPT can reach the local MCP over an OpenAI-managed secure tunnel.")

@@ -17,7 +17,7 @@ else
 fi
 translator="$payload/lib/arm2x86/xlat2.py"
 llvm="$payload/llvm/bin"
-jobs=${INTEL_HAO_TRANSLATION_JOBS:-6}
+jobs=${INTEL_HAO_TRANSLATION_JOBS:-2}
 
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "INTEL_HAO_TRANSLATION_JOBS must be a positive integer." >&2; exit 64; }
 [[ -x "$llvm/llc" && -x "$llvm/opt" && -f "$translator" && -f "$payload/LICENSE" ]] || {
@@ -45,8 +45,8 @@ fi
     exit 69
 }
 export DEVELOPER_DIR="$devdir"
-python=${INTEL_HAO_TRANSLATION_PYTHON:-"$devdirinstaller_python"}
-if [[ ! -x "$python" ]]; then python=$(/usr/bin/which python3 2>/dev/null || true); fi
+python=${INTEL_HAO_TRANSLATION_PYTHON:-}
+if [[ -z "$python" ]]; then python=$(/usr/bin/which python3 2>/dev/null || true); fi
 [[ -x "$python" ]] || { echo "Python 3 is unavailable in the selected Xcode/Command Line Tools." >&2; exit 69; }
 python_version=$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)
 if ! "$python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
@@ -87,10 +87,23 @@ if [[ -d "$work/.installer-running" ]]; then
     exit 75
 fi
 if ! mkdir "$lock" 2>/dev/null; then
-    echo "A translation phase already appears active: $lock" >&2
-    exit 75
+    lock_pid=$(cat "$lock/pid" 2>/dev/null || true)
+    lock_mtime=$(/usr/bin/stat -f %m "$lock" 2>/dev/null || echo 0)
+    lock_age=$(( $(date +%s) - lock_mtime ))
+    if [[ "$lock_pid" =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
+        echo "A translation phase is active (PID $lock_pid): $lock" >&2
+        exit 75
+    elif [[ -n "$lock_pid" || $lock_age -ge 120 ]]; then
+        echo "Removing stale translation lock (age ${lock_age}s, PID ${lock_pid:-missing})."
+        rm -rf "$lock"
+        mkdir "$lock" || { echo "Could not acquire translation lock after stale-lock cleanup." >&2; exit 75; }
+    else
+        echo "A translation phase is initializing; retry shortly: $lock" >&2
+        exit 75
+    fi
 fi
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+printf '%s\n' "$$" > "$lock/pid"
+trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true' EXIT
 framework=/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A
 simctl="$framework/Resources/bin/simctl"
 service="$framework/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService"
@@ -198,6 +211,10 @@ echo "Per-target status matrix: $manifest"
 # resumable scan or change Hao's normal guest/JIT fallback.
 native_otool=$(resolve_native_tool otool)
 [[ -x "$native_otool" ]] || { echo "Required native tool is missing: otool" >&2; exit 69; }
+scanner="$root/scripts/scan-arm-only-dylibs.py"
+[[ -f "$scanner" ]] || { echo "ARM-only Mach-O scanner is missing: $scanner" >&2; exit 69; }
+cache="$work/nullmoth-runtime-cache"
+mkdir -p "$cache"
 provider_roots=(
     "$xcode/Contents"
     /Library/Developer/PrivateFrameworks
@@ -205,27 +222,50 @@ provider_roots=(
 provider_seen=0
 provider_ready=0
 provider_failed=0
+provider_scan_complete=1
+min_free_gb=${INTEL_HAO_TRANSLATION_MIN_FREE_GB:-10}
+provider_manifest="$cache/provider-manifest.tsv"
+[[ "$min_free_gb" =~ ^[1-9][0-9]*$ ]] || { echo "INTEL_HAO_TRANSLATION_MIN_FREE_GB must be a positive integer." >&2; exit 64; }
+if [[ ! -f "$provider_manifest" ]]; then
+    printf 'source_sha256\tstatus\tsource\tprovider\tupdated_utc\n' > "$provider_manifest"
+fi
+record_provider() {
+    local digest=$1 status=$2 source=$3 provider="$cache/$1/provider.dylib"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$digest" "$status" "$source" "$provider" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$provider_manifest"
+}
 for provider_root in "${provider_roots[@]}"; do
     [[ -d "$provider_root" ]] || continue
     while IFS= read -r -d '' candidate; do
         [[ -f "$candidate" ]] || continue
-        archs=$("$native_lipo" -archs "$candidate" 2>/dev/null || true)
-        [[ " $archs " == *" arm64 "* || " $archs " == *" arm64e "* ]] || continue
-        [[ " $archs " != *" x86_64 "* ]] || continue
-        "$native_otool" -hv "$candidate" 2>/dev/null | /usr/bin/grep -q 'DYLIB' || continue
+        # Keep a generous reserve for macOS and stop cleanly so the scan can be
+        # resumed. One cache item is only published after its own validation.
+        free_kb=$(/bin/df -Pk "$work" | /usr/bin/awk 'NR == 2 {print $4}')
+        if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb < min_free_gb * 1024 * 1024 )); then
+            echo "[providers] Pausing before the next image: less than ${min_free_gb} GiB remains on the cache volume. Completed providers are retained; rerun after freeing space."
+            provider_scan_complete=0
+            break
+        fi
         provider_seen=$((provider_seen + 1))
+        archs=$(/usr/bin/file -b "$candidate" 2>/dev/null || true)
+        candidate_hash=$(/usr/bin/shasum -a 256 "$candidate" | /usr/bin/awk '{print $1}')
         echo "[provider $provider_seen] Preparing NullMoth x86_64 provider for $candidate (source architectures: $archs)."
         if HAO_NULLMOTH_CACHE="$work/nullmoth-runtime-cache" \
             "$root/scripts/prepare-nullmoth-provider.sh" "$candidate"; then
             provider_ready=$((provider_ready + 1))
+            record_provider "$candidate_hash" ready "$candidate"
         else
             provider_failed=$((provider_failed + 1))
+            record_provider "$candidate_hash" failed_or_unsupported "$candidate"
             echo "[provider $provider_seen] Translation failed or was unsupported; Hao's existing guest/JIT path remains available."
         fi
-    done < <(/usr/bin/find "$provider_root" -type f \
-        \( -name '*.dylib' -o -path '*.framework/Versions/*/*' \) -print0 2>/dev/null)
+    done < <("$python" "$scanner" --null "$provider_root")
+    (( provider_scan_complete == 1 )) || break
 done
-echo "[providers] Scan complete: $provider_seen ARM-only dylib candidates, $provider_ready prepared/reused, $provider_failed failed or unsupported."
+if (( provider_scan_complete == 1 )); then
+    echo "[providers] Scan complete: $provider_seen ARM-only dylib candidates, $provider_ready prepared/reused, $provider_failed failed or unsupported."
+else
+    echo "[providers] Scan paused safely after $provider_seen candidate(s): $provider_ready prepared/reused, $provider_failed failed or unsupported. Run this phase again to resume."
+fi
 if [[ "${1:-}" == "--include-experimental-simulator-tools" ]]; then
     translate_one simctl "$simctl"
     if [[ -n "$service" ]]; then

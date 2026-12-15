@@ -68,9 +68,25 @@ REPRO     += -DHAO_VALUE_PROFILE
 endif
 WARN      := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 CFLAGS    := $(ARCH) -std=gnu11 -O2 -g -ffp-contract=off $(WARN) -Iinclude -Isrc -mcx16 $(REPRO)
+# Optional flags for Swift test fixtures that invoke compiler plugins/macros.
+# Leave empty for normal builds; constrained test runners can opt out of the
+# plugin sandbox explicitly with SWIFT_FRONTEND_FLAGS='-Xfrontend -disable-sandbox'.
+SWIFT_FRONTEND_FLAGS ?=
+PYTHON ?= python3
+TIMEOUT ?= $(PYTHON) tools/timeout.py
+# The upstream test scripts use the GNU timeout CLI. macOS does not ship it;
+# put our small standard-library-compatible wrapper ahead of system PATH so
+# the same bounded tests also run on a stock Intel macOS install.
+export PATH := $(CURDIR)/tools:$(PATH)
+HOST_ARCH := $(shell uname -m)
+ifeq ($(filter $(HOST_ARCH),arm64 aarch64),)
+TEST_EXEC_ARCHS ?= x86_64
+else
+TEST_EXEC_ARCHS ?= arm64 x86_64
+endif
 OSO       := -Wl,-oso_prefix,$(CURDIR)/
 # Changing MACOS_MIN in one B rebuilds everything there.
-MIN_STAMP := $(B)/.macos-min-$(MACOS_MIN)$(if $(MAPPED_AOT_TRIAL),-mapped-trial)$(if $(TEST_SWITCHES),-test-switches)$(if $(SURVEY),-survey)$(if $(VALUE_PROFILE),-value-profile)
+MIN_STAMP := $(B)/.macos-min-$(MACOS_MIN)$(if $(MAPPED_AOT_TRIAL),-mapped-trial)$(if $(TEST_SWITCHES),-test-switches)$(if $(SURVEY),-survey)$(if $(VALUE_PROFILE),-value-profile)$(if $(ALLOW_SIGNED_GUEST_ROOT_WITH_LV),-signed-guest-root-lv)$(if $(QUARANTINE_UNCERTIFIED_SWIFT_STORAGE),-quarantine-uncertified-swift)$(if $(XCODE27_SETTINGS_NIL_RING),-xcode27-settings-nil-ring)$(if $(XCODE27_IBTOOL_COMPAT),-xcode27-ibtool-compat)
 
 CORE := src/a64_interp.c src/a64_simd.c src/a64_fp.c src/sysreg.c src/x86_emit.c \
         src/a64_imm.c src/a64_cond.c src/a64_regs.c src/aot_mapped.c src/aot_policy.c src/opts.c src/ifunit.c src/gmap.c src/x86args.c src/cpufeat.c \
@@ -184,12 +200,12 @@ ORACLE_N ?= 200000
 ORACLE_MODES ?= dp simd mem block fma known reserved fmad regfwd
 oracle: $(B)/oracle-native $(B)/oracle-check $(B)/oracle-atomic
 	@fail=0; for m in $(ORACLE_MODES); do \
-	  timeout -s KILL 900 $(B)/oracle-native $(B)/oracle-$$m.bin $(ORACLE_N) 0x$$(date +%s)$$RANDOM $$m || fail=1; \
-	  echo "== $$m"; timeout -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m.txt || fail=1; \
+	  $(TIMEOUT) -s KILL 900 $(B)/oracle-native $(B)/oracle-$$m.bin $(ORACLE_N) 0x$$(date +%s)$$RANDOM $$m || fail=1; \
+	  echo "== $$m"; $(TIMEOUT) -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m.txt || fail=1; \
 	  if [ $$m = simd ]; then echo "== $$m (JIT without optional CPU features)"; \
-	    timeout -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m-cpu0.txt --cpu 0 || fail=1; fi; \
+	    $(TIMEOUT) -s KILL 900 $(B)/oracle-check $(B)/oracle-$$m.bin --show 5 --bad $(B)/oracle_bad_$$m-cpu0.txt --cpu 0 || fail=1; fi; \
 	done; \
-	echo "== atomic"; timeout -s KILL 300 $(B)/oracle-atomic || fail=1; \
+	echo "== atomic"; $(TIMEOUT) -s KILL 300 $(B)/oracle-atomic || fail=1; \
 	exit $$fail
 
 # The same oracle checks with the translator itself (interpreter, JIT, x86
@@ -211,11 +227,11 @@ $(B)/asan/oracle-atomic: tests/oracle/atomic16.c $(ASAN_CORE_O)
 .PHONY: oracle-asan
 oracle-asan: $(B)/oracle-native $(B)/asan/oracle-check $(B)/asan/oracle-atomic
 	@fail=0; seed=0x$$(date +%s)$$RANDOM; echo "seed $$seed"; for m in $(ORACLE_MODES); do \
-	  timeout -s KILL 900 $(B)/oracle-native $(B)/asan/oracle-$$m.bin $(ORACLE_ASAN_N) $$seed $$m || fail=1; \
-	  echo "== $$m (asan)"; $(ASAN_ENV) timeout -s KILL 900 $(B)/asan/oracle-check $(B)/asan/oracle-$$m.bin --show 5 \
+	  $(TIMEOUT) -s KILL 900 $(B)/oracle-native $(B)/asan/oracle-$$m.bin $(ORACLE_ASAN_N) $$seed $$m || fail=1; \
+	  echo "== $$m (asan)"; $(ASAN_ENV) $(TIMEOUT) -s KILL 900 $(B)/asan/oracle-check $(B)/asan/oracle-$$m.bin --show 5 \
 	    --bad $(B)/asan/oracle_bad_$$m.txt >$(B)/asan/oracle-$$m.log 2>&1 || fail=1; tail -3 $(B)/asan/oracle-$$m.log; \
 	done; \
-	echo "== atomic (asan)"; $(ASAN_ENV) ATOMIC16_SECONDS=10 timeout -s KILL 300 $(B)/asan/oracle-atomic >$(B)/asan/oracle-atomic.log 2>&1 || fail=1; \
+	echo "== atomic (asan)"; $(ASAN_ENV) ATOMIC16_SECONDS=10 $(TIMEOUT) -s KILL 300 $(B)/asan/oracle-atomic >$(B)/asan/oracle-atomic.log 2>&1 || fail=1; \
 	tail -3 $(B)/asan/oracle-atomic.log; \
 	if grep -lE 'runtime error:|ERROR: AddressSanitizer' $(B)/asan/oracle-*.log; then echo "sanitizer reports in the logs above"; fail=1; fi; \
 	exit $$fail
@@ -235,7 +251,7 @@ $(B)/test_fork: tests/host/fork.c $(B)/libhao.dylib
 	$(CC) $(ARCH) -O1 -Iinclude -o $@ $< -L$(B) -lhao -Wl,-rpath,$(abspath $(B)) && codesign -s - -f $@
 
 forktest: $(B)/test_fork
-	timeout -s KILL 300 $(B)/test_fork 300 all
+	$(TIMEOUT) -s KILL 300 $(B)/test_fork 300 all
 
 # The bridge plan table: capacity, lock-free reads while it grows, upgrades
 # (tests/host/bridge.c).
@@ -249,7 +265,7 @@ $(B)/test_bridge: tests/host/bridge.c $(B)/libhao.dylib $(B)/libbridge_result.dy
 	$(CC) $(ARCH) -O1 -Iinclude -o $@ $< -L$(B) -lbridge_result -lhao -Wl,-rpath,$(abspath $(B)) && codesign -s - -f $@
 
 bridgetest: $(B)/test_bridge
-	timeout -s KILL 120 $(B)/test_bridge
+	$(TIMEOUT) -s KILL 120 $(B)/test_bridge
 
 # Code cache and thunk areas: AOT load vs translation, signature thunks,
 # cache exhaustion (tests/host/jitlock.c).
@@ -344,8 +360,8 @@ SWIFT_LIB = $(shell xcrun --show-sdk-path)/usr/lib/swift
 SWMD_REAL_SRC := tests/host/swmd_real.c tests/host/swmd_real_prod.c tests/host/swmd_real.swift tests/host/swmd_real_other.swift tests/host/swmd_real_c.h tests/host/swmd_real_data.c src/swmd_admit.c src/swmd_admit.h src/swmd_ready.c src/swmd_ready.h src/swmd_provider.c src/swmd_runtime.c src/swmd_graph_runtime.inc src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_pack.h src/swmd_class.c src/swmd_class.h include/hao/swmd_provider.h include/hao/swmd_graph.h
 $(B)/swmd_real/%/test_swmd_real: $(SWMD_REAL_SRC) $(MIN_STAMP)
 	mkdir -p $(@D)
-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdReal -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real.dylib -o $(@D)/libswmd_real.dylib tests/host/swmd_real.swift
-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdRealOther -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real_other.dylib -o $(@D)/libswmd_real_other.dylib tests/host/swmd_real_other.swift
+	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdReal -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real.dylib -o $(@D)/libswmd_real.dylib tests/host/swmd_real.swift
+	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdRealOther -import-objc-header tests/host/swmd_real_c.h -Xlinker -install_name -Xlinker @rpath/libswmd_real_other.dylib -o $(@D)/libswmd_real_other.dylib tests/host/swmd_real_other.swift
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -install_name @rpath/libswmd_real_data.dylib -o $(@D)/libswmd_real_data.dylib tests/host/swmd_real_data.c -L$(SWIFT_LIB) -lswiftCore -lobjc
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_POINTER_ONLY -install_name @rpath/libswmd_real_hook.dylib -o $(@D)/libswmd_real_hook.dylib tests/host/swmd_real_data.c
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_SYMBOLS -install_name @rpath/libswmd_real_sym.dylib -o $(@D)/libswmd_real_sym.dylib tests/host/swmd_real_data.c
@@ -362,7 +378,7 @@ $(B)/swmd_real/%/test_swmd_real: $(SWMD_REAL_SRC) $(MIN_STAMP)
 SWMD_CLASS_CC = xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 $(B)/swmd_class/%/libswmd_class.dylib: tests/host/swmd_class.swift $(MIN_STAMP)
 	@mkdir -p $(@D)
-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdClass -Xlinker -install_name -Xlinker @rpath/libswmd_class.dylib -o $@ $<
+	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdClass -Xlinker -install_name -Xlinker @rpath/libswmd_class.dylib -o $@ $<
 	codesign -f -s - $@
 $(B)/swmd_class/%/test_swmd_class: tests/host/swmd_class.c src/swmd_class.c src/swmd_class.h $(B)/swmd_class/%/libswmd_class.dylib
 	$(SWMD_CLASS_CC) -o $@ tests/host/swmd_class.c src/swmd_class.c -lobjc -L$(@D) -lswmd_class -Wl,-rpath,@executable_path -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,/usr/lib/swift
@@ -371,8 +387,10 @@ $(B)/swmd_class/%/libswmd_class_publish.dylib: tests/host/swmd_class_publish.c s
 	$(SWMD_CLASS_CC) -dynamiclib -o $@ tests/host/swmd_class_publish.c src/swmd_class.c -lobjc -L$(@D) -lswmd_class -Wl,-rpath,@loader_path -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,/usr/lib/swift
 	codesign -f -s - $@
 test_swmd_class: $(B)/swmd_class/arm64/test_swmd_class $(B)/swmd_class/arm64/libswmd_class_publish.dylib $(B)/swmd_class/x86_64/test_swmd_class $(B)/swmd_class/x86_64/libswmd_class_publish.dylib
-	timeout -s KILL 60 sh tests/host/swmd_class.sh $(B)/swmd_class/arm64
-	timeout -s KILL 120 sh tests/host/swmd_class.sh $(B)/swmd_class/x86_64
+	@for arch in $(TEST_EXEC_ARCHS); do \
+	  case $$arch in arm64) limit=60 ;; *) limit=120 ;; esac; \
+	  $(TIMEOUT) -s KILL $$limit sh tests/host/swmd_class.sh $(B)/swmd_class/$$arch || exit $$?; \
+	done
 
 # Parameter-pack records through the runtime's own graph code and the real
 # Swift runtime (tests/host/swmd_packs.c); the prespecializations data is
@@ -380,7 +398,7 @@ test_swmd_class: $(B)/swmd_class/arm64/test_swmd_class $(B)/swmd_class/arm64/lib
 SWMD_PACKS_SRC := tests/host/swmd_packs.c tests/host/swmd_packs.swift tests/host/swmd_real_data.c src/swmd_admit.c src/swmd_admit.h src/swmd_ready.c src/swmd_ready.h src/swmd_provider.c src/swmd_runtime.c src/swmd_graph_runtime.inc src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_pack.h src/swmd_class.c src/swmd_class.h include/hao/swmd_provider.h include/hao/swmd_graph.h
 $(B)/swmd_packs/%/test_swmd_packs: $(SWMD_PACKS_SRC) $(MIN_STAMP)
 	mkdir -p $(@D)
-	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdPack -Xlinker -install_name -Xlinker @rpath/libswmd_packs.dylib -o $(@D)/libswmd_packs.dylib tests/host/swmd_packs.swift
+	CLANG_MODULE_CACHE_PATH=$(abspath $(B))/module-cache xcrun swiftc $(SWIFT_FRONTEND_FLAGS) -target $*-apple-macos$(MACOS_MIN) -O -emit-library -module-name SwmdPack -Xlinker -install_name -Xlinker @rpath/libswmd_packs.dylib -o $(@D)/libswmd_packs.dylib tests/host/swmd_packs.swift
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -install_name @rpath/libswmd_real_data.dylib -o $(@D)/libswmd_real_data.dylib tests/host/swmd_real_data.c -L$(SWIFT_LIB) -lswiftCore -lobjc
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -dynamiclib -DSWMD_REAL_POINTER_ONLY -install_name @rpath/libswmd_real_hook.dylib -o $(@D)/libswmd_real_hook.dylib tests/host/swmd_real_data.c
 	xcrun clang -arch $* -mmacosx-version-min=$(MACOS_MIN) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc -o $@ tests/host/swmd_packs.c src/swmd_admit.c src/swmd_ready.c src/swmd_provider.c src/swmd_graph.c src/swmd.c src/swmd_region.c src/swmd_pack.c src/swmd_class.c -lobjc -L$(@D) -lswmd_packs -lswmd_real_data -lswmd_real_hook -L$(SWIFT_LIB) -lswiftCore -Wl,-rpath,@executable_path
@@ -391,23 +409,21 @@ $(B)/test_swmd_graph: tests/host/swmd_graph.c src/swmd_graph.c src/swmd.c includ
 	codesign -s - -f $@
 
 unit: test_swmd_class $(B)/test_swmd_region $(B)/test_swmd_admit $(B)/test_swmd_late $(B)/swmd_real/arm64/test_swmd_real $(B)/swmd_real/x86_64/test_swmd_real $(B)/swmd_packs/arm64/test_swmd_packs $(B)/swmd_packs/x86_64/test_swmd_packs $(B)/test_swmd_graph $(B)/test_swmd_provider $(B)/test_round16 $(B)/test_helper_descriptor $(B)/test_jit_vector $(B)/test_imm_cond $(B)/opts_test $(B)/test_abi_layout $(B)/test_macho $(B)/test_images $(B)/test_identity $(B)/test_ifunit $(B)/test_gmap $(B)/test_x86args $(B)/test_ioreg $(B)/test_native_callback
-	timeout -s KILL 30 $(B)/test_swmd_graph
-	timeout -s KILL 30 $(B)/test_swmd_provider
-	timeout -s KILL 30 $(B)/test_swmd_admit
-	timeout -s KILL 30 $(B)/test_swmd_late
-	timeout -s KILL 300 $(B)/swmd_real/arm64/test_swmd_real
-	timeout -s KILL 300 $(B)/swmd_real/x86_64/test_swmd_real
-	timeout -s KILL 300 $(B)/swmd_packs/arm64/test_swmd_packs
-	timeout -s KILL 300 $(B)/swmd_packs/x86_64/test_swmd_packs
-	timeout -s KILL 30 $(B)/test_swmd_region
-	timeout -s KILL 30 $(B)/test_ioreg
-	timeout -s KILL 120 $(B)/test_round16
-	timeout -s KILL 90 $(B)/test_helper_descriptor
-	timeout -s KILL 240 $(B)/test_jit_vector
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_graph
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_provider
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_admit
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_late
+	@for arch in $(TEST_EXEC_ARCHS); do $(TIMEOUT) -s KILL 300 $(B)/swmd_real/$$arch/test_swmd_real || exit $$?; done
+	@for arch in $(TEST_EXEC_ARCHS); do $(TIMEOUT) -s KILL 300 $(B)/swmd_packs/$$arch/test_swmd_packs || exit $$?; done
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_region
+	$(TIMEOUT) -s KILL 30 $(B)/test_ioreg
+	$(TIMEOUT) -s KILL 120 $(B)/test_round16
+	$(TIMEOUT) -s KILL 90 $(B)/test_helper_descriptor
+	$(TIMEOUT) -s KILL 240 $(B)/test_jit_vector
 	$(B)/test_imm_cond
-	timeout -s KILL 120 $(B)/test_gmap
-	timeout -s KILL 30 $(B)/test_native_callback
-	timeout -s KILL 60 $(B)/test_x86args
+	$(TIMEOUT) -s KILL 120 $(B)/test_gmap
+	$(TIMEOUT) -s KILL 30 $(B)/test_native_callback
+	$(TIMEOUT) -s KILL 60 $(B)/test_x86args
 	$(B)/test_abi_layout
 	$(B)/opts_test
 	@mkdir -p $(B)/loader-test
@@ -426,10 +442,10 @@ aot: all
 # (docs/swift-metadata.md): make catalog-gate CACHE=DIR [BASE_CACHE=DIR [ACCEPT_EDITS=RECIPE.json]] [UNITS=DIR]
 catalog-gate:
 	@test -n "$(CACHE)" || { echo 'catalog-gate: CACHE=dyld directory or x86_64/x86_64h cache file needed' >&2; exit 2; }
-	python3.14 -I -B tools/hao_catalog_gate.py "$(CACHE)" $(if $(BASE_CACHE),--base-cache "$(BASE_CACHE)") $(if $(UNITS),--units "$(UNITS)") $(if $(ACCEPT_EDITS),--accept-edits "$(ACCEPT_EDITS)")
+	$(PYTHON) -I -B tools/hao_catalog_gate.py "$(CACHE)" $(if $(BASE_CACHE),--base-cache "$(BASE_CACHE)") $(if $(UNITS),--units "$(UNITS)") $(if $(ACCEPT_EDITS),--accept-edits "$(ACCEPT_EDITS)")
 
 async-contract-test: all
-	python3.14 tests/host/async_package.py --build $(B)
+	$(PYTHON) tests/host/async_package.py --build $(B)
 
 $(B)/test_ioreg_guest: tests/guest/ioreg.c $(MIN_STAMP)
 	$(CC) -arch arm64 -O2 -Wall -Wextra -framework IOKit -framework CoreFoundation -o $@ $<
@@ -437,13 +453,13 @@ $(B)/test_ioreg_guest: tests/guest/ioreg.c $(MIN_STAMP)
 
 .PHONY: ioregtest
 ioregtest: all $(B)/test_ioreg_guest
-	timeout -s KILL 30 $(B)/test_swmd_graph
-	timeout -s KILL 30 $(B)/test_swmd_provider
-	timeout -s KILL 30 $(B)/test_swmd_admit
-	timeout -s KILL 30 $(B)/test_swmd_region
-	timeout -s KILL 30 $(B)/test_ioreg_guest
-	timeout -s KILL 30 $(B)/hao $(B)/test_ioreg_guest
-	timeout -s KILL 30 $(B)/hao --interp $(B)/test_ioreg_guest
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_graph
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_provider
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_admit
+	$(TIMEOUT) -s KILL 30 $(B)/test_swmd_region
+	$(TIMEOUT) -s KILL 30 $(B)/test_ioreg_guest
+	$(TIMEOUT) -s KILL 30 $(B)/hao $(B)/test_ioreg_guest
+	$(TIMEOUT) -s KILL 30 $(B)/hao --interp $(B)/test_ioreg_guest
 
 $(B)/test_spawn_shape: tests/spawn-pref/attr-shape.c src/spawn_pref.h $(B)/libhao.dylib $(B)/libhao_identity.dylib
 	$(CC) $(CFLAGS) -o $@ $< -L$(B) -lhao -lhao_identity -Wl,-rpath,@executable_path
@@ -455,7 +471,7 @@ spawn-pref-test: all $(B)/test_spawn_shape
 
 test: spawn-pref-test companion-test jit-arena-test wx-cow-test stub-follow-test unit oracle aot bridgetest async-contract-test legacy-dyld-test indexed-mulhigh-test forktest jitlocktest ioregtest
 	tools/check_x86.sh
-	python3.14 -I -B tests/host/fork_locks.py
+	$(PYTHON) -I -B tests/host/fork_locks.py
 
 # Every other test script that runs unattended on a development host
 # (tests/check.list, tests/README.md), in parallel (CHECK_J jobs), each with a
@@ -524,12 +540,12 @@ endif
 # Own native ARM/x86/JIT/interpreter/AOT comparisons of legacy dyld pointer streams.
 .PHONY: legacy-dyld-test
 legacy-dyld-test: all
-	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/legacy-fixups python3.14 -I tests/guest/legacy-fixups/run.py
+	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/legacy-fixups $(PYTHON) -I tests/guest/legacy-fixups/run.py
 
 # Signed indexed saturating multiply-high values, aliases, upper clearing and QC.
 .PHONY: indexed-mulhigh-test
 indexed-mulhigh-test: all
-	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/indexed-mulhigh python3.14 -I tests/guest/indexed-mulhigh/run.py
+	HAO=$(abspath $(B))/hao OUT=$(abspath $(B))/indexed-mulhigh $(PYTHON) -I tests/guest/indexed-mulhigh/run.py
 
 # ARM-only launchd jobs of a mounted system image: no refusal the baseline runtime lacks (needs ROOT and BASELINE)
 image-scan: $(B)/hao
@@ -549,4 +565,4 @@ jit-arena-test: $(B)/libhao.dylib $(B)/hao
 
 .PHONY: companion-test
 companion-test: all
-	python3.14 -I -B tests/host/companions.py $(abspath $(B))
+	$(PYTHON) -I -B tests/host/companions.py $(abspath $(B))

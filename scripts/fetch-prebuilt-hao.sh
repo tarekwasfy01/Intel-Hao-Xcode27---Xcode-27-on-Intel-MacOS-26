@@ -17,6 +17,8 @@ read -r sha256 filename url < <(installer_python - "$manifest" "$embedded" <<'PY
 import json, sys
 import re
 m=json.load(open(sys.argv[1]))
+if m.get('release_eligible') is False or m.get('compatible_with_host_cache') is False:
+    raise SystemExit('refusing an incompatible diagnostic Hao payload')
 if m.get('status') not in ('alpha', 'released'):
     raise SystemExit('prebuilt manifest is not marked alpha or released')
 a=m.get('artifact', {})
@@ -74,6 +76,10 @@ payload_is_valid() {
     installer_python - "$dest/manifest.json" "$manifest" <<'PY'
 import hashlib, json, os, re, sys
 actual, expected = (json.load(open(path)) for path in sys.argv[1:])
+if actual.get('features', {}).get('swift_compat_helper'):
+    for relative in ('lib/libhao_swift_compat.dylib', 'bin/libhao_swift_compat.dylib'):
+        if relative not in actual.get('files_sha256', {}):
+            raise SystemExit(f'Hao archive manifest is missing the Swift helper: {relative}')
 for group, keys in {
     'target': ('macos_version', 'macos_build'),
     'xcode': ('version', 'build'),

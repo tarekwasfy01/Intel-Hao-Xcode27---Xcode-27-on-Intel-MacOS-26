@@ -757,7 +757,14 @@ static int spare_bit_case(const void *type, const enum_facts *f, const void *val
                           const mpenum_row *row)
 {
     native_spare_facts l;
-    if (enum_layout(type, f, EL_NATIVE_SPARE, native_spare_of, row, &l, sizeof l) <= 0) return 0;
+    int proved = enum_layout(type, f, EL_NATIVE_SPARE, native_spare_of, row, &l, sizeof l);
+    /* A prior lookup without a generated row may have memoized EL_NO because
+     * the native enum has empty cases (which require table facts). A later
+     * UUID-independent, runtime-validated row must be allowed to prove that
+     * same layout. Re-run the proof with the row; it checks the live case
+     * table, witness XI count, flags, and injected tags before use. */
+    if (proved <= 0 && row) proved = native_spare_of(type, f, row, &l);
+    if (proved <= 0) return 0;
     const void *payloads[HAO_SV_MAX_ENUM_PAYLOADS];
     unsigned empty;
     uint64_t maximum;

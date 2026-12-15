@@ -100,6 +100,7 @@ guest/svdeepleaf	300	par	tests/guest/svdeepleaf.sh
 guest/svrowimage	300	par	tests/guest/svrowimage.sh
 guest/svnoncopy	300	par	tests/guest/svnoncopy.sh
 guest/swiftcallres	300	par	tests/guest/swiftcallres.sh
+guest/foundation-dictiter	120	par	tests/guest/foundation-dictiter.sh
 guest/swiftcallcb	300	par	tests/guest/swiftcallcb.sh
 guest/gencall-self	400	par	tests/guest/gencall_self.sh
 guest/gencall	400	par	tests/guest/gencall.sh

@@ -15,6 +15,7 @@
  *   test_images CORPUS_DIR SCRATCH_DIR [ITERATIONS [held|stress]]
  */
 #include "hao/macho.h"
+#include "hao/identity.h"
 #include <fcntl.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
@@ -98,9 +99,15 @@ static void held(void)
     if (!img || !img->nfstarts) { fprintf(stderr, "test_images: seed did not load: %s\n", err); exit(2); }
     uint64_t f = img->fstarts[0];
     hao_image *h = hao_image_for_code(f);
+    hao_identity_info identity;
+    check(hao_identity_guest_image((const void *)(uintptr_t)f, &identity) &&
+          identity.header == (const void *)(uintptr_t)h->base,
+          "identity-range index finds a mapped guest address");
     uint64_t want = touch(h);
     hao_unload_image(img);
     check(!hao_image_for_code(f) && !hao_image_for_addr(f) && !hao_is_guest_function(f), "unloaded image: lookups miss it");
+    check(!hao_identity_guest_image((const void *)(uintptr_t)f, &identity),
+          "identity-range index ignores an unloaded image");
     check(touch(h) == want, "unloaded image: a held lookup result is still readable");
 
     seen = NULL;

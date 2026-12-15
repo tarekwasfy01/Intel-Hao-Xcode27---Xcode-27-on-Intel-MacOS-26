@@ -1,5 +1,15 @@
 # NullMoth ARM translator payload
 
+## Upstream comparison — 2026-12-15
+
+The latest checked public Liberator main was
+`16338e8f3ea5c39b816ace7a0dd41236f5274121`. Its translator differs from the
+local offline provider integration. The working local snapshot and its
+licenses are retained; a wholesale replacement has not been validated.
+Local changes include the Objective-C bridge. Refresh `SHA256SUMS` when
+editing the snapshot.
+
+
 - Project: [NullMoth Liberator](https://github.com/nullmoth/liberator)
 - Component: `nm-arm` / `arm2x86`
 - Imported payload version: `2.7.0`

@@ -20,18 +20,18 @@ def read_paths(path: Path) -> list[Path]:
 
 
 def main() -> int:
-    if len(sys.argv) != 9:
+    if len(sys.argv) != 10:
         raise SystemExit(
             "usage: build-host-skeletons.py EMBED STUB SKELETONS XCODE "
-            "HOST-CACHE-DIR MAIN ARM-ONLY-LIST UNIVERSAL-LIST"
+            "HOST-CACHE-DIR MAIN ARM-ONLY-LIST UNIVERSAL-LIST ASSET-TOOLS-LIST"
         )
-    embed, stub, skeletons, xcode, cache, main_image, arm_list, universal_list = map(Path, sys.argv[1:])
-    for path in (embed, stub, xcode, cache, main_image, arm_list, universal_list):
+    embed, stub, skeletons, xcode, cache, main_image, arm_list, universal_list, asset_tools_list = map(Path, sys.argv[1:])
+    for path in (embed, stub, xcode, cache, main_image, arm_list, universal_list, asset_tools_list):
         if not path.exists():
             raise SystemExit(f"required path does not exist: {path}")
     skeletons.mkdir(mode=0o700, parents=True, exist_ok=True)
-    programs = [main_image, *read_paths(arm_list), *read_paths(universal_list)]
-    universal = {p.resolve() for p in read_paths(universal_list)}
+    programs = [main_image, *read_paths(arm_list), *read_paths(universal_list), *read_paths(asset_tools_list)]
+    universal = {p.resolve() for p in (*read_paths(universal_list), *read_paths(asset_tools_list))}
     runtime = xcode / "Contents/MacOS/HaoRuntime"
     environment = os.environ.copy()
     # Prefer the OS-installed Command Line Tools: Xcode 27's own clang may be
@@ -81,6 +81,7 @@ def main() -> int:
             str(stub),
             "--bundle-runtime",
             rel_runtime,
+            "--public-entitlements-only",
             "--save-skeletons",
             str(skeletons),
         ]

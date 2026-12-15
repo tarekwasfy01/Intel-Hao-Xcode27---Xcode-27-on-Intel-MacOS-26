@@ -345,6 +345,7 @@ typedef struct {
     hao_image *image;
     size_t order;
     bool code;
+    bool identity;
 } image_interval;
 typedef struct {
     hao_image *head;
@@ -363,7 +364,7 @@ static void image_index_publish(hao_image *head)
 {
     size_t count = 0;
     for (hao_image *im = head; im; im = hao_images_next(im)) {
-        size_t add = 1 + (size_t)im->nseg + (size_t)im->ncode;
+        size_t add = 1 + (size_t)im->nseg + (size_t)im->ncode + (size_t)im->n_identity_ranges;
         if (add > (SIZE_MAX - sizeof(image_index)) / sizeof(image_interval) - count) return;
         count += add;
     }
@@ -374,13 +375,20 @@ static void image_index_publish(hao_image *head)
     size_t order = 0;
     for (hao_image *im = head; im; im = hao_images_next(im), order++) {
         if (im->vmsize)
-            s->r[s->n++] = (image_interval){im->base, im->base + im->vmsize, 0, im, order, false};
+            s->r[s->n++] = (image_interval){im->base, im->base + im->vmsize, 0, im, order, false, false};
         for (int k = 0; k < im->nseg; k++)
             if (im->seg_hi[k] > im->seg_lo[k])
-                s->r[s->n++] = (image_interval){im->seg_lo[k], im->seg_hi[k], 0, im, order, false};
+                s->r[s->n++] = (image_interval){im->seg_lo[k], im->seg_hi[k], 0, im, order, false, false};
+        /* Identity ranges can include mapped shared-cache segments that are
+         * not represented by the fixed-size execution index. Keep them in
+         * a distinct index class so image extents with unmapped gaps never
+         * become false-positive identity matches. */
+        for (uint32_t k = 0; k < im->n_identity_ranges; k++)
+            if (im->identity_ranges[k][1] > im->identity_ranges[k][0])
+                s->r[s->n++] = (image_interval){im->identity_ranges[k][0], im->identity_ranges[k][1], 0, im, order, false, true};
         for (int k = 0; k < im->ncode; k++)
             if (im->code_hi[k] > im->code_lo[k])
-                s->r[s->n++] = (image_interval){im->code_lo[k], im->code_hi[k], 0, im, order, true};
+                s->r[s->n++] = (image_interval){im->code_lo[k], im->code_hi[k], 0, im, order, true, false};
     }
     qsort(s->r, s->n, sizeof s->r[0], image_interval_cmp);
     uint64_t max_hi = 0;
@@ -391,7 +399,7 @@ static void image_index_publish(hao_image *head)
     __atomic_store_n(&image_index_snap, s, __ATOMIC_RELEASE);
 }
 
-static bool image_index_lookup(hao_image *head, uint64_t a, bool code, hao_image **result)
+static bool image_index_lookup(hao_image *head, uint64_t a, bool code, bool identity, hao_image **result)
 {
     const image_index *s = __atomic_load_n(&image_index_snap, __ATOMIC_ACQUIRE);
     if (!s || s->head != head) return false;
@@ -403,7 +411,7 @@ static bool image_index_lookup(hao_image *head, uint64_t a, bool code, hao_image
     }
     while (lo && s->r[lo - 1].max_hi > a) {
         const image_interval *r = &s->r[--lo];
-        if (r->code != code || r->hi <= a || r->order >= order ||
+        if (r->code != code || r->identity != identity || r->hi <= a || r->order >= order ||
             __atomic_load_n(&r->image->released, __ATOMIC_ACQUIRE)) continue;
         *result = r->image;
         order = r->order;
@@ -418,7 +426,7 @@ hao_image *hao_image_for_addr(uint64_t a)
     const range_snap *ranges = __atomic_load_n(&ranges_snap, __ATOMIC_ACQUIRE);
     if (!ranges_envelope_maybe(ranges, a) || !ranges_maybe(ranges, a)) return NULL;
     hao_image *indexed;
-    if (image_index_lookup(first, a, false, &indexed)) return indexed;
+    if (image_index_lookup(first, a, false, false, &indexed)) return indexed;
     for (hao_image *im = first; im; im = hao_images_next(im))
         if (hao_image_extent(im, a) && !__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) return im;
     return NULL;
@@ -427,20 +435,26 @@ hao_image *hao_image_for_addr(uint64_t a)
 /* Native frameworks make these queries on guest data without crossing a guest
  * import trap (Mail's EmailFoundation localized-string lookup). The existing
  * image registry is lock-free; its descriptor and ranges outlive release. */
+static hao_image *identity_image_for_addr(uint64_t a)
+{
+    hao_image *im = hao_images_first(), *indexed = NULL;
+    if (image_index_lookup(im, a, false, true, &indexed)) {
+        return indexed;
+    }
+    /* Index allocation/publication can fail; retain the old correctness path. */
+    for (hao_image *candidate = im; candidate; candidate = hao_images_next(candidate))
+        for (uint32_t k = 0; k < candidate->n_identity_ranges; k++)
+            if (a >= candidate->identity_ranges[k][0] && a < candidate->identity_ranges[k][1] &&
+                !__atomic_load_n(&candidate->released, __ATOMIC_ACQUIRE)) return candidate;
+    return NULL;
+}
+
 bool hao_identity_guest_image(const void *address, hao_identity_info *info)
 {
-    uint64_t a = (uint64_t)(uintptr_t)address;
-    /* Do not use hao_image_for_addr's execution-range shortcut here: cache
-     * images may have more segments than that fixed-size execution index. */
-    for (hao_image *im = hao_images_first(); im; im = hao_images_next(im)) {
-        for (uint32_t k = 0; k < im->n_identity_ranges; k++) {
-            if (a < im->identity_ranges[k][0] || a >= im->identity_ranges[k][1]) continue;
-            if (__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) break;
-            *info = (hao_identity_info){im->path, (void *)(uintptr_t)im->base, (intptr_t)im->slide};
-            return true;
-        }
-    }
-    return false;
+    hao_image *im = identity_image_for_addr((uint64_t)(uintptr_t)address);
+    if (!im) return false;
+    *info = (hao_identity_info){im->path, (void *)(uintptr_t)im->base, (intptr_t)im->slide};
+    return true;
 }
 
 /* dladdr's dli_sname and dli_saddr for a guest address, as dyld answers for
@@ -484,16 +498,11 @@ bool hao_image_closest_symbol(const hao_image *im, uint64_t a, const char **name
 /* hao_identity_set_symbol_lookup's resolver (process_identity.c hao_dladdr) */
 bool hao_identity_guest_symbol(const void *address, const char **name, const void **addr)
 {
-    hao_identity_info info;
     uint64_t a = (uint64_t)(uintptr_t)address, sa;
-    if (!hao_identity_guest_image(address, &info)) return false;
-    for (hao_image *im = hao_images_first(); im; im = hao_images_next(im))
-        if ((uint64_t)(uintptr_t)info.header == im->base && !__atomic_load_n(&im->released, __ATOMIC_ACQUIRE)) {
-            if (!hao_image_closest_symbol(im, a, name, &sa)) return false;
-            *addr = (const void *)(uintptr_t)sa;
-            return true;
-        }
-    return false;
+    hao_image *im = identity_image_for_addr(a);
+    if (!im || !hao_image_closest_symbol(im, a, name, &sa)) return false;
+    *addr = (const void *)(uintptr_t)sa;
+    return true;
 }
 
 /* The image the last lookup found, one hint per slot of a small table
@@ -529,7 +538,7 @@ static hao_image *image_for_code(uint64_t a, bool hint)
     const range_snap *ranges = __atomic_load_n(&ranges_snap, __ATOMIC_ACQUIRE);
     if (!ranges_envelope_maybe(ranges, a) || !ranges_maybe(ranges, a)) return NULL;
     hao_image *indexed;
-    if (image_index_lookup(first, a, true, &indexed)) {
+    if (image_index_lookup(first, a, true, false, &indexed)) {
         if (hint && indexed && indexed != last) __atomic_store_n(&code_hint[slot].img, indexed, __ATOMIC_RELEASE);
         return indexed;
     }

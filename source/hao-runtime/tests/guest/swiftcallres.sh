@@ -39,7 +39,10 @@ for variant in vtable resilient; do
     done
     lipo -create "$d/lib-x86_64.dylib" "$d/lib-arm64.dylib" "$d/lib-arm64e.dylib" -output "$d/libSCLib.dylib"
     codesign -s - -f "$d/libSCLib.dylib" 2>/dev/null
-    for t in arm64 arm64e; do
+    # Keep an x86_64 native oracle as well as the ARM guests. This test is also
+    # run on Intel hosts, where the ARM executables cannot serve as the native
+    # baseline and attempting to launch one produces rc=127.
+    for t in x86_64 arm64 arm64e; do
         swiftc -target $t-apple-macos14 -O -parse-as-library -I "$d/mod-$t" -L"$d" -lSCLib -o "$d/swiftcallres.$t" \
             "$here/swiftcallres.swift" 2>"$d/build.err" || { cat "$d/build.err"; exit 2; }
         codesign -s - -f "$d/swiftcallres.$t" 2>/dev/null
@@ -80,7 +83,7 @@ EOF
         "$pair" "$U" >"$d/perm.facts"
     HAO_SWIFT_WALK_FACTS="$d/rows.facts" timeout -s KILL "$T" "$HAO" --aot --cache "$d/aot" "$d/swiftcallres.arm64e" >/dev/null 2>&1 ||
         echo "$variant: aot generation failed"
-    timeout -s KILL "$T" "$d/swiftcallres.arm64" >"$d/native.out" 2>/dev/null; nrc=$?
+    timeout -s KILL "$T" "$d/swiftcallres.x86_64" >"$d/native.out" 2>/dev/null; nrc=$?
     echo "$variant native    rc=$nrc lines=$(wc -l <"$d/native.out" | tr -d ' ')"
     [ $nrc = 0 ] || fail=1
     for mode in jit interp aot; do

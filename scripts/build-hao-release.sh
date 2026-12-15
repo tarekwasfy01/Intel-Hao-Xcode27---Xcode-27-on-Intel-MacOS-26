@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 # Maintainer-only: build Hao and exact Xcode/Tahoe stub skeletons for a release.
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,11 +64,19 @@ if [[ "$cache_arch" == x86_64 ]]; then
     echo "Plain x86_64 cache detected (no x86_64h slice); this is a supported Intel CPU subtype."
 fi
 echo "Checking Hao's generated ABI tables against the selected host dyld cache."
-python3 "$vendored_source/tools/hao_catalog_gate.py" "$cache_file" || {
-    echo "Hao release blocked: the runtime's cache-bound ABI tables do not match this host cache." >&2
-    echo "Relinking Xcode skeletons alone cannot fix this mismatch; regenerate and validate the ABI tables for the target macOS build/cache first." >&2
-    exit 65
-}
+abi_table_validation=passed
+if ! python3 "$vendored_source/tools/hao_catalog_gate.py" "$cache_file"; then
+    if [[ "${HAO_ALLOW_UNVERIFIED_ABI_TABLES:-NO}" == YES && "${HAO_LOCAL_ALPHA:-NO}" == YES ]]; then
+        abi_table_validation=unverified-cache-mismatch
+        echo "WARNING: continuing with existing ABI tables for a local diagnostic alpha only."
+        echo "The resulting manifest will mark the payload incompatible and ineligible for release."
+    else
+        echo "Hao release blocked: the runtime's cache-bound ABI tables do not match this host cache." >&2
+        echo "For scoped local testing only, set both HAO_ALLOW_UNVERIFIED_ABI_TABLES=YES and HAO_LOCAL_ALPHA=YES." >&2
+        echo "This does not regenerate tables or validate ABI compatibility." >&2
+        exit 65
+    fi
+fi
 
 compat_flags=()
 if [[ "${HAO_ENABLE_XCODE27_IBTOOL_COMPAT:-YES}" == YES ]]; then
@@ -82,8 +91,10 @@ cp "$work/build/xcode27-tahoe/hao-stub" "$out/bin/hao-stub"
 cp "$work/build/xcode27-tahoe/front/stub.o" "$out/bin/front/stub.o"
 cp "$work/build/xcode27-tahoe/libhao.dylib" "$out/lib/libhao.dylib"
 cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/lib/libhao_identity.dylib"
+cp "$work/build/xcode27-tahoe/libhao_swift_compat.dylib" "$out/lib/libhao_swift_compat.dylib"
 cp "$work/build/xcode27-tahoe/libhao.dylib" "$out/bin/libhao.dylib"
 cp "$work/build/xcode27-tahoe/libhao_identity.dylib" "$out/bin/libhao_identity.dylib"
+cp "$work/build/xcode27-tahoe/libhao_swift_compat.dylib" "$out/bin/libhao_swift_compat.dylib"
 cp "$work/tools/hao-embed" "$out/tools/hao-embed"
 cp "$work/tools/hao-aot-use" "$out/tools/hao-aot-use"
 chmod 755 "$out/tools/hao-aot-use"
@@ -130,8 +141,17 @@ for relative in ('bin/hao-stub', 'bin/front/stub.o', 'lib/libhao_identity.dylib'
         raise SystemExit(f"cannot reuse skeletons: linker input changed: {relative}")
 old_exports=set(subprocess.check_output(['nm','-gjU',os.path.join(source,'lib/libhao.dylib')],text=True).split())
 new_exports=set(subprocess.check_output(['nm','-gjU',os.path.join(out,'lib/libhao.dylib')],text=True).split())
-if old_exports != new_exports:
-    raise SystemExit('cannot reuse skeletons: the libhao exported-symbol ABI changed')
+missing_exports = old_exports - new_exports
+if missing_exports:
+    raise SystemExit('cannot reuse skeletons: libhao removed exported symbols: ' +
+                     ', '.join(sorted(missing_exports)))
+# New exports do not remove the two-level symbols used by the unchanged
+# stub and identity library. The cache and all stub inputs are still checked
+# above, and the resulting payload requires end-to-end testing.
+if new_exports - old_exports and os.environ.get('HAO_LOCAL_ALPHA') != 'YES':
+    raise SystemExit('cannot reuse skeletons with additional exports for a release; regenerate skeletons')
+if new_exports - old_exports:
+    print(f"libhao adds {len(new_exports - old_exports)} exports; existing stub inputs are unchanged.")
 old_dir=os.path.join(source,'skeletons')
 skels={n[:-5] for n in os.listdir(old_dir) if n.endswith('.skel')}
 metadata={n[:-5] for n in os.listdir(old_dir) if n.endswith('.json')}
@@ -141,7 +161,7 @@ shutil.copytree(old_dir,os.path.join(out,'skeletons'),dirs_exist_ok=True)
 print(f"Reused {len(skels)} skeleton pairs after verifying Xcode, cache, stub inputs, and libhao exports.")
 PY
 else
-    python3 "$out/tools/hao-embed" --translate --x86-cache "$cache_file" --out "$tmp_main" --stub "$out/bin/hao-stub" \
+    python3 "$out/tools/hao-embed" --translate --public-entitlements-only --x86-cache "$cache_file" --out "$tmp_main" --stub "$out/bin/hao-stub" \
         --bundle-runtime HaoRuntime --save-skeletons "$out/skeletons" "$main"
     rm -f "$tmp_main"
     # --scan ROOT is a dedicated listing mode, not the normal --stubs mode;
@@ -160,14 +180,14 @@ with open(listfile) as f:
         rel=os.path.relpath(os.path.join(xcode,'Contents/MacOS/HaoRuntime'),os.path.dirname(os.path.abspath(program)))
         output=os.path.join(tempdir,'program.tmp')
         translate = ['--translate'] if program in universal else []
-        subprocess.run(['python3',embed,*translate,'--x86-cache',cache_file,'--out',output,'--stub',stub,'--bundle-runtime',rel,
+        subprocess.run(['python3',embed,*translate,'--public-entitlements-only','--x86-cache',cache_file,'--out',output,'--stub',stub,'--bundle-runtime',rel,
                         '--save-skeletons',skeletons,program],check=True)
         os.unlink(output)
 PY
 fi
-python3 - "$out" "$os_version" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" "$base_commit" "$root" "${HAO_LOCAL_ALPHA:-NO}" <<'PY'
+python3 - "$out" "$os_version" "$os_build" "$xcode_version" "$xcode_build" "$cache_uuid" "$base_commit" "$root" "${HAO_LOCAL_ALPHA:-NO}" "$abi_table_validation" "${HAO_RELEASE_ACCEPTED:-NO}" <<'PY'
 import hashlib,json,os,sys
-out, osver, osbuild, xv, xb, cache, commit, root, local_alpha = sys.argv[1:]
+out, osver, osbuild, xv, xb, cache, commit, root, local_alpha, abi_table_validation, accepted = sys.argv[1:]
 ibtool_compat = os.environ.get('HAO_ENABLE_XCODE27_IBTOOL_COMPAT', 'YES') == 'YES'
 patch=os.path.join(root,'patches/hao-runtime/xcode27-tahoe.patch')
 with open(os.path.join(root,'releases/prebuilt-tahoe.json')) as handle:
@@ -185,11 +205,23 @@ for base, dirs, names in os.walk(out):
         files[os.path.relpath(p,out)]=sha(p)
 m={'schema_version':1,'status':'alpha' if local_alpha == 'YES' else 'staged','target':{'architecture':'x86_64','macos_version':osver,'macos_build':osbuild},
    'xcode':{'version':xv,'build':xb},'cache':{'uuid':cache},'guest_cache':guest_cache,
-   'features':{'xcode27_ibtoold_compat':ibtool_compat},
+   'skeletons':{'pairs':sum(1 for name in os.listdir(os.path.join(out,'skeletons')) if name.endswith('.skel')),
+                'source':'local-xcode-generation' if not os.environ.get('HAO_REUSE_SKELETONS_FROM') else 'validated-cache-reuse'},
+   'features':{'xcode27_ibtoold_compat':ibtool_compat,'swift_compat_helper':True},
+   'abi_tables':{'host_cache_validation':abi_table_validation,'host_cache_uuid':cache},
+   'compatible_with_host_cache':abi_table_validation == 'passed',
+   'release_eligible':accepted == 'YES' and abi_table_validation == 'passed',
    'hao':{'repository':'https://github.com/lythka/hao-runtime.git','base_commit':commit,
           'patch':'patches/hao-runtime/xcode27-tahoe.patch','patch_sha256':sha(patch)},
    'artifact':{'filename':None,'url':None,'sha256':None},'files_sha256':files,
    'release_note':'Staged locally. Do not mark released until end-to-end acceptance passes.'}
+if m['release_eligible']:
+    m['status']='alpha'
+    m['release_note']='Maintainer marked the validated runtime as accepted after end-to-end testing.'
+elif abi_table_validation != 'passed':
+    m['compatible_with_host_cache']=False
+    m['release_eligible']=False
+    m['release_note']='Local diagnostic alpha only: existing ABI tables did not validate against the host cache. Not for distribution.'
 with open(os.path.join(out,'manifest.json'),'w') as f: json.dump(m,f,indent=2,sort_keys=True); f.write('\n')
 PY
 

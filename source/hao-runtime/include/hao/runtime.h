@@ -639,6 +639,8 @@ void hao_jit_alias(uint64_t entry, uint64_t guest);
 uint64_t hao_sig_thunk(uint64_t guest, void *sig);   /* sig: an hsig* (abi.c); 0 if none can be made */
 uint64_t hao_sig_thunk_target(uint64_t thunk);
 void hao_jit_fork_child(void);         /* fork child: re-initialise the module's mutexes */
+void hao_jit_fork_prepare(void);        /* pause W^X aliases before fork */
+void hao_jit_fork_parent(void);         /* resume W^X aliases in the parent */
 /* W^X (jit.c): hao's executable memory (code cache, Swift islands) is read/execute only. hao_wx_region
  * makes MAP_JIT memory mapped read/write (not executable) such a region; a write maps the bytes it
  * changes read/write elsewhere for its duration: hao_wx_begin (NULL: frozen, a fork child on an Intel
@@ -730,7 +732,7 @@ bool hao_swift_gencall_opaque_requirements(const char *d);
 /* A guest call of swift_dynamicCast(dest, src, srcType, targetType, flags) (swiftvalue.c): before, the source is
  * lent native-encoded (a copy in x1); after, a successful cast's destination gets the guest's encoding. NATIVE
  * the call's address: false when it is not swift_dynamicCast. */
-typedef struct { void *copy; uint64_t dest; const void *target; } hao_dyncast_call;
+typedef struct { void *copy; uint64_t dest; const void *target; bool force_failure; } hao_dyncast_call;
 bool hao_swift_dyncast_before(hao_cpu *c, uint64_t native, hao_dyncast_call *k);
 void hao_swift_dyncast_after(hao_cpu *c, hao_dyncast_call *k);
 bool hao_swift_genres_call(hao_cpu *c, uint64_t native, hao_genres_call *call);

@@ -360,6 +360,18 @@ bool hao_varsniff_call(hao_thread *t, uint64_t fn, int ngp, int nfp, char narrow
             memcpy(&stk[ns], &ld, 10);
             ns += 2;
         } else {
+            if (ty_k == 'o' && s && s < 0x1000) {
+                /* Objective-C tagged pointers use high address bits on this
+                 * host; a low-page value cannot be a valid object. Treat the
+                 * malformed guest value as nil so Foundation's %@ formatter
+                 * can continue instead of dereferencing (for example) 0x10.
+                 * This is intentionally limited to object format slots. */
+                static uint32_t warned_bad_format_object;
+                if (!__atomic_exchange_n(&warned_bad_format_object, 1, __ATOMIC_RELAXED) && hao_verbose)
+                    fprintf(stderr, "hao: replaced invalid low-address %%@ argument %#llx with nil\n",
+                            (unsigned long long)s);
+                s = 0;
+            }
             if (hao_is_guest_function(s)) s = hao_thunk_for(s);
             if (gi < 6) gpr[gi++] = s;
             else stk[ns++] = s;

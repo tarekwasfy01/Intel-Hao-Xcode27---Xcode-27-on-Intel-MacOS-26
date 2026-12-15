@@ -30,15 +30,38 @@ The complete phase-by-phase implementation and recovery notes are in the
 7. Embed Hao into the universal Xcode launcher and all scanned ARM-only
    program images, preserving library validation. This modifies Xcode in
    place; the original Apple XIP is the recovery source.
-8. Preserve optional unsupported platforms outside the Xcode bundle, install
+8. Before touching Xcode, check that CoreSimulator 1051.54 is present and
+   simulator services are idle. Then add the legacy screen fields that Tahoe
+   CoreSimulator expects to
+   each Xcode 27 simulator device profile. The installer uses the profile's
+   existing `capabilities.plist`, saves original `profile.plist` files in a
+   dated system backup, and records the change for rollback. This is profile
+   metadata compatibility only; it does not install a simulator runtime or
+   claim that Simulator boot works.
+9. Preserve optional unsupported platforms outside the Xcode bundle, install
    the visible launcher, register it, hide the embedded Xcode app, and start
    it via launchd in the logged-in GUI session.
-9. Leave Xcode System Components to Xcode's UI. The alpha does not install
-   simulator runtimes or additional developer tools.
-10. Start the resumable usage-aware Hao AOT cache worker after GUI launch. It
+10. Leave Xcode System Components to Xcode's UI. The alpha does not install
+    simulator runtimes or additional developer tools.
+11. Start the resumable usage-aware Hao AOT cache worker after GUI launch. It
    polls Hao JIT-use records every 30 seconds while Xcode is running, queues
    eligible images into Hao's trusted system cache, and preserves per-image
    completion state for later plugin activity and resume.
+12. Register a per-user NullMoth provider worker. Hao queues a canonical path
+    for a provider miss while immediately retaining its guest/JIT path; the
+    worker validates it against Xcode, Apple system, or Developer framework
+    paths, hashes it off-thread, then translates and validates one provider at
+    a time in the user cache. Provider metadata binds the result to the exact
+    translator/runtime fingerprint so updates refresh stale entries. The
+    worker resumes after interruption and keeps Xcode files untouched. A
+    separate GUI action can run the broad ARM-only dylib scan; the scan pauses
+    before a 10 GiB free-space reserve by default.
+
+If the profile metadata must be restored, run the bundled
+`repair-xcode27-simulator-profile-compat.py --restore` helper as administrator.
+The originals are also retained under
+`/Library/Developer/CoreSimulator/Profiles/DeviceTypes/` in a dated
+`.Intel-Hao-Xcode27-profile-schema-*` backup directory.
 
 ## Resume behavior
 
@@ -68,8 +91,10 @@ asset becomes the newest candidate and its changed digest prompts the user to
 install it. A new tag is optional. The candidate must retain the established
 asset naming pattern and target the pinned Tahoe/Xcode build.
 
-The runtime `.tar.gz` includes its own `manifest.json`; no sidecar manifest is
-needed. GitHub's API-provided SHA-256 digest is obtained automatically. The
+The runtime `.tar.gz` includes its own `manifest.json`. New runtime
+assets also require the matching `.tar.gz.manifest.json` sidecar for the
+compatibility check before installation. The pinned legacy asset can be reused
+without migration. GitHub's API-provided SHA-256 digest is obtained automatically. The
 installer resumes the download under
 `~/Library/Application Support/Intel-Hao-Xcode27/runtime-updates/<sha256>/`,
 checks the completed archive against that digest, checks archive paths and
@@ -92,6 +117,7 @@ separate update mechanism.
 
 There is no full Xcode backup. A failure during the in-place embed may require
 restoring from the original XIP. The package does not include Apple software,
-Xcode 26 binaries, simulator repair scripts, or a Homebrew installation. The
-current simulator path remains broken; Settings is intermittent. See
+Xcode 26 binaries, simulator runtimes, or a Homebrew installation. Profile
+metadata compatibility does not fix CoreSimulatorService or simulator boot.
+Settings is intermittent. See
 [STATUS.md](STATUS.md).

@@ -8,7 +8,22 @@ into Hao or that Xcode 27 on macOS 26 will work.
 ## Hao runtime: the actual foundation
 
 Upstream: [lythka/hao-runtime](https://github.com/lythka/hao-runtime), pinned
-here at `d25585f7d4ad1215953fc0ee2fe9876c339e5944`. Rechecked on 2026-12-11: upstream `main` resolves to the same commit, so no additional upstream source changes were pending. The complete source plus the applied project integration lives in `source/hao-runtime/`; the integration patch is `patches/hao-runtime/xcode27-tahoe.patch` (SHA-256 `685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`). It was regenerated against the pinned tree and `git apply --check` passes. Existing prebuilt release artifacts still use the earlier base recorded in their manifest; updating vendored source alone does not update those binaries.
+here at `d25585f7d4ad1215953fc0ee2fe9876c339e5944`. The repository was cloned
+and checked on 2026-12-13; `main` still points to this exact commit, dated
+2026-12-08. The newest other fetched branch is
+`runtime/20261124-xcode-ios` (2026-11-24), so no newer commit was available to
+integrate. The clone is retained at
+`.work/hao-runtime-upstream-20261213-retry`. Every one of its 1,140 source
+paths exists in the 1,629-file vendored tree, with 40 common files differing
+because this tree also carries project modifications; preserve those local
+differences during future upstream refreshes. The integration patch's last
+recorded SHA-256 is
+`685401a2dc2a0566e1ecc9b92663c9c6bb0cc34b5d0e0419c2cb4176d716f44c`, but the
+patch is stale: reverse-apply fails in `runtime.c` and `dsc.c`. Treat the full
+vendored source tree as canonical until the patch is regenerated from the exact
+pinned upstream tree. Existing prebuilt release artifacts still use the
+earlier base recorded in their manifest; updating vendored source alone does
+not update those binaries.
 
 The upstream describes an ARM64/ARM64e-on-Intel runtime with a Mach-O loader,
 interpreter, JIT, AOT cache support, and bridges between guest code and native

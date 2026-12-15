@@ -401,6 +401,7 @@ static int wx_frozen;                  /* a fork child that could not take the m
 #define WX_SLOTS (WX_WINDOW / WX_SLOT) /* 32 */
 static uintptr_t wx_window;            /* reserved (no access) for the write mappings, which replace a part */
 static uint64_t wx_busy;               /* a bit per slot with a write mapping in it */
+static int wx_forking;                 /* at-fork gate: no write mapping may span fork */
 static uint64_t wx_rand;               /* xorshift state: no lock (arc4random has one) */
 static uint64_t st_wx;
 static int wx_cow_defeatured;          /* no memory entries of private memory: every region refused */
@@ -544,14 +545,22 @@ void *hao_wx_begin(void *x, size_t n, hao_wx_win *win)
     uint64_t rnd = __atomic_load_n(&wx_rand, __ATOMIC_RELAXED);
     rnd ^= rnd << 13; rnd ^= rnd >> 7; rnd ^= rnd << 17;
     __atomic_store_n(&wx_rand, rnd, __ATOMIC_RELAXED);
-    /* a free slot from a random one on, and a random page in it */
-    unsigned slot = WX_SLOTS;
-    for (unsigned k = 0; k < WX_SLOTS && slot == WX_SLOTS; k++) {
-        unsigned s = (unsigned)((rnd + k) % WX_SLOTS);
-        uint64_t bit = 1ull << s;
-        if (!(__atomic_fetch_or(&wx_busy, bit, __ATOMIC_ACQ_REL) & bit)) slot = s;
+    /* A fork child rebuilds this address window. Gate new writers and make a
+     * reservation visible before checking the gate again, so fork_prepare
+     * cannot miss a writer which is about to install a write mapping. */
+    unsigned slot;
+    for (;;) {
+        while (__atomic_load_n(&wx_forking, __ATOMIC_ACQUIRE)) usleep(100);
+        slot = WX_SLOTS;
+        for (unsigned k = 0; k < WX_SLOTS && slot == WX_SLOTS; k++) {
+            unsigned s = (unsigned)((rnd + k) % WX_SLOTS);
+            uint64_t bit = 1ull << s;
+            if (!(__atomic_fetch_or(&wx_busy, bit, __ATOMIC_ACQ_REL) & bit)) slot = s;
+        }
+        if (slot == WX_SLOTS) wx_fail("W^X: every slot of the write window is in use; range, error:", lo, hi, 0);
+        if (!__atomic_load_n(&wx_forking, __ATOMIC_ACQUIRE)) break;
+        __atomic_fetch_and(&wx_busy, ~(1ull << slot), __ATOMIC_RELEASE);
     }
-    if (slot == WX_SLOTS) wx_fail("W^X: every slot of the write window is in use; range, error:", lo, hi, 0);
     mach_vm_address_t w = wx_window + slot * WX_SLOT + ((rnd >> 8) % ((WX_SLOT - (hi - lo)) / WX_PAGE + 1)) * WX_PAGE;
     kern_return_t kr = mach_vm_map(mach_task_self(), &w, hi - lo, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, r->entry, lo - r->x,
                                    FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
@@ -559,6 +568,20 @@ void *hao_wx_begin(void *x, size_t n, hao_wx_win *win)
     *win = (hao_wx_win){a, (uintptr_t)w, hi - lo};
     __atomic_fetch_add(&st_wx, 1, __ATOMIC_RELAXED);
     return (void *)((uintptr_t)w + (a - lo));
+}
+
+/* No runtime mutex is held here: fork_prepare runs before libSystem's own
+ * prepare handlers. It only closes the W^X writer gate and drains active
+ * aliases, avoiding a child snapshot with a write alias installed. */
+void hao_jit_fork_prepare(void)
+{
+    __atomic_store_n(&wx_forking, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&wx_busy, __ATOMIC_ACQUIRE)) usleep(100);
+}
+
+void hao_jit_fork_parent(void)
+{
+    __atomic_store_n(&wx_forking, 0, __ATOMIC_RELEASE);
 }
 
 /* The write is done: `written` bytes from its start changed */
@@ -595,19 +618,29 @@ bool hao_wx_write(void *x, const void *src, size_t n)
 static void wx_fork_child(void)
 {
 #ifdef HAO_TEST_SWITCHES
-    const bool intel = hao_opt.fork_noexec;
+    const bool intel = !wx_rosetta || hao_opt.fork_noexec;
 #else
-    const bool intel = false;
+    const bool intel = !wx_rosetta;
 #endif
     wx_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-    /* another thread's write mapping was not inherited: its slot is a hole now; the whole window reserved again */
+    /* A native Intel child is frozen below; it will never map a write slot.
+     * Drop the inherited write window instead of replacing its slots in place:
+     * a slot may have been mapped by another thread at fork, and fixed-overwrite
+     * of that mixed reservation can kill the child on Intel macOS. Rosetta needs
+     * the reserved window again because its child can reacquire W^X entries. */
     if (wx_window) {
-        mach_vm_address_t w = wx_window;
-        if (mach_vm_map(mach_task_self(), &w, WX_WINDOW, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL, 0, FALSE,
-                        VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_COPY) != KERN_SUCCESS)
-            __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
+        if (intel) {
+            if (mach_vm_deallocate(mach_task_self(), wx_window, WX_WINDOW) == KERN_SUCCESS) wx_window = 0;
+            else __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
+        } else {
+            mach_vm_address_t w = wx_window;
+            if (mach_vm_map(mach_task_self(), &w, WX_WINDOW, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL, 0, FALSE,
+                            VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_COPY) != KERN_SUCCESS)
+                __atomic_store_n(&wx_frozen, 1, __ATOMIC_RELAXED);
+        }
     }
     wx_busy = 0;
+    wx_forking = 0;
     uint32_t k = __atomic_load_n(&wx_n, __ATOMIC_ACQUIRE);
     bool ok = true;
     for (uint32_t i = 0; i < k; i++) {

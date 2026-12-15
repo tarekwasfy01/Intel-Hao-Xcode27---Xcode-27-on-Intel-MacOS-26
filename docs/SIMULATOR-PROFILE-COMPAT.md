@@ -2,28 +2,33 @@
 
 ## Finding
 
-The host currently has CoreSimulator 1051.54. Xcode 27 device profiles store
-screen dimensions in `Contents/Resources/capabilities.plist` under
-`capabilities.ScreenDimensionsCapability`, while this older host parser expects
-legacy fields in the adjacent `profile.plist`:
+The host currently has CoreSimulator 1051.54. Device profiles can store screen
+dimensions in `Contents/Resources/capabilities.plist` under
+`capabilities.ScreenDimensionsCapability`; older profile records instead use
+`capabilities.displays`. The host parser expects legacy fields in the adjacent
+`profile.plist`, so the repair reads both formats:
 
 | Legacy field | Value copied from the same Xcode 27 profile |
 | --- | --- |
 | `mainScreenWidth` | `main-screen-width` |
 | `mainScreenHeight` | `main-screen-height` |
 | `mainScreenScale` | `main-screen-scale` |
-| `mainScreenWidthDPI` | `main-screen-pitch` |
-| `mainScreenHeightDPI` | `main-screen-pitch` |
+| `mainScreenWidthDPI` | `main-screen-pitch`, or primary display `hdpi` |
+| `mainScreenHeightDPI` | `main-screen-pitch`, or primary display `vdpi` |
 
 No device profile is borrowed from Xcode 26. The conversion only adds a legacy
-field when the current profile provides a positive numeric source value and
-does not overwrite a field that is already present.
+field when the current profile provides a positive numeric source value. It
+accepts both numbers and numeric strings, and replaces only missing or invalid
+legacy values; valid existing values are preserved.
 
-## Local tool and recovery
+## Installer integration and recovery
 
 `scripts/repair-xcode27-simulator-profile-compat.py` defaults to a read-only
-dry run. It is not included in the public installer payload because simulator
-support is still unverified.
+dry run and is bundled in the installer. During the single privileged
+deployment phase, the installer checks host readiness before touching Xcode,
+then applies it before launching Xcode. This only
+addresses profile metadata discovery; it does not claim that simulator
+runtime installation or device boot works.
 
 ```sh
 /usr/bin/python3 scripts/repair-xcode27-simulator-profile-compat.py
@@ -40,20 +45,27 @@ does not require root outside the system profile directory.
 
 ## Verification state (2026-12-11)
 
-- Dry run found 124 Xcode 27 profiles with one or more missing legacy fields.
-- A three-profile temporary copy passed dry-run, apply, field validation and
-  restore checks. No system profiles were modified in this verification.
-- The active CoreSimulatorService is unhealthy: native `simctl` reports an
-  invalid service connection, cannot start simdiskimaged and cannot discover
-  runtimes or device types. Passing `--profiles` cannot validate service
-  discovery while that service is unavailable.
-- Therefore this is a well-tested reversible compatibility transformation,
-  not a confirmed simulator or iOS build fix. After applying on a test host,
+- The first system run added fields to 124 profiles, and a subsequent run
+  reported eight more changed. A follow-up `simctl` pass still reported missing
+  fields: those profiles stored dimensions as numeric strings, which the first
+  parser did not convert. The helper now parses numeric strings and validates
+  existing values rather than trusting key presence. Reapply the corrected
+  helper before post-fix verification.
+- A two-profile fixture matching the numeric-string Xcode profile schema
+  passed dry-run, apply, positive-value validation, zero-pending dry-run and
+  restore checks. After restore, the dry-run correctly detects both fixtures
+  again.
+- Native `simctl` still reports an invalid CoreSimulatorService connection,
+  cannot start simdiskimaged and cannot discover runtimes or device types. Its
+  log also says it cannot write to the user's CoreSimulator log directory in
+  this execution context. Service health therefore remains unverified.
+- Therefore this is a fixture-validated reversible compatibility
+  transformation, not a confirmed simulator or iOS build fix. After applying,
   restart CoreSimulator and verify native `simctl list devicetypes`, runtime
   discovery, device creation/boot, then an Xcode 27 asset compile and build.
 
-The local orchestrator `scripts/repair-local-intel-simulator.sh` now uses this
+The local orchestrator `scripts/repair-local-intel-simulator.sh` uses this
 same-Xcode profile conversion instead of replacing device profiles with an
-Xcode 26 donor set. It still uses the separate Xcode 26.5 framework overlay
-for Intel host slices; that overlay remains experimental and excluded from
-the public installer.
+Xcode 26 donor set. It still uses a separate Xcode 26.5 framework overlay for
+Intel host slices; that overlay remains experimental and excluded from the
+public installer.

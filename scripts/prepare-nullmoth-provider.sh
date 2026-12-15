@@ -38,8 +38,8 @@ devdir="${DEVELOPER_DIR:-}"
 export DEVELOPER_DIR="$devdir"
 export ARM2X86_LLVM="$llvm"
 export PYTHONUNBUFFERED=1
-python=${INTEL_HAO_TRANSLATION_PYTHON:-"$devdirinstaller_python"}
-[[ -x "$python" ]] || python=$(/usr/bin/which python3 2>/dev/null || true)
+python=${INTEL_HAO_TRANSLATION_PYTHON:-}
+if [[ -z "$python" || ! -x "$python" ]]; then python=$(/usr/bin/which python3 2>/dev/null || true); fi
 [[ -x "$python" ]] || { echo "Python 3 is unavailable." >&2; exit 69; }
 "$python" -c 'import sys; sys.exit(0 if sys.version_info >= (3,9) else 1)' || {
     echo "NullMoth xlat2 requires Python 3.9 or newer." >&2; exit 69;
@@ -66,6 +66,12 @@ done
 if [[ -z "$sdk" ]]; then sdk=$(/usr/bin/xcrun --show-sdk-path 2>/dev/null || true); fi
 [[ -x "$lipo" && -x "$otool" && -x "$clang" && -x "$nm" && -f "$abi_source" ]] || { echo "Native lipo, otool, nm, clang, or NullMoth ABI bridge source is missing." >&2; exit 69; }
 [[ -d "$sdk" ]] || { echo "Native macOS SDK is missing from the selected developer tools." >&2; exit 69; }
+tool_fingerprint=${INTEL_HAO_NULLMOTH_TOOL_FINGERPRINT:-}
+if [[ -z "$tool_fingerprint" ]]; then
+    tool_fingerprint=$(INTEL_HAO_NULLMOTH_PAYLOAD="$payload" DEVELOPER_DIR="$devdir" \
+        /bin/bash "$root/scripts/nullmoth-provider-fingerprint.sh")
+fi
+[[ "$tool_fingerprint" =~ ^[0-9a-f]{64}$ ]] || { echo "Could not identify the NullMoth translation toolchain." >&2; exit 69; }
 archs=$("$lipo" -archs "$source" 2>/dev/null || true)
 if [[ " $archs " == *" x86_64 "* ]]; then
     echo "Native x86_64 slice already exists; Hao will use the original library."
@@ -89,6 +95,7 @@ if [[ -e "$dest" ]]; then
        /usr/bin/grep -qx 'format=NullMoth-xlat2-dylib-v5' "$dest/provider.meta" &&
        [[ -d "$dest/MacOS-arm2x86" ]] &&
        /usr/bin/grep -qx "source_sha256=$digest" "$dest/provider.meta" &&
+       /usr/bin/grep -qx "tool_fingerprint=$tool_fingerprint" "$dest/provider.meta" &&
        /usr/bin/grep -qx "provider_sha256=$existing_provider_hash" "$dest/provider.meta" &&
        /usr/bin/grep -qx "abi_sha256=$(/usr/bin/shasum -a 256 "$dest/abi-compat.dylib" | /usr/bin/awk '{print $1}')" "$dest/provider.meta" &&
        /usr/bin/grep -qx 'status=ready' "$dest/provider.meta"; then
@@ -128,7 +135,7 @@ umask 077
 stage=$(/usr/bin/mktemp -d "$cache/.provider-$digest.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/work"
-jobs=${INTEL_HAO_TRANSLATION_JOBS:-4}
+jobs=${INTEL_HAO_TRANSLATION_JOBS:-2}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "INTEL_HAO_TRANSLATION_JOBS must be positive." >&2; exit 64; }
 echo "[NullMoth provider] Translating ARM-only dynamic library: $source (guest base $bundle_base)"
 if ! ARM2X86_BUNDLE_BASE="$bundle_base" ARM2X86_TRANSLATE_ABS_ARM64_DEPS=1 /usr/bin/nice -n 15 \
@@ -193,6 +200,7 @@ abi_digest=$(/usr/bin/shasum -a 256 "$stage/abi-compat.dylib" | /usr/bin/awk '{p
 {
     echo 'format=NullMoth-xlat2-dylib-v5'
     echo "source_sha256=$digest"
+    echo "tool_fingerprint=$tool_fingerprint"
     echo "provider_sha256=$provider_digest"
     echo "abi_sha256=$abi_digest"
     printf '%s\n' "$swiftcc_counts"

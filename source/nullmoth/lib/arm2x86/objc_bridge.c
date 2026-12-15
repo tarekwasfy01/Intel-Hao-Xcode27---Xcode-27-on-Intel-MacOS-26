@@ -21,6 +21,7 @@ extern void NSGetSizeAndAlignment(const char *, unsigned long *, unsigned long *
 extern void objc_msgSendSuper2(void); extern void objc_msgSendSuper2_stret(void);
 
 static void die2(const char *m, const char *a) { fprintf(a2x_errf(), "FATAL: objc_bridge: %s %s\n", m, a ? a : ""); abort(); }
+static const char *a2x_diag_class, *a2x_diag_selector, *a2x_diag_encoding;
 #define RX(i) (((uint64_t *)__arm2x86_rf)[i])
 #define RV(j) (__arm2x86_rf + 80 + 16 * (j))
 
@@ -184,7 +185,17 @@ static const char *parse_type(const char *t, ffi_type **out) {
             if (*p == '[') {
                 const char *q = p + 1; int cnt = 0;
                 while (*q >= '0' && *q <= '9') cnt = cnt * 10 + (*q++ - '0');
-                ffi_type *et; q = parse_type(q, &et);
+                ffi_type *et;
+                /* CoreThemeDefinition emits {?=[4]} for its four 16-byte
+                   opaque transformation columns. The element encoding is
+                   omitted by Apple's metadata, so accept only this exact
+                   struct shape and model each column as an opaque 16-byte
+                   ABI unit. Other incomplete array encodings remain errors. */
+                if (p == start + 3 && cnt == 4 && *q == ']' && q[1] == '}') {
+                    et = &ffi_type_longdouble;
+                } else {
+                    q = parse_type(q, &et);
+                }
                 if (*q == ']') q++;
                 if (cnt > (1 << 20)) die2("struct array member too large to bridge", start);
                 if (n + cnt + 1 >= cap) { while (n + cnt + 1 >= cap) cap *= 2; el = realloc(el, (size_t)cap * sizeof *el); if (!el) die2("out of memory parsing struct", start); }
@@ -223,6 +234,13 @@ static const char *parse_type(const char *t, ffi_type **out) {
         return t; }
     case 'D': die2("long double argument (arm64 double, x86 80-bit — not bridged)", t);
     }
+    fprintf(a2x_errf(), "objc_bridge: parser context class=%s selector=%s full_encoding=%s offset=%td unexpected_tail=%s\n",
+            a2x_diag_class ? a2x_diag_class : "(unknown)",
+            a2x_diag_selector ? a2x_diag_selector : "(unknown)",
+            a2x_diag_encoding ? a2x_diag_encoding : "(unknown)",
+            a2x_diag_encoding && t >= a2x_diag_encoding ? t - a2x_diag_encoding : (ptrdiff_t)-1,
+            t ? t : "(null)");
+    fflush(a2x_errf());
     die2("unknown type encoding", t); return t;
 }
 
@@ -455,15 +473,16 @@ static __thread int a2x_sret_via_x8;
 
 #define A2X_PLANS 4096
 #define A2X_PLAN_PROBE 8
+#define A2X_MAX_ARGS 128
 struct a2x_plan {
     Class cls; SEL sel;
     char *types;
     ffi_type *rt; int na; int simple;
     int bigpat;
-    ffi_type *at[24]; const char *aenc[24];
+    ffi_type *at[A2X_MAX_ARGS]; const char *aenc[A2X_MAX_ARGS];
 
-    unsigned char abytes[24];
-    unsigned char xform[24];
+    unsigned char abytes[A2X_MAX_ARGS];
+    unsigned char xform[A2X_MAX_ARGS];
     ffi_cif cif;
 };
 static struct a2x_plan *g_plans[A2X_PLANS];
@@ -506,7 +525,7 @@ static struct a2x_plan *a2x_plan_add(Class cls, SEL sel, const char *types) {
     const char *t = p->types;
     t = parse_type(t, &p->rt); while (*t >= '0' && *t <= '9') t++;
     while (*t) {
-        if (p->na == 24) { free(p->types); free(p); return 0; }
+        if (p->na == A2X_MAX_ARGS) { free(p->types); free(p); return 0; }
         p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na]);
         while (*t >= '0' && *t <= '9') t++; p->na++;
     }
@@ -671,7 +690,7 @@ static void msg_send(int super) {
 
     ffi_type *rt = 0; int na = 0; ffi_type *const *at = 0; const char *const *aenc = 0; ffi_cif *cif = 0;
     const char *sig = 0;
-    ffi_type *at_l[24]; const char *aenc_l[24]; ffi_cif cif_l;
+    ffi_type *at_l[A2X_MAX_ARGS]; const char *aenc_l[A2X_MAX_ARGS]; ffi_cif cif_l;
     if (!pl) {
     char tbuf[512]; char *types = tbuf; size_t tcap = sizeof tbuf; types[0] = 0;
     if (m) {
@@ -704,7 +723,7 @@ static void msg_send(int super) {
                 signature, sel_registerName("methodReturnType"));
             unsigned long count = ((unsigned long (*)(id, SEL))objc_msgSend)(
                 signature, sel_registerName("numberOfArguments"));
-            if (count > 24) die2("more than 24 arguments", sel_getName(sel));
+            if (count > A2X_MAX_ARGS) die2("too many forwarded arguments", sel_getName(sel));
             if (!ret_type) die2("invalid forwarded return encoding", sel_getName(sel));
 
             size_t need = strlen(ret_type) + 1;
@@ -730,7 +749,7 @@ static void msg_send(int super) {
     if (!types[0]) die2("no method / type encoding for selector", sel_getName(sel));
 
     const char *t = types; t = parse_type(t, &rt); while (*t >= '0' && *t <= '9') t++;
-    while (*t) { if (na == 24) die2("more than 24 arguments", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_type(t, &at_l[na]);
+    while (*t) { if (na == A2X_MAX_ARGS) die2("too many arguments", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_type(t, &at_l[na]);
                  while (*t >= '0' && *t <= '9') t++; na++; }
     if (na < 2) die2("encoding has no self/_cmd", types);
     sig = types;
@@ -824,7 +843,7 @@ static void msg_send(int super) {
     if (need > 65536) die2("arguments larger than 64 KiB in total", sig);
     unsigned char *arena = (unsigned char *)(((uintptr_t)__builtin_alloca(need + 15) + 15) & ~(uintptr_t)15);
     memset(arena, 0, need);
-    unsigned char *store[24]; void *av[24];
+    unsigned char *store[A2X_MAX_ARGS]; void *av[A2X_MAX_ARGS];
     { size_t o = 0; for (int i = 0; i < na; i++) { store[i] = arena + o; o += ((at[i]->size < 8 ? 8 : at[i]->size) + 15 + 32) & ~15UL; } }
     int ngrn = 0, nsrn = 0; unsigned long nsaa = __arm_sp;
     for (int i = 0; i < na; i++) {
@@ -1192,7 +1211,7 @@ void __arm2x86_abi_CGRectEqualToRect(void) {
 }
 extern void __arm2x86_call_rf(unsigned long imp);
 void __arm2x86_ensure_stack(void);
-struct imp_ctx { unsigned long imp; ffi_cif cif; ffi_type *at[24]; const char *aenc[24]; int na; ffi_type *rt; char *types; };
+struct imp_ctx { unsigned long imp; ffi_cif cif; ffi_type *at[A2X_MAX_ARGS]; const char *aenc[A2X_MAX_ARGS]; int na; ffi_type *rt; char *types; };
 
 static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     struct imp_ctx *c = ud; (void)cif;
@@ -1338,7 +1357,7 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
 
     c->types = strdup(types);
     const char *t = parse_type(c->types, &c->rt); while (*t >= '0' && *t <= '9') t++;
-    while (*t) { if (c->na == 24) die2("> 24 args", selname); c->aenc[c->na] = skipq(t); t = parse_type(t, &c->at[c->na]);
+    while (*t) { if (c->na == A2X_MAX_ARGS) die2("too many arguments", selname); c->aenc[c->na] = skipq(t); t = parse_type(t, &c->at[c->na]);
                  while (*t >= '0' && *t <= '9') t++; c->na++; }
 
     if (ffi_prep_cif(&c->cif, FFI_DEFAULT_ABI, (unsigned)c->na, c->rt, c->at) != FFI_OK) die2("ffi_prep_cif (closure)", selname);
@@ -1426,8 +1445,10 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
             sel = sel_registerName(*(const char **)e); types = *(const char **)(e + 8); imp = *(unsigned long *)(e + 16);
         }
         const char *sn = sel_getName(sel);
+        a2x_diag_class = class_getName(cls); a2x_diag_selector = sn; a2x_diag_encoding = types;
         int is_ctor = 0;
         IMP ni = make_imp(imp, types, sn);
+        a2x_diag_class = a2x_diag_selector = a2x_diag_encoding = NULL;
         if (a2x_is_cxx_structor(sn, &is_ctor)) {
 
             if (is_ctor && cxx_ctor_out) *cxx_ctor_out = ni;

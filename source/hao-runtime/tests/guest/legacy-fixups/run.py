@@ -2,6 +2,7 @@
 """Legacy pointer fixups: own CLI and two guest dylibs versus native ARM."""
 import json
 import os
+import platform
 from pathlib import Path
 import struct
 import subprocess
@@ -43,7 +44,9 @@ for arch in ('arm64','x86_64'):
         if binary!='main': assert sizes[2], 'dylib must exercise weak-bind definitions'
         if binary!='liba.dylib': assert sizes[1] and sizes[3], 'must exercise bind and lazy-bind'
 
-reference=command([OUT/'arm64/main']).stdout
+host_arch = platform.machine()
+reference_arch = 'arm64' if host_arch in ('arm64', 'aarch64') else 'x86_64'
+reference=command([OUT/reference_arch/'main']).stdout
 expected=b'rebase=37 addend=29 indirect=22 calls=34,37 missing=1 weak_values=23,23 weak_identity=1 stable_identity=1\n'
 assert reference==expected, reference
 cache=OUT/'aot'
@@ -53,12 +56,15 @@ for binary in ('liba.dylib','libb.dylib','main'):
     p=command([HAO,'--aot','--cache',cache,OUT/'arm64'/binary],aot_env)
     (OUT/('aot-build-'+binary+'.log')).write_bytes(p.stdout+p.stderr)
 rows=[]
-for mode,args,policy in [
-    ('native-arm',[OUT/'arm64/main'],env),
-    ('native-x86',[OUT/'x86_64/main'],env),
+comparisons = [
+    (f'native-{reference_arch}', [OUT/reference_arch/'main'], env),
     ('jit',[HAO,OUT/'arm64/main'],dict(env,HAO_NO_AOT='1')),
     ('interp',[HAO,'--interp',OUT/'arm64/main'],dict(env,HAO_NO_AOT='1')),
-    ('aot',[HAO,OUT/'arm64/main'],aot_env)]:
+    ('aot',[HAO,OUT/'arm64/main'],aot_env),
+]
+if reference_arch == 'arm64':
+    comparisons.append(('native-x86', [OUT/'x86_64/main'], env))
+for mode,args,policy in comparisons:
     p=command(args,policy)
     (OUT/(mode+'.out')).write_bytes(p.stdout)
     (OUT/(mode+'.err')).write_bytes(p.stderr)

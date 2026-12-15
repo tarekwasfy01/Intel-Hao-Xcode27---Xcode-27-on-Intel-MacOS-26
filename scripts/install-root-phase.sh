@@ -39,19 +39,47 @@ fi
 runtime="$xcode/Contents/MacOS/HaoRuntime"
 embedded_marker="$support/embedded-xcode-path"
 expected_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
+# Check that the host profile repair can run before embedding modifies Xcode.
+# If simulator services are active, stop here with the Xcode bundle untouched.
+echo "[simulator-profiles] Checking CoreSimulator 1051.54 and confirming simulator services are idle before installation changes."
+installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --preflight
 embedded_ok=NO
+runtime_matches_payload=NO
+if [[ -f "$runtime/libhao.dylib" && -f "$runtime/libhao_identity.dylib" &&
+      -f "$prebuilt/lib/libhao.dylib" && -f "$prebuilt/lib/libhao_identity.dylib" ]] &&
+   /usr/bin/cmp -s "$runtime/libhao.dylib" "$prebuilt/lib/libhao.dylib" &&
+   /usr/bin/cmp -s "$runtime/libhao_identity.dylib" "$prebuilt/lib/libhao_identity.dylib"; then
+    runtime_matches_payload=YES
+fi
+if [[ -f "$prebuilt/lib/libhao_swift_compat.dylib" ]] &&
+   ! /usr/bin/cmp -s "$runtime/libhao_swift_compat.dylib" "$prebuilt/lib/libhao_swift_compat.dylib"; then
+    runtime_matches_payload=NO
+fi
+tool_stubs_match_policy=NO
+if [[ -d "$runtime" ]] && installer_python "$payload/scripts/validate-xcode-tool-stubs.py" "$xcode"; then
+    tool_stubs_match_policy=YES
+fi
 if [[ -d "$runtime" && -f "$embedded_marker" ]]; then
     marker_path=$(sed -n '1p' "$embedded_marker")
     marker_build=$(sed -n '2p' "$embedded_marker")
     archs=$(/usr/bin/lipo -archs "$xcode/Contents/MacOS/Xcode" 2>/dev/null || true)
     if [[ "$marker_path" == "$xcode" && "$marker_build" == "$expected_build" &&
-          -f "$runtime/libhao.dylib" && -f "$runtime/libhao_identity.dylib" &&
+          "$runtime_matches_payload" == YES &&
+          "$tool_stubs_match_policy" == YES &&
           "$archs" == *x86_64* ]]; then
         embedded_ok=YES
     fi
 fi
 if [[ -d "$runtime" && "$embedded_ok" != YES ]]; then
-    echo "[privileged] Found an incomplete or unrecorded HaoRuntime in $xcode. Refusing to treat it as a completed embed. Resume must restore Xcode from the cached Apple XIP first." >&2
+    if [[ "$runtime_matches_payload" != YES ]]; then
+        echo "[privileged] The embedded Hao runtime does not match the installer's selected payload: $runtime" >&2
+        echo "[privileged] Refusing to launch Xcode with a stale runtime. Resume must restore pristine Xcode from the cached Apple XIP, then embed this payload." >&2
+    elif [[ "$tool_stubs_match_policy" != YES ]]; then
+        echo "[privileged] Xcode's actool/ibtoold stubs are stale or violate the required library-validation policy." >&2
+        echo "[privileged] Refusing to accept this existing embed; resume must restore pristine Xcode and re-embed the developer tools." >&2
+    else
+        echo "[privileged] Found an incomplete or unrecorded HaoRuntime in $xcode. Refusing to treat it as a completed embed. Resume must restore Xcode from the cached Apple XIP first." >&2
+    fi
     exit 73
 fi
 
@@ -61,11 +89,39 @@ if [[ "$embedded_ok" != YES ]]; then
     trap '/bin/rm -rf "$tmp"' EXIT
     TMPDIR="$tmp" INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE="$trust_unavailable" \
         /bin/bash "$payload/scripts/embed-xcode.sh" "$xcode" "$prebuilt"
+    /usr/bin/cmp -s "$runtime/libhao.dylib" "$prebuilt/lib/libhao.dylib" || {
+        echo "[privileged] Embedded libhao.dylib differs from the selected installer payload." >&2
+        exit 65
+    }
+    /usr/bin/cmp -s "$runtime/libhao_identity.dylib" "$prebuilt/lib/libhao_identity.dylib" || {
+        echo "[privileged] Embedded libhao_identity.dylib differs from the selected installer payload." >&2
+        exit 65
+    }
+    if [[ -f "$prebuilt/lib/libhao_swift_compat.dylib" ]]; then
+        /usr/bin/cmp -s "$runtime/libhao_swift_compat.dylib" "$prebuilt/lib/libhao_swift_compat.dylib" || {
+            echo "[privileged] Embedded Swift compatibility helper differs from the payload." >&2
+            exit 65
+        }
+    fi
+    installer_python "$payload/scripts/validate-xcode-tool-stubs.py" "$xcode"
     /bin/rm -rf "$tmp"
     trap - EXIT
     echo "[privileged] Hao embedding completed."
 else
     echo "[privileged] A completed Hao embed for this exact Xcode build is recorded; keeping the existing runtime."
+fi
+
+# Xcode 27 stores simulator screen dimensions in capabilities.plist while the
+# Tahoe CoreSimulator host (1051.54) still reads the legacy profile.plist
+# fields. Repair the host's profiles from their existing capabilities data,
+# with a dated rollback copy, before xcodebuild or the launcher probes them.
+echo "[simulator-profiles] Adding legacy screen fields required by the Tahoe CoreSimulator host; originals are backed up."
+installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --apply
+profile_status=$(installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py")
+echo "$profile_status"
+if ! /usr/bin/printf '%s\n' "$profile_status" | /usr/bin/grep -q '^Profiles needing legacy screen fields: 0$'; then
+    echo "[simulator-profiles] Profile verification found fields still missing; stopping before launcher deployment." >&2
+    exit 69
 fi
 
 /bin/mkdir -p "$support/disabled-platforms"
