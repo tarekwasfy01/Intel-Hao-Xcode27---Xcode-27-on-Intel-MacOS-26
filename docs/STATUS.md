@@ -1,5 +1,15 @@
 # Project status
 
+## Installer Beta 3.4 — missing skeleton recovery
+
+The installer now prepares missing linker skeletons for the exact local Xcode
+images before modifying the bundle. It also deduplicates the embedding list
+and separates hard-linked candidates before in-place writes. An isolated
+missing-skeleton generation test passed with the Accessibility Inspector.
+The reported hash was abbreviated, so its original file and exact failure
+sequence could not be established. A complete target-Mac install remains to
+be verified.
+
 ## Installer Beta 3.3 — universal image embedding
 
 A universal Accessibility Inspector image could be skipped by Hao when a

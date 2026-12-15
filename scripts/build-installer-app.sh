@@ -113,6 +113,7 @@ payload_scripts=(
     nullmoth-provider-fingerprint.sh
     validate-xcode-tool-stubs.py
     validate-hao-embed-tools.py
+    supplement-hao-skeletons.py
     scan-arm-only-dylibs.py
     nullmoth-provider-worker.sh
     list-xcode-universal-tools.sh

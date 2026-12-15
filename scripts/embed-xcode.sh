@@ -171,6 +171,18 @@ for tool in actool ibtool ibtoold; do
     printf '%s\n' "$path" >> "$asset_tools"
 done
 { printf '%s\n' "$main"; cat "$list" "$universal_tools" "$asset_tools"; } | /usr/bin/sort -u > "$coverage_list"
+image_list="$scan_dir/images"
+installer_python - "$main" "$list" "$universal_tools" "$asset_tools" > "$image_list" <<'PY'
+import os, sys
+main = os.path.realpath(sys.argv[1])
+paths = set()
+for listing in sys.argv[2:]:
+    with open(listing) as stream:
+        paths.update(line.rstrip('\n') for line in stream if line.rstrip('\n'))
+for path in sorted(paths):
+    if os.path.realpath(path) != main:
+        print(path)
+PY
 if [[ "$regenerate_skeletons" == YES ]]; then
     skeletons="$scan_dir/host-skeletons"
     /bin/mkdir -m 700 "$skeletons"
@@ -179,6 +191,8 @@ if [[ "$regenerate_skeletons" == YES ]]; then
         "$embed" "$stub" "$skeletons" "$xcode" "$selected_cache_dir" "$main" "$list" "$universal_tools" "$asset_tools"
 fi
 [[ -d "$skeletons" ]] || { echo "Stub skeletons missing: $skeletons" >&2; exit 69; }
+skeletons=$(installer_python "$root/scripts/supplement-hao-skeletons.py" \
+    "$embed" "$stub" "$selected_cache_dir" "$skeletons" "$coverage_list" "$scan_dir/supplemental-skeletons")
 installer_python - "$prebuilt/tools" "$skeletons" "$coverage_list" <<'PY'
 import hashlib, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -239,6 +253,25 @@ elif ! printf '%s\n' "$arm_signature" | grep -q '^Authority=Apple Mac OS Applica
 fi
 
 # Perform all source validation before changing anything inside Xcode.app.
+# Separate hard-linked paths before embedding. An in-place write to one alias
+# otherwise changes another candidate's hash before its skeleton is used.
+installer_python - "$coverage_list" <<'PY'
+import os, subprocess, sys, tempfile
+with open(sys.argv[1]) as stream:
+    paths = [line.rstrip('\n') for line in stream if line.rstrip('\n')]
+for path in paths:
+    info = os.stat(path)
+    if info.st_nlink <= 1:
+        continue
+    fd, temp = tempfile.mkstemp(prefix=".hao-unlink-", dir=os.path.dirname(path))
+    os.close(fd)
+    try:
+        subprocess.run(["/bin/cp", "-p", path, temp], check=True)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+PY
 runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
@@ -273,21 +306,9 @@ if v.returncode or "flags=" not in v.stderr or "runtime" not in v.stderr:
     raise SystemExit("embedded Xcode stub is missing its Hardened Runtime signature")
 PY
 
-count=$(installer_python "$root/scripts/embed-xcode-image-set.py" \
-    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$list")
-echo "Embedded the universal Xcode launcher and $count ARM-only program images."
-
-# Also route universal GUI developer tools and their executable helpers through
-# Hao. They can depend on ARM-only bundled frameworks (for example Icon
-# Composer -> CoreSVG), so leaving their native x86_64 slice active bypasses
-# Hao's guest dependency resolver and its NullMoth provider cache.
-translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
-    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$universal_tools")
-echo "Embedded $translated universal developer-tool executables through Hao."
-
-translated=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
-    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$asset_tools")
-echo "Embedded $translated Xcode asset-tool executables (actool, ibtool, ibtoold) through Hao with library validation retained."
+count=$(installer_python "$root/scripts/embed-xcode-image-set.py" --translate \
+    --x86-cache "$selected_cache_dir" "$embed" "$stub" "$skeletons" "$runtime" "$image_list")
+echo "Embedded $count Xcode program images and developer tools with library validation retained."
 installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode"
 
 # Swift invokes macro plug-in servers under a sandbox that permits executing
