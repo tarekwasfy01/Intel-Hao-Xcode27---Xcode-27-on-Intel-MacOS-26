@@ -1,5 +1,12 @@
 # Project status
 
+## Installer Beta 3.2 — embedder dependency fix
+
+Beta 3.1 omitted `hao_macho.py` from the installer’s standalone
+HaoEmbedTools directory. Beta 3.2 bundles the module and checks all local
+embedder imports before modifying Xcode. A missing-module negative test and
+a complete-directory import test passed. The runtime payload remains Beta 3.
+
 ## Installer Beta 3.1 — CoreSimulator profile policy
 
 Fixes an installation failure after license review when the host reports

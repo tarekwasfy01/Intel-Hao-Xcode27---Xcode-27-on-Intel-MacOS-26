@@ -61,6 +61,7 @@ else
     embed="$prebuilt/tools/hao-embed"
 fi
 echo "Using Hao embedder: $embed"
+installer_python "$root/scripts/validate-hao-embed-tools.py" "$(dirname "$embed")"
 stub="$prebuilt/bin/hao-stub"
 [[ -x "$prebuilt/bin/hao" && -f "$stub" && -f "$embed" ]] || {
     echo "Verified prebuilt Hao package not found at $prebuilt" >&2; exit 69;

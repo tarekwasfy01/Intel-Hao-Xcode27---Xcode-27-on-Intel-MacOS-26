@@ -112,6 +112,7 @@ payload_scripts=(
     prepare-nullmoth-provider.sh
     nullmoth-provider-fingerprint.sh
     validate-xcode-tool-stubs.py
+    validate-hao-embed-tools.py
     scan-arm-only-dylibs.py
     nullmoth-provider-worker.sh
     list-xcode-universal-tools.sh
@@ -128,7 +129,7 @@ done
 # embedder is Python and these modules are its complete local dependencies.
 hao_embed_tools="$resources/InstallerPayload/HaoEmbedTools"
 mkdir -p "$hao_embed_tools"
-for file in hao-embed hao_codesig.py hao_fat.py hao_root.py stub_identity_gate.py; do
+for file in hao-embed hao_codesig.py hao_fat.py hao_root.py hao_macho.py stub_identity_gate.py; do
     [[ -f "$root/source/hao-runtime/tools/$file" ]] || {
         echo "Missing bundled Hao embed source: $root/source/hao-runtime/tools/$file" >&2
         exit 69
@@ -141,9 +142,7 @@ chmod 0755 "$hao_embed_tools/hao-embed"
 # entitlement failure after the user has already modified Xcode.
 /usr/bin/python3 "$root/source/hao-runtime/tests/tools/test_hao_embed_entitlements.py" \
     "$hao_embed_tools/hao-embed"
-for file in hao_codesig.py hao_fat.py hao_root.py stub_identity_gate.py; do
-    [[ -f "$hao_embed_tools/$file" ]] || { echo "Bundled embedder dependency is missing: $file" >&2; exit 69; }
-done
+/usr/bin/python3 -I -B "$root/scripts/validate-hao-embed-tools.py" "$hao_embed_tools"
 python_archive=${INSTALLER_PYTHON_ARCHIVE:-}
 if [[ -n "$python_archive" ]]; then
     expected_python_sha=67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607
