@@ -878,12 +878,45 @@ static void exec_env_done(char **v, size_t len)
     errno = e;
 }
 
+extern char **environ;
+static int retry_embedded_exec(int error, const char *path, int search,
+                               char *const argv[], char *const envp[])
+{
+    typedef int (*retry_fn)(int, const void *, const char *, int, char *const [], char *const []);
+    retry_fn retry = (retry_fn)dlsym(RTLD_DEFAULT, "hao_spawn_retry_exec");
+    if (retry) return retry(error, (const void *)posix_spawn, path, search, argv, envp);
+    errno = error;
+    return -1;
+}
+
 static int hao_execve(const char *path, char *const argv[], char *const envp[])
 {
     size_t len = 0;
     char **v = hao_identity_exec_env2(path, argv, envp, &len);
     if (v == MAP_FAILED) return -1;
+    typedef bool (*tool_fn)(const char *, char *);
+    tool_fn tool = (tool_fn)dlsym(RTLD_DEFAULT, "hao_nullmoth_tool_path");
+    tool_fn native = (tool_fn)dlsym(RTLD_DEFAULT, "hao_native_xcode_tool_path");
+    char cached[PATH_MAX];
+    if ((native && native(path, cached)) || (tool && tool(path, cached)))
+        retry_embedded_exec(EBADARCH, path, 0, argv, v ? v : envp);
     int r = execve(path, argv, v ? v : envp);
+    int error = errno;
+    if (r < 0 && error == EBADARCH)
+        r = retry_embedded_exec(error, path, 0, argv, v ? v : envp);
+    exec_env_done(v, len);
+    return r;
+}
+
+static int hao_execvp(const char *path, char *const argv[])
+{
+    size_t len = 0;
+    char **v = hao_identity_exec_env2(path, argv, environ, &len);
+    if (v == MAP_FAILED) return -1;
+    int r = execvp(path, argv);
+    int error = errno;
+    if (r < 0 && error == EBADARCH)
+        r = retry_embedded_exec(error, path, 1, argv, v ? v : environ);
     exec_env_done(v, len);
     return r;
 }
@@ -906,8 +939,54 @@ static int hao_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_
     size_t len = 0;
     char **v = hao_identity_exec_env2(path, argv, envp, &len);
     if (v == MAP_FAILED) { int e = errno; errno = saved; return e; }
-    int r = posix_spawn(pid, path, fa, attr, argv, v ? v : envp);
+    typedef bool (*tool_fn)(const char *, char *);
+    typedef int (*retry_fn)(int, const void *, pid_t *, const char *,
+        const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const [], char *const []);
+    tool_fn tool = (tool_fn)dlsym(RTLD_DEFAULT, "hao_nullmoth_tool_path");
+    tool_fn native = (tool_fn)dlsym(RTLD_DEFAULT, "hao_native_xcode_tool_path");
+    retry_fn retry = (retry_fn)dlsym(RTLD_DEFAULT, "hao_spawn_retry_embedded");
+    char cached[PATH_MAX];
+    int r = EBADARCH;
+    if (retry && ((native && native(path, cached)) || (tool && tool(path, cached))))
+        r = retry(EBADARCH, (const void *)posix_spawn, pid, path, fa, attr, argv, v ? v : envp);
+    if (r != 0) r = posix_spawn(pid, path, fa, attr, argv, v ? v : envp);
+    if (r == EBADARCH) {
+        /* libhao_identity is also usable without libhao. Resolve the optional
+         * retry in libhao only after the kernel reports an architecture error. */
+        if (retry) r = retry(r, (const void *)posix_spawn, pid, path, fa, attr, argv, v ? v : envp);
+    }
     exec_env_done(v, len);
+    return r;
+}
+
+static int hao_posix_spawnp(pid_t *pid, const char *path,
+                            const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr,
+                            char *const argv[], char *const envp[])
+{
+    int saved = errno;
+    size_t len = 0;
+    char **v = hao_identity_exec_env2(path, argv, envp, &len);
+    if (v == MAP_FAILED) { int e = errno; errno = saved; return e; }
+    typedef bool (*tool_fn)(const char *, char *);
+    typedef int (*retry_fn)(int, const void *, pid_t *, const char *,
+        const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const [], char *const []);
+    tool_fn tool = (tool_fn)dlsym(RTLD_DEFAULT, "hao_nullmoth_tool_path");
+    tool_fn native = (tool_fn)dlsym(RTLD_DEFAULT, "hao_native_xcode_tool_path");
+    retry_fn direct = (retry_fn)dlsym(RTLD_DEFAULT, "hao_spawn_retry_embedded");
+    char cached[PATH_MAX];
+    int r = EBADARCH;
+    if (path && strchr(path, '/') && direct &&
+        ((native && native(path, cached)) || (tool && tool(path, cached))))
+        r = direct(EBADARCH, (const void *)posix_spawn, pid, path, fa, attr, argv, v ? v : envp);
+    if (r != 0) r = posix_spawnp(pid, path, fa, attr, argv, v ? v : envp);
+    if (r == EBADARCH) {
+        typedef int (*retry_fn)(int, const void *, pid_t *, const char *,
+            const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const [], char *const []);
+        retry_fn retry = (retry_fn)dlsym(RTLD_DEFAULT, "hao_spawn_retry_search");
+        if (retry) r = retry(r, (const void *)posix_spawn, pid, path, fa, attr, argv, v ? v : envp);
+    }
+    exec_env_done(v, len);
+    errno = saved;
     return r;
 }
 
@@ -1195,8 +1274,10 @@ static const struct { const void *replacement, *original; } hao_interposers[] = 
     {(const void *)hao_dyld_get_image_name, (const void *)_dyld_get_image_name},
     {(const void *)hao_dyld_get_image_vmaddr_slide, (const void *)_dyld_get_image_vmaddr_slide},
     {(const void *)hao_execve, (const void *)execve},
+    {(const void *)hao_execvp, (const void *)execvp},
     {(const void *)hao_mac_execve, (const void *)__mac_execve},
     {(const void *)hao_posix_spawn, (const void *)posix_spawn},
+    {(const void *)hao_posix_spawnp, (const void *)posix_spawnp},
     {(const void *)hao_sigaction, (const void *)sigaction},
     {(const void *)hao_signal, (const void *)signal},
     {(const void *)hao_bsd_signal, (const void *)bsd_signal},

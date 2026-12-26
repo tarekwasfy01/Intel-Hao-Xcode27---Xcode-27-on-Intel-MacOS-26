@@ -1,0 +1,61 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.claude/
+*.whl
+tests/.fixture-cache/
+
+# Local agent transcripts, patch workspaces and captured run data
+/*-local-command-caveat*.txt
+/tools/claude-*-1213/
+/tools/claude-parallel-*/
+tests/fixtures/*
+!tests/fixtures/xcode-keyboard.json
+.ruff_cache/
+
+# Apple software is never committed: bring your own Xcode and macOS files.
+wsl/air/fixtures/apple/
+*.app/
+*.xip
+*.dmg
+*.ipsw
+*.pkg
+*.metallib
+dyld_shared_cache*
+*.car
+
+# Build outputs
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.lib
+*.obj
+*.pdb
+wsl/gap-stubs/**/test_additions
+build/
+build-*/
+
+# Run output and local state
+*.log
+*.pid
+*.stdout.txt
+*.stderr.txt
+*.pstats
+*.bak
+*.bak-*
+*.before-*
+.env
+.env.*
+
+# Local credentials and native-worker authentication state
+*.p12
+*.pfx
+*.pem
+*.key
+**/cpu/token
+**/cpu/cpu.sock

@@ -1,5 +1,23 @@
 # Project status
 
+## Source refresh — 2026-12-26
+
+Public upstream HEADs were checked and recorded in [the snapshot](upstream-snapshot.json). The Hao integration patch was regenerated and apply-checked. Source changes include embedding progress, MCP error logging and private staging for self-contained tools. The latest local installation failed at self-contained actool because the Xcode output directory was owned by the login user while embedding ran as root. The staging change is source-only and has not been validated in a complete privileged install. No new release or runtime binary is implied. Historical results follow.
+
+## Local Beta 4 candidate — 2026-12-25
+
+The local 0.2.0-beta4 installer app builds and passes its ad-hoc signature
+verification. It retains the published Beta 3 runtime archive and does not
+constitute a new Hao runtime. Runtime/update ordering, GitHub API pagination,
+support-report redaction fixtures, and optional simulator-profile flow have
+new local regressions. The PKG, source archive, Developer ID signature,
+notarization, Xcode 27 launch, and device builds were not completed on this
+host. See [Beta 4 test report](BETA4-TEST-REPORT.md),
+[compatibility matrix](COMPATIBILITY-MATRIX.md),
+[release notes](BETA4-RELEASE-NOTES.md), and
+[issue triage](GITHUB-ISSUE-TRIAGE.md). Nothing in this local candidate has
+been uploaded to GitHub.
+
 ## Installer Beta 3.5 — profile verification and resume
 
 Profile verification now uses the same host-specific policy as apply. Native
@@ -7,7 +25,6 @@ Profile verification now uses the same host-specific policy as apply. Native
 the verified embed before profile and launcher deployment so a later failure
 can be resumed. Policy regression tests pass with isolated profile fixtures.
 The user confirmed successful installation on a second Mac. Build and Simulator coverage remain separate checks.
-
 
 ## Installer Beta 3.4 — missing skeleton recovery
 
@@ -145,16 +162,19 @@ Local logs: `.work/lock-fix-build-matrix`,
   embedding call uses `--translate --keep-library-validation` and a host cache
   profile. `ibtool` itself is an Xcode wrapper; the actual service executable
   is `ibtoold`.
-- Found a coverage gap in `scripts/embed-xcode.sh`: the generic scan only
-  selects ARM-only images, and the universal-tool scan is limited to
-  `Contents/Applications`, so universal asset tools under
-  `Contents/Developer/usr/bin` were not guaranteed to be translated. The
-  installer now adds `actool`, `ibtool`, and `ibtoold` explicitly to the
-  preflight coverage set, translates them with `--keep-library-validation`,
-  validates the resulting stubs, and includes them when generating host-cache
-  skeletons. Shell syntax, Python compilation, `git diff --check`, and the
-  staging-copy stub validator pass. A clean-XIP end-to-end install has not yet
-  exercised this updated installer path.
+- Found a coverage gap in `scripts/embed-xcode.sh`: the generic scan selects
+  ARM-only images, while the universal scan previously searched only
+  `Contents/Applications`. The installer now inventories all of `Contents`
+  for universal launchable Mach-O executables, including asset tools and
+  helpers elsewhere in Xcode. It filters out dylibs, symlinks, malformed
+  images, and local `.hao-*` test backups; hard-linked aliases remain listed
+  for safe splitting. `actool`, `ibtool`, and `ibtoold` remain explicit
+  preflight requirements. Fixture coverage and shell syntax pass. A read-only
+  scan of the existing staging copy found 341 universal `LC_MAIN` executables,
+  but that copy is already Hao-modified, so the count is not a clean-XIP
+  baseline. The newly discovered set has not been embedded or launch-tested.
+  A clean-XIP end-to-end install has not yet exercised this updated installer
+  path.
 - Rebuilt the three asset-tool stubs in the isolated hard-link staging copy
   `.work/hao-lv-staging/Xcode.app` using the source embedder and current
   library-validation policy. The validator passed for `actool`, `ibtool`, and
@@ -519,7 +539,7 @@ the current release payload based on fixture passes alone.
 | Area | Result | Boundary |
 | --- | --- | --- |
 | Host preflight | PASS on the maintainer Intel Mac at 26.7.4 / 25G424 | Other Intel models/builds require validation |
-| Ad-hoc Xcode stub entitlements | Source fix now strips Apple-private and identity entitlements from generated Intel stubs, bundles the current embedder with the installer, and checks outputs before accepting them | Not yet built into a new installer or tested on the reporter's Mac; Xcode features that require Apple's private installation-service entitlement need a separate acceptance check |
+| Ad-hoc Xcode stub entitlements | Beta 3 source retained Xcode's `com.apple.private.system_installd.connection`; current source now restores that one source entitlement on the primary Xcode stub only, while retaining library validation and stripping unrelated private entitlements | Targeted source tests pass; no rebuilt installer or fresh Xcode Components UI acceptance run yet |
 | Xcode GUI | PASS: Xcode reached the project chooser and an opened project through the Hao launcher | Settings later crashed; GUI stability is unresolved |
 | Xcode System Components | PASS once through Xcode's own UI | Not a repeated clean-host acceptance test |
 | iOS SDK builds | A recorded source-built-runtime run completed `HaoStress` for generic `iphoneos`, Debug, arm64, unsigned; latest attempt after restoring the Xcode 27 host frameworks stopped before target compilation | Fixture only. No Simulator runtime launched; reproduce the pass on the current service/framework state before treating build readiness as reliable |
@@ -1688,3 +1708,35 @@ All three builds exceeded the 240-second limit and their incremental
 a different runtime and do not validate this candidate. Logs are retained in
 the local `.work/final-candidate-builds` directory. The installer now also
 rejects an explicitly ineligible diagnostic manifest when fetching a payload.
+
+### CoreSimulator and release-candidate check (2026-12-25)
+
+On the current Intel macOS 26.7.4 host, the native host cache is
+`dyld_shared_cache_x86_64h` UUID
+`196F330150DA380B8364BE52D4538D1B`. Rebuilt Hao with the candidate's release
+flags loads Xcode 27.2 and resolves `_objc_debug_tag60_permutations` from the
+ARM64e guest cache; `xcodebuild -find simctl` returns the Xcode 27.2 `simctl`
+path. This isolates that import failure from the remaining simulator failure.
+The subsequent CoreSimulatorService XPC connection is still invalid/refused.
+The active system CoreSimulator/CoreDevice stack is 1051.54/518.31, while
+Xcode 27.2 expects 1174.21/651.32. Runtime discovery therefore remains
+unavailable; no simulator install or launch is claimed.
+
+The host-cache ABI gate still rejects the newly built runtime: 16 compiled-in
+cache-derived tables refer to other cache UUIDs, not the current host UUID.
+No table generator was found in the vendored runtime source, so a compatible
+table set cannot be honestly claimed from these builds. Runtime unit tests
+passed and the runtime compiled with release flags, but neither result clears
+this release gate. The local archive
+`.work/Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-beta4-diagnostic.tar.gz`
+(SHA-256 `d1b314909004f37edc90258de898e640d2485478a518a165c44009dc289044e3`)
+reuses 305 Xcode skeleton pairs and is explicitly diagnostic-only,
+`release_eligible=false`, and incompatible with the current host cache. Do not
+publish it or point installer updates at it.
+
+Next technical blockers are to obtain or implement the ABI table generator for
+the actual host dyld cache, validate its output against the cache UUID, and
+provide a CoreSimulator/CoreDevice service stack compatible with Xcode 27.2
+that can actually start over XPC. Guessing a cache UUID, relabeling tables, or
+reusing an older service version is not a fix. Project build results from
+earlier Beta3 runs do not validate this new diagnostic candidate.

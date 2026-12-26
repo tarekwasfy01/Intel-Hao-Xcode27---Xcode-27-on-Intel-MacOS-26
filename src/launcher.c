@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int read_line(const char *path, char *out, size_t cap)
@@ -45,6 +46,46 @@ static int make_dir(const char *path)
         *p = '/';
     }
     return mkdir(copy, 0700) == 0 || errno == EEXIST ? 0 : -1;
+}
+
+/* Resolve at launch time so Finder starts also discover a toolchain installed
+ * after the launcher was built. The helper only inspects local installations. */
+static int find_native_xcode(char *out, size_t cap)
+{
+    char helper[PATH_MAX];
+    int fds[2], status;
+    if (launcher_resource(helper, sizeof helper, "find-native-xcode26.sh") ||
+        access(helper, R_OK) || pipe(fds)) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(1);
+        close(fds[1]);
+        execl("/bin/bash", "bash", helper, (char *)NULL);
+        _exit(1);
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return -1; }
+    size_t used = 0;
+    ssize_t n;
+    char discard[256];
+    while ((n = read(fds[0], discard, sizeof discard)) != 0) {
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            used = cap;
+            break;
+        }
+        if (used < cap && (size_t)n < cap - used) {
+            memcpy(out + used, discard, (size_t)n);
+            used += (size_t)n;
+        } else used = cap;
+    }
+    close(fds[0]);
+    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) || !used || used >= cap) return -1;
+    out[used] = '\0';
+    out[strcspn(out, "\r\n")] = '\0';
+    return out[0] == '/' ? 0 : -1;
 }
 
 static int ensure_ignored_plugin(const char *identifier)
@@ -118,8 +159,45 @@ int main(int argc, char **argv)
         dprintf(STDERR_FILENO, "launcher: missing target Xcode path in app Resources\n");
         return 78;
     }
+    /* Never substitute another Xcode merely because it contains Hao. The
+     * recorded path may refer to a different toolchain after a rename. */
+    char candidate_main[PATH_MAX], candidate_runtime[PATH_MAX];
+    if (snprintf(candidate_main, sizeof candidate_main, "%s/Contents/MacOS/Xcode", target) >= (int)sizeof candidate_main ||
+        snprintf(candidate_runtime, sizeof candidate_runtime, "%s/Contents/MacOS/HaoRuntime/libhao.dylib", target) >= (int)sizeof candidate_runtime)
+        return 78;
+    if (access(candidate_main, X_OK) || access(candidate_runtime, R_OK)) {
+        dprintf(STDERR_FILENO, "launcher: configured Hao Xcode target not found; rerun the installer\n");
+        return 78;
+    }
     (void)launcher_resource(guest_file, sizeof guest_file, "GuestLibcxxPath.txt");
     (void)launcher_resource(guest_root_file, sizeof guest_root_file, "GuestRootPath.txt");
+    char framework_file[PATH_MAX], framework_root[PATH_MAX];
+    if ((!getenv("INTEL_HAO_COREDEVICE_OVERLAY") || strcmp(getenv("INTEL_HAO_COREDEVICE_OVERLAY"), "NO")) &&
+        !getenv("HAO_GUEST_FRAMEWORK_ROOT") &&
+        launcher_resource(framework_file, sizeof framework_file, "GuestFrameworkRoot.txt") == 0 &&
+        read_line(framework_file, framework_root, sizeof framework_root) == 0 &&
+        access(framework_root, R_OK) == 0 &&
+        setenv("HAO_GUEST_FRAMEWORK_ROOT", framework_root, 1) != 0) return 71;
+    const char *backend = getenv("INTEL_HAO_ASSET_BACKEND");
+    if (backend && strcmp(backend, "auto") && strcmp(backend, "xcode26") && strcmp(backend, "hao")) {
+        dprintf(STDERR_FILENO, "launcher: invalid asset backend\n");
+        return 64;
+    }
+    if (!backend || strcmp(backend, "hao")) {
+        char native_dev[PATH_MAX];
+        if (!getenv("HAO_NATIVE_XCODE_DEVELOPER_DIR") &&
+            find_native_xcode(native_dev, sizeof native_dev) == 0) {
+            if (setenv("HAO_NATIVE_XCODE_DEVELOPER_DIR", native_dev, 1) ||
+                setenv("HAO_NATIVE_ASSET_DEVELOPER_DIR", native_dev, 1)) return 71;
+        }
+        if (backend && !strcmp(backend, "xcode26") && !getenv("HAO_NATIVE_XCODE_DEVELOPER_DIR")) {
+            dprintf(STDERR_FILENO, "launcher: Xcode 26 fallback unavailable; prepare it in the installer\n");
+            return 69;
+        }
+    } else {
+        unsetenv("HAO_NATIVE_XCODE_DEVELOPER_DIR");
+        unsetenv("HAO_NATIVE_ASSET_DEVELOPER_DIR");
+    }
     if (snprintf(target_executable, sizeof target_executable, "%s/Contents/MacOS/Xcode", target) >= (int)sizeof target_executable ||
         snprintf(target_developer_dir, sizeof target_developer_dir, "%s/Contents/Developer", target) >= (int)sizeof target_developer_dir ||
         snprintf(icon, sizeof icon, "%s/Contents/Resources/Xcode.icns", target) >= (int)sizeof icon ||
@@ -131,6 +209,20 @@ int main(int argc, char **argv)
         dprintf(STDERR_FILENO, "launcher: configured path is too long\n");
         return 78;
     }
+    /* SwiftPM's manifest executable must run on the physical Intel host.
+     * The optional compiler is local to the Mac and is never redistributed. */
+    char native_file[PATH_MAX], native_dir[PATH_MAX], manifest_helper[PATH_MAX];
+    if ((!getenv("INTEL_HAO_NATIVE_MANIFEST") || strcmp(getenv("INTEL_HAO_NATIVE_MANIFEST"), "NO") != 0) &&
+        launcher_resource(native_file, sizeof native_file, "NativeSwiftDeveloperDir.txt") == 0 &&
+        read_line(native_file, native_dir, sizeof native_dir) == 0 &&
+        launcher_resource(manifest_helper, sizeof manifest_helper, "swift-manifest-host") == 0 &&
+        access(native_dir, X_OK) == 0 && access(manifest_helper, X_OK) == 0 &&
+        !getenv("SWIFT_EXEC_MANIFEST")) {
+        if (setenv("INTEL_HAO_MANIFEST_DEVELOPER_DIR", native_dir, 1) != 0 ||
+            setenv("INTEL_HAO_GUEST_DEVELOPER_DIR", target_developer_dir, 1) != 0 ||
+            setenv("SWIFT_EXEC_MANIFEST", manifest_helper, 1) != 0) return 71;
+        dprintf(STDERR_FILENO, "launcher: native SwiftPM manifest compiler configured: %s\n", native_dir);
+    }
     if (!log_override && make_dir(log_dir) != 0) {
         dprintf(STDERR_FILENO, "launcher: cannot create log directory: %s\n", log_dir);
         return 73;
@@ -140,6 +232,17 @@ int main(int argc, char **argv)
         (void)dup2(fd, STDOUT_FILENO);
         (void)dup2(fd, STDERR_FILENO);
         if (fd > STDERR_FILENO) close(fd);
+    }
+    /* Browser workers are strictly opt-in. The plugin falls back to Hao when
+     * the local broker or phone is unavailable. */
+    char worker_marker[PATH_MAX], worker_plugin[PATH_MAX], worker_socket[PATH_MAX];
+    if (snprintf(worker_marker, sizeof worker_marker, "%s/Library/Application Support/Intel-Hao-Xcode27/browser-worker-enabled", home) < (int)sizeof worker_marker &&
+        snprintf(worker_plugin, sizeof worker_plugin, "%s/Library/Application Support/Intel-Hao-Xcode27/browser-tools/libhao_browser_leaf.dylib", home) < (int)sizeof worker_plugin &&
+        snprintf(worker_socket, sizeof worker_socket, "%s/Library/Application Support/Intel-Hao-Xcode27/browser-worker/worker.sock", home) < (int)sizeof worker_socket &&
+        access(worker_marker, F_OK) == 0 && access(worker_plugin, R_OK) == 0 && access(worker_socket, F_OK) == 0) {
+        setenv("INTEL_HAO_BROWSER_SOCKET", worker_socket, 1);
+        setenv("INTEL_HAO_CPU_BACKENDS", worker_plugin, 1);
+        setenv("INTEL_HAO_BACKEND_MODE", "first", 1);
     }
     /* Launch the embedded x86_64 Hao stub through the ordinary Xcode
      * executable. Keep this path limited to launching; the transformed

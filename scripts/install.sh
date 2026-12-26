@@ -13,10 +13,7 @@ x=json.load(open(sys.argv[1])).get('xcode', {})
 print(x.get('version', ''), x.get('build', ''))
 PY
 )
-[[ "$expected_xcode_version" == "$release_xcode_version" && -n "$expected_xcode_build" ]] || {
-    echo "Requested Xcode $expected_xcode_version does not match the installer payload's Xcode $release_xcode_version ($expected_xcode_build)." >&2
-    exit 64
-}
+expected_xcode_version=${release_xcode_version:-$expected_xcode_version}
 work="$home/Library/Application Support/Intel-Hao-Xcode27"
 # The bundled installer has already obtained this pinned build from Apple's
 # Developer Downloads XIP. Keep subsequent resume/embedding steps fast on hosts
@@ -121,13 +118,13 @@ current_phase=xcode-source-lookup
 # launcher installation instead of feeding the already-modified app to Hao.
 if [[ -f "$work/embedded-xcode-path" ]]; then
     candidate=$(/usr/bin/sed -n '1p' "$work/embedded-xcode-path")
-    embedded_build=$(/usr/bin/sed -n '2p' "$work/embedded-xcode-path")
-    candidate_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$candidate/Contents/Info.plist" 2>/dev/null || true)
     candidate_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$candidate/Contents/Info.plist" 2>/dev/null || true)
-    if [[ "$candidate_version" == "$expected_xcode_version" && "$candidate_build" == "$expected_xcode_build" && -n "$embedded_build" && "$candidate_build" == "$embedded_build" && \
-          -x "$candidate/Contents/MacOS/Xcode" && -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
+    if [[ -x "$candidate/Contents/MacOS/Xcode" && -d "$candidate/Contents/MacOS/HaoRuntime" &&
+          -n "$expected_xcode_build" && "$candidate_build" == "$expected_xcode_build" ]]; then
         xcode=$candidate
         echo "Resuming with the previously embedded Xcode bundle: $xcode"
+    elif [[ -d "$candidate" ]]; then
+        echo "[Hao runtime] Recorded Xcode target has a different or unknown build; selecting the requested source instead."
     fi
 fi
 if [[ -z "$xcode" ]]; then
@@ -189,6 +186,13 @@ prebuilt=$("$root/scripts/fetch-prebuilt-hao.sh" "$payload_manifest" "$payload_d
 record_phase hao-payload-ready
 refresh_xcode_runtime=NO
 embedded_runtime="$xcode/Contents/MacOS/HaoRuntime"
+for library in libhao_unicorn_leaf.dylib libunicorn.2.dylib libhao_dynarmic_leaf.dylib libhao_lumenwing_dynarmic.dylib; do
+    if [[ -f "$prebuilt/lib/$library" ]]; then
+        /usr/bin/cmp -s "$embedded_runtime/$library" "$prebuilt/lib/$library" || refresh_xcode_runtime=YES
+    elif [[ -f "$embedded_runtime/$library" ]]; then
+        refresh_xcode_runtime=YES
+    fi
+done
 if [[ -d "$embedded_runtime" ]]; then
     if [[ ! -f "$embedded_runtime/libhao.dylib" || ! -f "$embedded_runtime/libhao_identity.dylib" ]] ||
        ! /usr/bin/cmp -s "$embedded_runtime/libhao.dylib" "$prebuilt/lib/libhao.dylib" ||
@@ -198,8 +202,15 @@ if [[ -d "$embedded_runtime" ]]; then
          ! /usr/bin/cmp -s "$embedded_runtime/libhao_swift_compat.dylib" "$prebuilt/lib/libhao_swift_compat.dylib"; then
         echo "[Hao runtime] The embedded Swift compatibility helper differs from the selected payload."
         refresh_xcode_runtime=YES
-    elif ! installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode" >/dev/null 2>&1; then
-        echo "[Hao runtime] Existing Xcode asset-tool stubs are stale or have DisableLV; restoring pristine Xcode before re-embedding them."
+    elif [[ -f "$prebuilt/lib/libhao_integer_leaf.dylib" ]] &&
+         ! /usr/bin/cmp -s "$embedded_runtime/libhao_integer_leaf.dylib" "$prebuilt/lib/libhao_integer_leaf.dylib"; then
+        echo "[Hao runtime] The embedded integer backend differs from the selected payload."
+        refresh_xcode_runtime=YES
+    elif ! /usr/bin/cmp -s "$embedded_runtime/hao" "$prebuilt/bin/hao"; then
+        echo "[Hao runtime] The embedded child launcher differs from the selected payload."
+        refresh_xcode_runtime=YES
+    elif ! installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode"; then
+        echo "[Hao runtime] An existing Intel entry point failed the signature policy. The installer will restore Xcode from the cached Apple XIP before embedding."
         refresh_xcode_runtime=YES
     fi
 fi
@@ -289,7 +300,8 @@ if [[ "$refresh_xcode_runtime" == YES ]]; then
         "$root/scripts/download-xcode.sh"
     xcode=$(XCODE_VERSION="$expected_xcode_version" XCODE_BUILD="$expected_xcode_build" \
         "$root/scripts/find-xcode.sh")
-    printf '%s\n%s\n' "$xcode" "$expected_xcode_build" > "$work/embedded-xcode-path.tmp"
+    actual_xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
+    printf '%s\n%s\n' "$xcode" "$actual_xcode_build" > "$work/embedded-xcode-path.tmp"
     mv -f "$work/embedded-xcode-path.tmp" "$work/embedded-xcode-path"
     echo "[Hao runtime] Fresh Xcode source selected for embedding: $xcode"
 fi
@@ -298,10 +310,29 @@ fi
 # can be staged before the one privileged transaction that embeds Hao and
 # installs the launcher.
 current_phase=launcher-build
+if [[ "${INTEL_HAO_ASSET_BACKEND:-auto}" != hao && "${INTEL_HAO_PREPARE_XCODE26:-YES}" == YES ]]; then
+    if /bin/bash "$root/scripts/find-native-xcode26.sh" >/dev/null 2>&1; then
+        echo "[Hao assets] Reusing the local Intel-capable Xcode 26 toolchain."
+    else
+        echo "[Hao assets] Preparing the optional Xcode 26 toolchain from Apple."
+        if ! /bin/bash "$root/scripts/ensure-native-xcode26-tools.sh" >/dev/null; then
+            echo "[Hao assets] Xcode 26 fallback unavailable; Hao remains available. Use Prepare Xcode 26 asset-tool fallback to retry." >&2
+        fi
+    fi
+fi
+framework_overlay=""
+if [[ "${INTEL_HAO_COREDEVICE_OVERLAY:-YES}" == YES ]]; then
+    if framework_overlay=$(/bin/bash "$root/scripts/prepare-coredevice-client-overlay.sh" "$xcode"); then
+        echo "[Hao CoreDevice] Prepared local client overlay: $framework_overlay"
+    else
+        framework_overlay=""
+        echo "[Hao CoreDevice] Local client overlay unavailable; continuing with host frameworks." >&2
+    fi
+fi
 launcher="$work/Xcode 27 via Hao.app"
 launcher_binary="$root/Launch"
 [[ -x "$launcher_binary" ]] || launcher_binary=""
-GUEST_ROOT_PATH="$guest_root_path" LAUNCHER_BINARY="$launcher_binary" \
+GUEST_ROOT_PATH="$guest_root_path" GUEST_FRAMEWORK_ROOT_PATH="$framework_overlay" LAUNCHER_BINARY="$launcher_binary" \
     "$root/scripts/build-launcher.sh" "$xcode" "$launcher" >/dev/null
 record_phase launcher-built
 
@@ -338,7 +369,8 @@ record_phase launcher-installed
 system_resources_version=$(/usr/sbin/pkgutil --pkg-info com.apple.pkg.XcodeSystemResources 2>/dev/null | /usr/bin/awk -F': ' '/^version:/ {print $2}' || true)
 case "$system_resources_version" in
     27.2.0*)
-        echo "Xcode 27 System Resources are installed. No Xcode 26 app or framework payload is required by this installer."
+        echo "[components] Xcode 27 System Resources receipt is present ($system_resources_version)."
+        echo "[components] Xcode's System Components UI and installer-service connection remain unverified."
         echo "Universal simulator download remains separate; see docs/INSTALLER-FLOW.md for the Hao xcodebuild route and current host limitation."
         ;;
     *)
@@ -352,6 +384,14 @@ fi
 echo "Launcher installed and registered: $dest"
 echo "Original Xcode hidden (not deleted): $xcode"
 current_phase=xcode-launch
+# Install optional worker tools for the logged-in user. No network listener
+# is started until the user explicitly enables the worker.
+if [[ -x "$root/browser-tools/hao-browser-worker" ]]; then
+    /bin/mkdir -p "$work/browser-tools"
+    /usr/bin/ditto "$root/browser-tools" "$work/browser-tools"
+    /bin/cp "$root/scripts/hao-workerctl" "$work/browser-tools/hao-workerctl"
+    /bin/chmod 0755 "$work/browser-tools/hao-workerctl"
+fi
 LAUNCHER_APP_PATH="$dest" "$root/scripts/launch-xcode.sh"
 if [[ -x "$prebuilt/bin/hao" ]]; then
     # Start the user-space NullMoth miss worker after Xcode has launched. Hao
@@ -398,6 +438,13 @@ PY
         record_phase hao-aot-started
     else
         echo "Usage-aware Hao AOT did not start; Xcode remains launched and the cache phase can be resumed later."
+    fi
+    if [[ "${INTEL_HAO_NULLMOTH_PREWARM:-YES}" == YES ]]; then
+        if /bin/bash "$root/scripts/start-nullmoth-prewarm.sh"; then
+            record_phase nullmoth-prewarm-scheduled
+        else
+            echo "[NullMoth] Background scan could not be scheduled. Use Translate / cache ARM-only libraries to resume."
+        fi
     fi
 fi
 record_phase complete

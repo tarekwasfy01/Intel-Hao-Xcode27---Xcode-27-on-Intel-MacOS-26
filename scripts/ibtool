@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+
+developer_dir=${INTEL_HAO_NATIVE_IB_DEVELOPER_DIR:?Missing native Interface Builder Developer directory}
+if [[ "${1:-}" == --version || "${INTEL_HAO_IB_PREFER_TRANSLATED:-NO}" != YES ]]; then
+    unset DYLD_INSERT_LIBRARIES DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+    export DEVELOPER_DIR="$developer_dir"
+    echo "[Hao asset routing] Using local Xcode 26 ibtool." >&2
+    exec /usr/bin/arch -x86_64 "$developer_dir/usr/bin/ibtool" "$@"
+fi
+if [[ "${INTEL_HAO_NULLMOTH_EXECUTABLES:-NO}" == YES && -n "${INTEL_HAO_TRANSLATED_IBTOOL:-}" ]]; then
+    exec /bin/bash "$(dirname "$0")/run-nullmoth-tool.sh" "$INTEL_HAO_TRANSLATED_IBTOOL" "$@"
+fi
+if [[ -n "${INTEL_HAO_TRANSLATED_IBTOOL:-}" && -n "${INTEL_HAO_TRANSLATED_IB_RUNTIME:-}" ]]; then
+    export DYLD_INSERT_LIBRARIES="$INTEL_HAO_TRANSLATED_IB_RUNTIME"
+    export DEVELOPER_DIR="${INTEL_HAO_TRANSLATED_IBTOOL%/usr/bin/ibtool}"
+    exec /usr/bin/arch -x86_64 "$INTEL_HAO_TRANSLATED_IBTOOL" "$@"
+fi
+unset DYLD_INSERT_LIBRARIES DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+export DEVELOPER_DIR="$developer_dir"
+exec "$developer_dir/usr/bin/ibtool" "$@"

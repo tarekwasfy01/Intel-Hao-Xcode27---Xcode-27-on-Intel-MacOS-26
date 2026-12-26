@@ -1,0 +1,54 @@
+{
+  "checked": "2026-12-26",
+  "ref": "HEAD",
+  "projects": [
+    {
+      "name": "Hao",
+      "url": "https://github.com/lythka/hao-runtime",
+      "head": "d25585f7d4ad1215953fc0ee2fe9876c339e5944",
+      "scope": "Vendored and patched runtime; local source is canonical."
+    },
+    {
+      "name": "NullMoth Liberator",
+      "url": "https://github.com/nullmoth/liberator",
+      "head": "3c1fa1ea494ca7741d9ece97d4ffa7e58b7acce8",
+      "scope": "Beta 12 translator reference; active offline provider is a separate adapted tree."
+    },
+    {
+      "name": "Lumenwing",
+      "url": "https://github.com/preinfection/lumenwing",
+      "head": "a219fbc03383a9b2b6e7d7f0d2bbb4db70f7cd0b",
+      "scope": "Vendored source and optional experimental leaf adapters."
+    },
+    {
+      "name": "Workspace MCP",
+      "url": "https://github.com/tarekwasfy01/Local-Workspace-MCP-OpenAI-to-local-files-",
+      "head": "c1ffe86fca73f8b6daee09e22107e8aa35040563",
+      "scope": "Darwin port retains local changes; upstream config and Windows executable excluded."
+    },
+    {
+      "name": "Rebar",
+      "url": "https://github.com/OverlordDev/rebar",
+      "head": "4b233da0410c73cf2eb7539df545a3d5b33a74c7",
+      "scope": "Research only; no runtime replacement."
+    },
+    {
+      "name": "Maclator",
+      "url": "https://github.com/linuxkid473/maclator",
+      "head": "2d2f5b3ea1a327b9c90872ddac7be7c6011e1ee8",
+      "scope": "Research only; guest cache layout reference."
+    },
+    {
+      "name": "x86sim",
+      "url": "https://github.com/x86sim/x86sim",
+      "head": "6fb6cde0295bdad504b206eb7f42a19f3962a5d1",
+      "scope": "Linux simulator research; no macOS backend integrated."
+    },
+    {
+      "name": "Simbox",
+      "url": "https://github.com/anshpay/simbox",
+      "head": "098ddce7c9234bfec20d8873570c44fd499de0a9",
+      "scope": "Simulator research; no production backend integrated."
+    }
+  ]
+}

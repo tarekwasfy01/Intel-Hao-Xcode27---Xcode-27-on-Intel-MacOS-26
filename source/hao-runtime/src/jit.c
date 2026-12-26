@@ -8223,7 +8223,11 @@ static int jit_helper(hao_cpu *c, uint64_t descriptor, uint64_t pc, unsigned dec
                                     (uint32_t)descriptor, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
         __atomic_fetch_add(&helper_groups[group][kind].calls, 1, __ATOMIC_RELAXED);
     }
-    int r = a64_exec_helper(c, descriptor, pc);
+    int r;
+    if (!(descriptor >> 32) && hao_backend_jit_step(c, (uint32_t)descriptor, pc))
+        r = HAO_EXIT_NONE;
+    else
+        r = a64_exec_helper(c, descriptor, pc);
     c->host_scratch[HAO_SCRATCH_HELPER] = 0;
     return r;
 }

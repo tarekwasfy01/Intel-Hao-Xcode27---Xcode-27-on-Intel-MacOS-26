@@ -64,6 +64,28 @@ without separate permission. The optional translator uses Python and native
 Apple tools from Xcode or Command Line Tools. Installer builds can bundle
 portable Python. Hao AOT has a separate cache format.
 
+The upstream Liberator Beta 12 translator source snapshot is also retained at
+`source/nullmoth-liberator-beta12` and copied into the installer app for
+source review. It includes the upstream PolyForm license and notices. This
+snapshot is not the selected runtime provider; see
+`source/nullmoth/UPSTREAM.md` for the interface and compatibility reason.
+
+## Lumenwing
+
+The upstream Lumenwing source is vendored at `source/lumenwing/` under its
+Lumenwing Attribution License. The license requires visible credit naming
+`preinfection` and Lumenwing in the repository README and published products;
+the root README includes that attribution. Preserve the upstream license and
+the notices for third-party components within the snapshot. Lumenwing was
+designed for Windows with WSL 2 and is included here for research and isolated
+adapter experiments only. It is not part of the production Xcode launcher or
+the selected Hao/NullMoth build path.
+
+The local browser-worker source under `source/browser-worker/` and the small
+Dynarmic adapter experiment under `ports/lumenwing-dynarmic/` are project code
+under the root MIT license. They do not turn Lumenwing, Unicorn, or Dynarmic
+into a verified Xcode runtime backend.
+
 ## Rebar and Maclator research
 
 Rebar and Maclator were inspected as comparison projects, but their code and
@@ -73,6 +95,17 @@ verify the current upstream license and notices before any future code reuse.
 Check Maclator's current repository license before copying code or artifacts.
 Research notes and the limits of the comparison are in
 [`UPSTREAM-RESEARCH.md`](UPSTREAM-RESEARCH.md).
+
+## x86Sim and Simbox assessment
+
+Neither project is included in this repository or installer. x86Sim is a
+Linux/Darling simulator stack under GPL-3.0-or-later; its source and license
+are separate from this MIT project. Simbox is an MIT-licensed test
+orchestrator with a Linux x86Sim backend and a macOS x86_64 CLI release. Its
+macOS backend still relies on native Apple tooling and is not a replacement
+CoreSimulator service. The portability review records the release artifacts,
+digests and integration limits in
+[`X86SIM-SIMBOX-PORT-ASSESSMENT.md`](X86SIM-SIMBOX-PORT-ASSESSMENT.md).
 
 ## Contributions and logs
 

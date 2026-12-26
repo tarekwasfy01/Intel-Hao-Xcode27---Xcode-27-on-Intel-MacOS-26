@@ -12,6 +12,7 @@ home=${HOME:?HOME is not set}
 work="$home/Library/Application Support/Intel-Hao-Xcode27"
 cache="$work/nullmoth-runtime-cache"
 queue="$work/nullmoth-misses.tsv"
+prewarm_queue="$work/nullmoth-prewarm-queue"
 log_dir="$home/Library/Logs/Intel-Hao-Xcode27"
 worker_log="$log_dir/nullmoth-provider-worker.log"
 lock="$work/.nullmoth-provider-worker-running"
@@ -103,15 +104,22 @@ while :; do
             rm -rf "$translation_lock"
         fi
     fi
-    if [[ ! -s "$queue" ]]; then
+    batch="$work/.nullmoth-misses-$$.tsv"
+    if [[ -s "$queue" ]]; then
+        if ! /bin/mv "$queue" "$batch" 2>/dev/null; then sleep 2; continue; fi
+    else
+        # Live misses take priority. Consume one prewarm item at a time so
+        # newly observed dependencies can run between background translations.
+        item=$(/usr/bin/find "$prewarm_queue" -maxdepth 1 -type f -name '*.tsv' -print -quit 2>/dev/null || true)
+        if [[ -n "$item" ]]; then
+            if ! /bin/mv "$item" "$batch" 2>/dev/null; then sleep 2; continue; fi
+        else
         # This is also installed as a per-user LaunchAgent so it can observe
         # later Xcode launches and process queued dependencies after restarts.
         sleep 15
         continue
+        fi
     fi
-
-    batch="$work/.nullmoth-misses-$$.tsv"
-    if ! /bin/mv "$queue" "$batch" 2>/dev/null; then sleep 2; continue; fi
     active_batch="$batch"
     unique_batch="$batch.unique"
     /usr/bin/awk 'NF && !seen[$0]++' "$batch" > "$unique_batch"
@@ -178,6 +186,7 @@ while :; do
             echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Paused for disk space before $canonical; need ${min_free_gb} GiB free." >> "$worker_log"
             # Retain this and remaining work for the next worker session.
             cat "$batch" >> "$queue"
+            /bin/sleep 30
             break
         fi
         if ! mkdir "$translation_lock" 2>/dev/null; then

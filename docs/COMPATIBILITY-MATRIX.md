@@ -1,0 +1,53 @@
+# Compatibility and validation matrix
+
+This matrix separates source/fixture evidence from actual hardware behavior.
+“Reported” is not equivalent to a local test. A successfully opened Xcode
+window is not a build result.
+
+| Host / target | Evidence | Installer | Xcode GUI | macOS device build | iOS device build | Simulator |
+|---|---|---|---|---|---|---|
+| Maintainer Intel, macOS 26.7.4 / 25G424, x86_64h, Xcode 27.2 | Historical runtime report for exact Beta 3 binary; separately retained in `docs/STATUS.md` | Historical PASS | Historical PASS | Historical PASS for named projects | Historical PASS for ChemSplash device SDK | NOT RUN / unavailable |
+| Ivy Bridge, x86_64-only, no AVX2, 25G424 | Public #1 report; local cache-path source and signature fixtures | Beta2 embed reported PASS | Manual workaround reportedly reached Welcome | FAIL / helper execution reported AMFI-killed | NOT RUN | FAIL / helpers reported AMFI-killed |
+| Intel i9 x86_64h, 26.7.4 / 25G429 | Public #4 read-only static report | Original Beta2 stopped early; new source no longer rejects build string alone | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| Intel MacBookPro16,1, 26.7.3 / 25G342 | Public #5 report | Historical attempts stopped at host validation; update selection not locally reproduced | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| AMD Ryzen host, 26.3 / 25D125, x86_64 report | Public #6 report; distinct cache UUID and no Xcode 27 XIP | BLOCKED before Xcode download; new source removes version-only early stop | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| Current local build host, Intel x86_64, macOS 26.7.4 / 25G424, x86_64h, Xcode 27.2 and Xcode 26.5 fallback | Direct compiler/tool tests plus bounded project probes | Beta4-assets4 app built and code-signature checked; unsigned diagnostic PKG built and hash/payload checked, not installed | Xcode version probe PASS | Minimal macOS asset + storyboard project BUILD SUCCEEDED using Xcode 27 SDK/compiler and local Xcode 26 actool/ibtool fallback | Direct iOS 27 SwiftUI library compile PASS; generic iOS fixture timed out at 90s during Xcode initialization | Current Xcode 27 host service remains unavailable |
+
+## Local regression status
+
+| Check | Result | Evidence |
+|---|---|---|
+| Beta revision, preview, stable ordering and generated ordering properties | PASS | `scripts/tests/InstallerVersionOrderingTest.swift` |
+| Runtime tag parsing and GitHub `Link: rel="next"` parsing | PASS | Same Swift regression executable |
+| GitHub page fetching implementation compiles with SwiftUI app | PASS | `swiftc` app-source compile |
+| Support-report synthetic redaction | PASS | `scripts/tests/test_support_report_redaction.py` |
+| Default simulator-profile skip / explicit repair invocation | PASS | `scripts/tests/test_optional_simulator_profile_repair.py` |
+| All installer script tests | PASS, 19 tests | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` |
+| Hao public-entitlement and signature-cleanup tests | PASS individually | `source/hao-runtime/tests/tools/test_hao_embed_entitlements.py`; `test_hao_embed_signature_cleanup.py` |
+| Rebuilt local Hao runtime and child routing | PASS | Release-flags compile, native child route, PATH route and raw exec route passed |
+| Direct C, Swift/Foundation, macOS SwiftUI and iOS 27 SwiftUI compilation | PASS | Hao CLI probes against the local Xcode 27 compiler; iOS output is a library, not an app archive |
+| Xcode 27 actool/ibtool with native Xcode 26 fallback | PASS for version and tag probes; device asset compile PASS | Freshly rebound test stubs; iOS compile wrote Assets.car outside the sandbox |
+| Full Xcode 27 macOS project build | PARTIAL PASS | The minimal asset + storyboard fixture built successfully in the assets4 candidate; broader production projects remain unverified |
+| Current Xcode 27 simulator discovery | BLOCKED | CoreSimulatorService / simdiskimaged returned refused or invalid connections |
+| Complete Hao `make check` suite | NOT RUN | Upstream documents Apple Silicon + Rosetta and other inputs; this machine is Intel and lacks that reference environment |
+| Beta4 installer app | PASS | Local 0.2.0-beta4 app; ad-hoc signature, strict verification |
+| Beta4-assets4 unsigned PKG / signature / install | PKG built; no signature; not installed | `pkgutil --payload-files` and SHA-256 verified; `pkgutil --check-signature` reports no signature |
+| Beta4 app/source ZIPs | PASS | `unzip -t` and SHA-256 verified; source ZIP excludes generated output and system graft path |
+| Xcode 27 launch / SDK / project builds | NOT RUN | No isolated pristine Xcode 27 test copy; existing `/Applications` bundle was left untouched |
+
+`source/hao-runtime/tests/tools` contains standalone scripts with custom
+arguments and setup. Running it through generic `unittest discover` is not a
+valid upstream test invocation; those results are excluded. Use the upstream
+`make test`/`make check` harness on its documented host.
+
+
+## Latest local candidate update (2026-12-26)
+
+The assets4 candidate's minimal macOS app build completed successfully after
+the native Xcode 26 `clang-stat-cache` route warmed the SDK stat cache. The
+asset and storyboard phases also used native Xcode 26 tools. This evidence
+applies to the isolated Xcode 27.2 candidate and this fixture only. It does
+not resolve simulator service compatibility or establish success for every
+project. The generic iOS device build is pending, and the payload remains
+release-ineligible because the current host ABI cache validation does not
+match the shipped tables.

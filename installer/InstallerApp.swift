@@ -1,28 +1,16 @@
 import AppKit
+import Darwin
 import SwiftUI
 import Security
 import CryptoKit
+import UniformTypeIdentifiers
 
-private func runtimeManifestMatches(_ manifest: [String: Any], baseline: [String: Any], digest: String) -> Bool {
-    guard manifest["release_eligible"] as? Bool == true,
-          manifest["compatible_with_host_cache"] as? Bool != false,
-          ((manifest["artifact"] as? [String: Any])?["sha256"] as? String)?.lowercased() == digest.lowercased()
-    else { return false }
-    let validation = (manifest["abi_tables"] as? [String: Any])?["host_cache_validation"] as? String
-    if validation != "passed" {
-        guard validation == "legacy-unverified",
-              let approved = (baseline["legacy_tested_runtime"] as? [String: Any])?["libhao_sha256"] as? String,
-              (manifest["legacy_tested_runtime"] as? [String: Any])?["libhao_sha256"] as? String == approved,
-              (manifest["files_sha256"] as? [String: String])?["lib/libhao.dylib"] == approved
-        else { return false }
-    } else if manifest["compatible_with_host_cache"] as? Bool != true {
-        return false
-    }
-    for group in ["target", "xcode", "cache", "guest_cache"] {
-        guard let actual = manifest[group] as? NSDictionary,
-              let expected = baseline[group] as? NSDictionary,
-              actual.isEqual(expected) else { return false }
-    }
+private func runtimeManifestMatches(_ manifest: [String: Any], digest: String) -> Bool {
+    // Version/cache compatibility is reported by the runtime but does not
+    // hide a GitHub prerelease from the user. Integrity remains mandatory.
+    guard let artifact = manifest["artifact"] as? [String: Any],
+          (artifact["sha256"] as? String)?.lowercased() == digest.lowercased(),
+          let files = manifest["files_sha256"] as? [String: String], !files.isEmpty else { return false }
     return true
 }
 
@@ -184,8 +172,8 @@ final class InstallerModel: ObservableObject {
             output += "\nNo matching, checksummed Hao payload is available for this macOS/Xcode build.\n"
             output += "Installation stays disabled until a matching package is available.\n"
         } else if alphaBuild {
-            status = "Alpha · experimental"
-            output += "\nALPHA: Preview build. Simulator runtimes and additional developer tools are not installed.\n"
+            status = "Beta · experimental"
+            output += "\nBETA: Simulator runtimes and additional developer tools may require separate setup.\n"
         }
         aotAvailable = installedHaoSupportsAOT
         if let aotState = try? String(contentsOf: supportURL.appendingPathComponent("aot-state"), encoding: .utf8),
@@ -395,14 +383,8 @@ final class InstallerModel: ObservableObject {
 
     func checkForUpdates() {
         Task {
-            guard let url = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=100") else { return }
-            var request = URLRequest(url: url)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            request.setValue("Intel-Hao-Xcode27-Installer", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+                let releases = try await fetchGitHubReleases()
                 let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
                 var newest: InstallerUpdate?
                 for release in releases {
@@ -437,17 +419,8 @@ final class InstallerModel: ObservableObject {
         runtimeUpdateStatus = "Checking GitHub for a newer Hao runtime…"
         Task {
             defer { checkingRuntimeUpdate = false }
-            guard let url = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=100") else { return }
-            var request = URLRequest(url: url)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            request.setValue("Intel-Hao-Xcode27-Installer", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                    runtimeUpdateStatus = "Could not check GitHub runtime releases."
-                    return
-                }
+                let releases = try await fetchGitHubReleases()
 
                 let bundledManifestURL = Bundle.main.resourceURL?
                     .appendingPathComponent("InstallerPayload/releases/prebuilt-tahoe.json")
@@ -460,20 +433,24 @@ final class InstallerModel: ObservableObject {
                 let currentManifest = (try? Data(contentsOf: manifestURL))
                     .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let currentDigest = (currentManifest?["artifact"] as? [String: Any])?["sha256"] as? String
-                guard let baseline = currentManifest else {
+                let currentArtifactURL = (currentManifest?["artifact"] as? [String: Any])?["url"] as? String
+                let currentTag = currentArtifactURL.flatMap { URL(string: $0)?.pathComponents.first(where: { $0.hasPrefix("hao-") }) }
+                    .flatMap { InstallerVersionOrdering.runtimeVersion(from: $0) }
+                guard currentManifest != nil else {
                     runtimeUpdateStatus = "The selected runtime manifest cannot be read."
                     return
                 }
-                var candidates: [(update: RuntimeUpdate, manifestURL: URL, manifestDigest: String)] = []
+                var candidates: [(update: RuntimeUpdate, version: String, manifestURL: URL, manifestDigest: String)] = []
                 for release in releases {
                     guard release["draft"] as? Bool != true,
                           release["prerelease"] as? Bool == true,
                           let tag = release["tag_name"] as? String,
-                          tag.hasPrefix("hao-"), tag.contains("runtime"),
+                          let version = InstallerVersionOrdering.runtimeVersion(from: tag),
                           let assets = release["assets"] as? [[String: Any]] else { continue }
+                    if let currentTag, !isVersionNewer(version, than: currentTag) { continue }
                     for asset in assets {
                         guard let name = asset["name"] as? String,
-                              name.hasPrefix("Intel-Hao-Xcode27-Hao-25G424-Xcode-25400.63.5-"),
+                              name.hasPrefix("Intel-Hao-Xcode27-Hao-"),
                               name.hasSuffix(".tar.gz"),
                               let url = asset["browser_download_url"] as? String,
                               url.hasPrefix("https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/download/"),
@@ -492,11 +469,12 @@ final class InstallerModel: ObservableObject {
                                                         sha256: digest,
                                                         updatedAt: asset["updated_at"] as? String ?? asset["created_at"] as? String ?? release["published_at"] as? String ?? "",
                                                         assetID: assetID)
-                        candidates.append((update, sidecarURL, String(sidecarDigest.dropFirst("sha256:".count))))
+                        candidates.append((update, version, sidecarURL, String(sidecarDigest.dropFirst("sha256:".count))))
                     }
                 }
                 candidates.sort {
-                    $0.update.updatedAt == $1.update.updatedAt
+                    if $0.version != $1.version { return isVersionNewer($0.version, than: $1.version) }
+                    return $0.update.updatedAt == $1.update.updatedAt
                         ? $0.update.assetID > $1.update.assetID : $0.update.updatedAt > $1.update.updatedAt
                 }
                 var newestCompatible: RuntimeUpdate?
@@ -513,10 +491,15 @@ final class InstallerModel: ObservableObject {
                           manifestData.count <= 4 * 1024 * 1024,
                           SHA256.hash(data: manifestData).map({ String(format: "%02x", $0) }).joined() == candidate.manifestDigest,
                           let manifest = (try? JSONSerialization.jsonObject(with: manifestData)) as? [String: Any],
-                          runtimeManifestMatches(manifest, baseline: baseline, digest: candidate.update.sha256)
+                          runtimeManifestMatches(manifest, digest: candidate.update.sha256)
                     else { continue }
                     newestCompatible = candidate.update
                     break
+                }
+                guard currentTag != nil else {
+                    availableRuntimeUpdate = nil
+                    runtimeUpdateStatus = "The installed runtime tag cannot be ordered safely; no automatic replacement is offered."
+                    return
                 }
                 guard let newest = newestCompatible else {
                     availableRuntimeUpdate = nil
@@ -625,6 +608,36 @@ final class InstallerModel: ObservableObject {
         }
     }
 
+    private var mcpPort: UInt16 = 8765
+    private var mcpEndpoint: String { "http://127.0.0.1:\(mcpPort)/mcp" }
+
+    private func availableMCPPort() -> UInt16? {
+        for port: UInt16 in [8765, 0] {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { continue }
+            defer { Darwin.close(fd) }
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0 else { continue }
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let queried = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getsockname(fd, $0, &size)
+                }
+            }
+            if queried == 0 { return UInt16(bigEndian: address.sin_port) }
+        }
+        return nil
+    }
+
     private func startLocalMCP(profile: String) {
         guard !mcpRunning else { return }
         guard let executable = Bundle.main.resourceURL?.appendingPathComponent("InstallerPayload/bin/local-workspace-mcp"),
@@ -635,13 +648,26 @@ final class InstallerModel: ObservableObject {
 
         let process = Process()
         process.executableURL = executable
-        var arguments = ["-profile", profile]
+        guard let port = availableMCPPort() else {
+            reportError = "No local TCP port is available for MCP."
+            return
+        }
+        mcpPort = port
+        var arguments = ["-profile", profile, "-listen", "127.0.0.1:\(port)"]
         if profile != "off" { arguments += ["-root", "computer=/"] }
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let logURL = supportURL.appendingPathComponent("mcp-server.log")
+        try? FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        let errorLog = try? FileHandle(forWritingTo: logURL)
+        _ = try? errorLog?.seekToEnd()
+        process.standardError = errorLog ?? FileHandle.nullDevice
         process.terminationHandler = { [weak self] finished in
             Task { @MainActor in
+                try? errorLog?.close()
                 guard let self else { return }
                 guard self.mcpProcess?.processIdentifier == finished.processIdentifier else { return }
                 self.mcpProcess = nil
@@ -651,6 +677,10 @@ final class InstallerModel: ObservableObject {
                 if self.tunnelRunning { self.stopTunnel() }
                 self.mcpStatus = "Stopped · local MCP exited (\(finished.terminationStatus))"
                 self.output += "\n[MCP] Local MCP exited with status \(finished.terminationStatus).\n"
+                if let data = try? Data(contentsOf: logURL),
+                   let detail = String(data: data.suffix(4096), encoding: .utf8) {
+                    self.output += "[MCP] Server log: \(logURL.path)\n\(detail)\n"
+                }
             }
         }
         do {
@@ -660,14 +690,14 @@ final class InstallerModel: ObservableObject {
             mcpProfile = profile
             mcpFullAccess = profile == "full"
             switch profile {
-            case "full": mcpStatus = "Running · 127.0.0.1:8765 · full access + shell"
-            case "readonly": mcpStatus = "Running · 127.0.0.1:8765 · read-only"
-            default: mcpStatus = "Running · 127.0.0.1:8765 · off (control only)"
+            case "full": mcpStatus = "Running · 127.0.0.1:\(port) · full access + shell"
+            case "readonly": mcpStatus = "Running · 127.0.0.1:\(port) · read-only"
+            default: mcpStatus = "Running · 127.0.0.1:\(port) · off (control only)"
             }
             output += "\n[MCP] Local MCP endpoint started · profile: \(profile)\n"
             if profile != "off" { output += "[MCP] Filesystem root: /\n" }
             if profile == "full" { output += "[MCP] Shell commands run unsandboxed as the logged-in user.\n" }
-            output += "[MCP] Endpoint: http://127.0.0.1:8765/mcp · health: http://127.0.0.1:8765/health\n"
+            output += "[MCP] Endpoint: \(mcpEndpoint) · health: http://127.0.0.1:\(port)/health\n"
             if profile != "off", !tunnelRunning, !tunnelID.isEmpty, loadTunnelKey() != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     guard self.mcpRunning, self.mcpProfile != "off", !self.tunnelRunning else { return }
@@ -747,7 +777,7 @@ final class InstallerModel: ObservableObject {
         var environment = ProcessInfo.processInfo.environment
         environment["CONTROL_PLANE_TUNNEL_ID"] = id
         environment["CONTROL_PLANE_API_KEY"] = key
-        environment["MCP_SERVER_URL"] = "http://127.0.0.1:8765/mcp"
+        environment["MCP_SERVER_URL"] = mcpEndpoint
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -857,7 +887,7 @@ final class InstallerModel: ObservableObject {
         - The installer starts a resumable Hao AOT worker after Xcode launches. It polls Hao's JIT-use records every 30 seconds and prewarms eligible Xcode, guest-root, and root-owned macOS developer-system images into Hao's trusted `/private/var/db/hao` cache; cache misses and rejected entries keep using JIT.
         - NullMoth's xlat2 output is a separate self-loading x86_64 bundle, not Hao's AOT cache format. The translated universal simctl runs --version, but list runtimes currently throws while connecting to CoreSimulatorService. The independently translated service has no verified launchd/XPC start path. Do not copy NullMoth outputs into Hao's cache or install them as system services; read docs/TECHNICAL-GUIDE.md and docs/LOCAL-EXPERIMENTS.md for evidence and boundaries.
         - The local MCP starts automatically with filesystem root / and full file plus unsandboxed shell access as the logged-in user. Use control_local_mcp to switch among full, read-only, and off (control-only) profiles. Off preserves this control endpoint so an agent can turn access back on; the app's Stop MCP button terminates the service. macOS permissions, SIP, TCC, and admin prompts still apply. The connected OpenAI tunnel exposes the active profile; a saved tunnel/key reconnects automatically when file tools are enabled.
-        - The local MCP transport is HTTP on loopback, not a local HTTPS server: MCP endpoint http://127.0.0.1:8765/mcp and health check http://127.0.0.1:8765/health. For remote ChatGPT access, use the app's OpenAI Secure MCP Tunnel; do not invent or advertise a separate HTTPS URL. Tunnel setup guide: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+        - The local MCP transport is HTTP on loopback: MCP endpoint \(mcpEndpoint) and health check http://127.0.0.1:\(mcpPort)/health. For remote ChatGPT access, use the app's OpenAI Secure MCP Tunnel. Tunnel setup guide: https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
         - The MCP can directly start only the fixed installer actions install_resume and aot_resume. Use request_installer_action for those actions; do not ask for a second confirmation unless macOS itself requires administrator authorization. Never pass arbitrary shell commands through that installer action tool; ordinary shell commands use the MCP run_command/shell tools.
 
         MCP and product references:
@@ -871,39 +901,66 @@ final class InstallerModel: ObservableObject {
     }
 
     private func isVersionNewer(_ candidate: String, than current: String) -> Bool {
-        func components(_ value: String) -> [Int] {
-            let parts = value.split(separator: "-", maxSplits: 1)
-            guard let version = parts.first else { return [] }
-            let core = version.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-                .split(separator: ".").compactMap { Int($0) }
-            guard core.count == 3 else { return [] }
-            guard parts.count == 2 else { return core + [3, 0] }
-            let suffix = String(parts[1])
-            let pattern = #"^(alpha|beta|rc)([0-9]+)(?:-preview([0-9]+))?$"#
-            let nsSuffix = suffix as NSString
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: suffix, range: NSRange(location: 0, length: nsSuffix.length)),
-                  match.range(at: 1).location != NSNotFound,
-                  match.range(at: 2).location != NSNotFound,
-                  let number = Int(nsSuffix.substring(with: match.range(at: 2))) else { return [] }
-            let rank = ["alpha": 0, "beta": 1, "rc": 2][nsSuffix.substring(with: match.range(at: 1))] ?? -1
-            let preview = match.range(at: 3).location == NSNotFound ? 0 :
-                Int(nsSuffix.substring(with: match.range(at: 3))) ?? 0
-            return core + [rank, number, preview]
+        InstallerVersionOrdering.isNewer(candidate, than: current)
+    }
+
+    private func fetchGitHubReleases() async throws -> [[String: Any]] {
+        guard var next = URL(string: "https://api.github.com/repos/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases?per_page=100&page=1") else {
+            throw NSError(domain: "IntelHao.GitHub", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid GitHub releases URL"])
         }
-        let lhs = components(candidate)
-        let rhs = components(current)
-        guard !lhs.isEmpty else { return false }
-        for index in 0..<max(lhs.count, rhs.count) {
-            let left = index < lhs.count ? lhs[index] : 0
-            let right = index < rhs.count ? rhs[index] : 0
-            if left != right { return left > right }
+        var all: [[String: Any]] = []
+        for page in 0..<20 {
+            var request = URLRequest(url: next)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Intel-Hao-Xcode27-Installer", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw NSError(domain: "IntelHao.GitHub", code: 2, userInfo: [NSLocalizedDescriptionKey: "GitHub releases request failed or returned invalid JSON"])
+            }
+            all.append(contentsOf: releases)
+            guard let pageURL = GitHubReleasePagination.nextURL(in: http.value(forHTTPHeaderField: "Link")) else { return all }
+            if page == 19 {
+                throw NSError(domain: "IntelHao.GitHub", code: 3, userInfo: [NSLocalizedDescriptionKey: "GitHub release pagination exceeded the safety limit"])
+            }
+            next = pageURL
         }
-        return false
+        return all
     }
 
     func runPreflight() {
         start(scriptName: "install.sh", title: "Run read-only preflight", diagnosticOnly: true)
+    }
+
+    func browserWorker(_ action: String) {
+        if action == "start" && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dt.Xcode").isEmpty {
+            status = "Quit Xcode before starting with the browser worker."
+            return
+        }
+        let support = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Intel-Hao-Xcode27")
+        let cli = support.appendingPathComponent("browser-tools/hao-workerctl")
+        guard FileManager.default.isExecutableFile(atPath: cli.path) else {
+            status = "Install / Resume to deploy the optional browser worker."
+            return
+        }
+        let process = Process()
+        process.executableURL = cli
+        process.arguments = [action]
+        process.terminationHandler = { [weak self] task in
+            let code = task.terminationStatus
+            Task { @MainActor in
+                guard let self else { return }
+                if code == 0 {
+                    self.status = action == "stop" ? "Browser worker stopped. Relaunch Xcode to detach." :
+                        "Browser worker started. Pair in the browser, then launch Xcode."
+                    if action == "start" { self.launchXcode() }
+                } else {
+                    self.status = "Browser worker could not start. See browser-worker.log in the Hao logs folder."
+                }
+            }
+        }
+        do { try process.run() } catch { status = error.localizedDescription }
     }
 
     func launchXcode() {
@@ -913,22 +970,42 @@ final class InstallerModel: ObservableObject {
             status = "Run Install / Resume to add the launcher to Applications."
             return
         }
-        let configuration = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.openApplication(at: launcher, configuration: configuration) { [weak self] _, error in
-            Task { @MainActor in
-                if let error {
-                    self?.status = "Could not open Xcode 27 via Hao."
-                    self?.output += "\n\(error.localizedDescription)\n"
-                } else {
-                    self?.status = "Xcode 27 via Hao launcher opened."
-                }
-            }
-        }
+        // Refresh the launchd environment so a newly prepared user-local
+        // Xcode 26 fallback is visible to GUI-launched actool/ibtool children.
+        start(scriptName: "launch-xcode.sh", title: "Start Xcode 27 via Hao",
+              requiresRelease: false)
     }
 
     func forceFreshXcodeDownload() {
         start(scriptName: "download-xcode.sh", title: "Download Xcode 27.2 from Apple",
               requiresRelease: false, arguments: ["--force-download-only"])
+    }
+
+    func openSystemComponentsInstaller() {
+        guard !diagnosticOnly else { return }
+        start(scriptName: "open-system-components-installer.sh",
+              title: "Open Xcode System Resources in macOS Installer",
+              requiresRelease: false)
+    }
+
+    func prepareXcode26Fallback() {
+        start(scriptName: "ensure-native-xcode26-tools.sh",
+              title: "Prepare Xcode 26 native asset-tool fallback",
+              requiresRelease: false)
+    }
+
+    func testSimulatorApp() {
+        guard !running else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Select a built iOS Simulator app"
+        panel.message = "A temporary simulator will be created, used for the test, and deleted."
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        guard panel.runModal() == .OK, let app = panel.url else { return }
+        start(scriptName: "run-simulator-smoke.sh", title: "Test simulator app",
+              requiresRelease: false, arguments: ["--app", app.path])
     }
 
     func startAOT() {
@@ -978,7 +1055,7 @@ final class InstallerModel: ObservableObject {
         let aotLogEnvironment = scriptName == "aot-xcode.sh" ? " INTEL_HAO_AOT_LOG=\(shellQuote(log.path))" : ""
         activeDiagnosticOnly = self.diagnosticOnly || diagnosticOnly
         let diagnosticEnvironment = activeDiagnosticOnly && scriptName == "install.sh" ? "INTEL_HAO_DIAGNOSTIC_ONLY=YES " : ""
-        let downloadEnvironment = (scriptName == "install.sh" || scriptName == "download-xcode.sh" || scriptName == "install-runtime-update.sh")
+        let downloadEnvironment = (scriptName == "install.sh" || scriptName == "download-xcode.sh" || scriptName == "install-runtime-update.sh" || scriptName == "ensure-native-xcode26-tools.sh")
             ? "INTEL_HAO_NATIVE_APPLE_LOGIN=YES " : ""
         let licenseEnvironment = (scriptName == "install.sh" || scriptName == "install-runtime-update.sh") && !activeDiagnosticOnly
             ? "INTEL_HAO_PROMPT_XCODE_LICENSE=YES " : ""
@@ -1221,7 +1298,7 @@ struct InstallerView: View {
                 Image(nsImage: installerLogo())
                     .resizable().frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.alphaBuild ? "Xcode 27 on Intel · Alpha" : "Xcode 27 on Intel")
+                    Text("Xcode 27 on Intel · Beta")
                         .font(.title2.bold()).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Text("macOS Tahoe 26 · Hao runtime")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -1289,6 +1366,13 @@ struct InstallerView: View {
                 .buttonStyle(.bordered)
                 .disabled(model.running)
 
+                HStack {
+                    Button("Start with Browser Worker") { model.browserWorker("start") }
+                    Button("Stop Worker") { model.browserWorker("stop") }
+                }
+                .disabled(model.running)
+                .help("Experimental. Quit Xcode before starting with a worker. Pair a phone using the local HTTPS page.")
+
                 Text("To start xcode use the xcode 27 via hao launcher in applications.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1298,6 +1382,24 @@ struct InstallerView: View {
                 Button("Download Xcode 27 again from Apple") { model.forceFreshXcodeDownload() }
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .disabled(model.running)
+
+                Button("Open Xcode System Resources in macOS Installer") {
+                    model.openSystemComponentsInstaller()
+                }
+                .disabled(model.running || model.diagnosticOnly)
+                .help("Quit Xcode first. macOS Installer asks for approval and may update system-wide developer frameworks.")
+
+                Button("Prepare Xcode 26 asset-tool fallback") {
+                    model.prepareXcode26Fallback()
+                }
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .disabled(model.running)
+                .help("Reuses an installed Intel-capable Xcode 26 or downloads and expands its Apple XIP into your user cache. The Apple Xcode 27 SDK and compiler stay selected.")
+
+                Button("Test a simulator app") { model.testSimulatorApp() }
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .disabled(model.running)
+                    .help("Creates a temporary device using the native host simulator, installs and launches the selected app, then deletes the test device.")
 
                 Button("Translate / cache ARM-only libraries") {
                     model.startNullMothTranslation()
@@ -1464,6 +1566,8 @@ struct InstallerView: View {
                             }
                         }
                         Text("Developed by Tarek Wasfy").font(.headline).padding(.top, 6)
+                        Text("Based on Lumenwing by preinfection")
+                            .font(.caption)
                         Button("Licenses") { showLicenses = true }
                         Text("Fresh Xcode downloads may open Terminal for Apple Developer sign-in.")
                             .font(.callout).foregroundStyle(.secondary)

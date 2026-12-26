@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hao Browser Worker</title>
+<h1>Hao Browser Worker</h1>
+<p>Keep this page open while the worker is running. Only bounded register operations are sent.</p>
+<label>Parallel workers <select id="count"><option>1</option><option selected>2</option><option>4</option></select></label>
+<p><label><input id="awake" type="checkbox" checked> Keep screen awake</label></p>
+<button id="start">Start</button> <button id="stop">Stop</button>
+<p id="status">Idle</p><pre id="pairs"></pre>
+<script src="/app.js"></script>

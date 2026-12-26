@@ -76,10 +76,18 @@ ABI coverage. The provider interface handles dylib dependency loads only. The
 current Xcode bundle's x86_64 Icon Composer executable has HaoRuntime load
 commands, and its local Icon Composer frameworks are ARM-only. The release
 builder and installer now embed universal executables under
-`Xcode/Contents/Applications` as Hao stubs. The target scan found 15 programs
-in six developer apps, including Icon Composer, its extensions, `ictool`, and
-`icrtool`; all 15 skeletons were generated successfully. This confirms build
-coverage, not successful app launch or full ABI compatibility. The standalone
+the full `Xcode/Contents` tree as Hao stubs. The earlier focused scan found 15
+programs in six developer apps, including Icon Composer, its extensions,
+`ictool`, and `icrtool`; all 15 skeletons were generated successfully. The
+expanded read-only scan found 341 universal `LC_MAIN` executables in the
+existing isolated staging bundle, including `actool`, `ibtoold`,
+`swift-frontend`, and `altool`. That staging bundle is already Hao-modified,
+so this count is not a clean-XIP baseline and some ARM-only programs may
+already have been turned universal. It also contained local `.hao-*` backups,
+which the scanner deliberately excluded. The new candidates have not been
+embedded or launch-tested. This confirms scanner operation on that copy only,
+not successful app launch or full ABI compatibility.
+The standalone
 `simctl`/service experiment described below remains separate.
 
 | Script | Effect | Evidence/status |

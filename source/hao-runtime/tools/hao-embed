@@ -375,9 +375,20 @@ def public_only(ents):
     }
 
 
-def stub_entitlements(ents, *, public_only_mode=False, keep_library_validation=False):
+XCODE_INSTALL_SERVICE_ENTITLEMENT = "com.apple.private.system_installd.connection"
+
+
+def stub_entitlements(ents, *, public_only_mode=False, keep_library_validation=False,
+                      xcode_system_installer=False):
     """Apply the entitlement policy before adding Hao's own runtime grants."""
     result = public_only(ents) if public_only_mode else dict(ents)
+    # Earlier working Hao releases preserved this source entitlement on
+    # Xcode's primary process. Without it, system_installd rejects the
+    # Components request even when library validation is enabled. Keep the
+    # exception explicit and limited to the Xcode entry point; never copy it
+    # onto xcodebuild, asset tools, or other child stubs.
+    if xcode_system_installer and XCODE_INSTALL_SERVICE_ENTITLEMENT in ents:
+        result[XCODE_INSTALL_SERVICE_ENTITLEMENT] = ents[XCODE_INSTALL_SERVICE_ENTITLEMENT]
     if keep_library_validation:
         result.pop("com.apple.security.cs.disable-library-validation", None)
     return result
@@ -1170,10 +1181,29 @@ def relink_stub(sections, work, build, stub, host_test=False, links=(), uuid_of=
     for seg, (maxprot, initprot) in sorted(prots.items()):
         args += ["-Wl,-segprot,%s,%s,%s" % (seg, letters(maxprot), letters(initprot))]
     out = os.path.join(work, "stub-relinked")
+    linked = False
+    relink_env = None
     if key is not None and SKELETONS["use"]:
-        fill_skeleton(sections, key, out)
-    else:
-        r = subprocess.run(args + ["-o", out], capture_output=True, text=True)
+        try:
+            fill_skeleton(sections, key, out)
+            linked = True
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+            # A present pair can still belong to an incompatible linker
+            # layout. Use the same native relink path as skeleton generation
+            # when a local toolchain is available.
+            print(f"hao-embed: cannot use skeleton {key}: {error}; trying native relink",
+                  file=sys.stderr)
+            # The installer may have no selected Xcode yet. Prefer the
+            # independent Command Line Tools for this recovery path.
+            clt = "/Library/Developer/CommandLineTools"
+            clang = os.path.join(clt, "usr/bin/clang")
+            sdk = os.path.join(clt, "SDKs/MacOSX.sdk")
+            if os.access(clang, os.X_OK) and os.path.isdir(sdk):
+                args[0] = clang
+                relink_env = os.environ.copy()
+                relink_env.update(DEVELOPER_DIR=clt, SDKROOT=sdk)
+    if not linked:
+        r = subprocess.run(args + ["-o", out], capture_output=True, text=True, env=relink_env)
         if r.returncode != 0:
             raise RuntimeError("relink: " + r.stderr.strip()[-300:])
         if key is not None and SKELETONS["save"]:
@@ -1348,6 +1378,24 @@ def constraint_pin(arm, slot, blob):
     return hao_codesig.CONSTRAINT_SLOTS[slot], hao_codesig.check(bytes(arm))["cdhash"].hex(), hashlib.sha256(blob).hexdigest()
 
 
+def remove_stale_signature(path):
+    """Remove an existing signature from a disposable x86 stub before re-signing it.
+
+    `codesign --force` can replace the visible entitlement plist while leaving
+    restricted entitlement records in an older superblob. AMFI still parses
+    those records and rejects an ad-hoc signature. Keep the cleanup scoped to
+    the generated stub copy; never call this on the original ARM slice.
+    """
+    if hao_codesig.signature_range(open(path, "rb").read()) is None:
+        return False
+    result = subprocess.run(["codesign", "--remove-signature", path], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError("codesign --remove-signature: " + result.stderr.strip())
+    if hao_codesig.signature_range(open(path, "rb").read()) is not None:
+        raise RuntimeError("codesign left a stale signature on the disposable x86_64 stub")
+    return True
+
+
 def mapped_main_payload(arm):
     """Only native-readable mapped ranges and zero alignment padding may be carried."""
     mapped = bytearray(len(arm))
@@ -1367,7 +1415,8 @@ def mapped_main_payload(arm):
 
 
 def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozenset(), pdir=None, self_contained=False, arm_app_member=None,
-                bundle_runtime=None, keep_library_validation=False, public_entitlements_only=False):
+                bundle_runtime=None, keep_library_validation=False, public_entitlements_only=False,
+                xcode_system_installer=False):
     """Sign a copy of the stub as SRC's identity; returns (path, identifier,
     entitlement keys, bound, deps, constraints) with bound from bound_data (the
     slots set), deps (links, skipped) from native_deps and constraints
@@ -1412,6 +1461,7 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
         ents,
         public_only_mode=(host_test or public_entitlements_only),
         keep_library_validation=keep_library_validation,
+        xcode_system_installer=xcode_system_installer,
     )
     if data is not None and hao_codesig.library_validated(hao_codesig.info(arm_slice(data) or b"")):
         ents.pop(hao_codesig.DYLD_ENV, None)   # a library-validated program's stub honours no DYLD_* variable
@@ -1429,6 +1479,11 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
     copy = os.path.join(work, "stub")
     shutil.copyfile(stub, copy)
     os.chmod(copy, 0o755)
+    # Skeletons may arrive with an old or partially understood code-signature
+    # superblob. Remove it from this disposable x86_64 copy before applying the
+    # filtered entitlement set. Never touch SRC or its original ARM slice: the
+    # ARM CDHash and its identity metadata must remain byte-for-byte intact.
+    remove_stale_signature(copy)
     if pdir is not None:
         pdir.created(entfile)
         pdir.created(copy)
@@ -1439,6 +1494,11 @@ def signed_stub(src, stub, work, host_test, data=None, x86=None, drop_ok=frozens
     # The kernel's treatment of invalid pages (CS_KILL, CS_HARD, CS_ENFORCEMENT)
     # is the program's (tools/stub_identity_gate.py CS_COPIED_FLAGS).
     opts = (["runtime"] if hardened(data) else []) + cs_copied_flags(arm)
+    if keep_library_validation and src.endswith("/Contents/MacOS/Xcode") and "library" not in opts:
+        # Xcode's installer-service caller is checked at exec. Seal
+        # CS_REQUIRE_LV in its CodeDirectory instead of relying solely on
+        # Hao setting the process flag after loading.
+        opts.append("library")
     # A sandbox the kernel applies at exec (a profile entitlement) may deny the process changing its own
     # code-signing status, so src/libval.c could not set CS_REQUIRE_LV after libhao loads: such a stub of a
     # program that requires library validation asks for it in its signature, and the kernel sets it at exec.
@@ -1590,6 +1650,8 @@ def main():
                          "(for running on an AMFI-enforcing development host)")
     ap.add_argument("--public-entitlements-only", action="store_true",
                     help="drop Apple-private and identity entitlements that AMFI rejects on ad-hoc Xcode stubs")
+    ap.add_argument("--xcode-system-installer", action="store_true",
+                    help="preserve Xcode's source system_installd connection entitlement on the primary Xcode stub only")
     ap.add_argument("--bundle-runtime", metavar="RELATIVE_DIR",
                     help="load Hao from a runtime directory relative to each executable, not /usr/lib/hao")
     ap.add_argument("--self-contained", action="store_true",
@@ -1720,7 +1782,7 @@ def main():
                 stub, ident, keys, bound, (links, skipped), (carried, dropped) = signed_stub(
                     src, a.stub, work, a.host_test, data, x86, may_drop, pdir, a.self_contained,
                     a.arm_app_member, a.bundle_runtime, a.keep_library_validation,
-                    a.public_entitlements_only)
+                    a.public_entitlements_only, a.xcode_system_installer)
                 stub_bytes = open(stub, "rb").read()
                 merged = hao_fat.combine(data, stub_bytes, drop_x86_64=translate)
                 if a.stubs:

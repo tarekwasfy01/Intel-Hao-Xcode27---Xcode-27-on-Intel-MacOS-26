@@ -16,4 +16,5 @@ secrets.env
 *.xcuserstate
 __pycache__/
 *.pyc
+discover/
 

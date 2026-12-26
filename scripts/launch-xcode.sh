@@ -27,6 +27,23 @@ mkdir -p "$work"
 mkdir -p "${HOME:?HOME is not set}/Library/Logs/Intel-Hao-Xcode27"
 plist="$work/$label.plist"
 nullmoth_fingerprint=""
+native_asset_dev=""
+case "${INTEL_HAO_ASSET_BACKEND:-auto}" in
+    auto|xcode26)
+        if [[ -f "$root/scripts/find-native-xcode26.sh" ]]; then
+            native_asset_dev=$(/bin/bash "$root/scripts/find-native-xcode26.sh" || true)
+        fi
+        if [[ "${INTEL_HAO_ASSET_BACKEND:-auto}" == xcode26 && -z "$native_asset_dev" ]]; then
+            native_asset_dev=$(INTEL_HAO_XCODE26_DOWNLOAD="${INTEL_HAO_XCODE26_DOWNLOAD:-YES}" \
+                /bin/bash "$root/scripts/ensure-native-xcode26-tools.sh") || {
+                echo "Xcode 26 tools were requested, but the native toolchain could not be prepared." >&2
+                exit 69
+            }
+        fi
+        ;;
+    hao) ;;
+    *) echo "Invalid INTEL_HAO_ASSET_BACKEND." >&2; exit 64 ;;
+esac
 if [[ -x "$root/scripts/nullmoth-provider-fingerprint.sh" ]]; then
     if [[ -n "${INTEL_HAO_NULLMOTH_PAYLOAD:-}" ]]; then
         nullmoth_fingerprint=$(INTEL_HAO_NULLMOTH_PAYLOAD="$INTEL_HAO_NULLMOTH_PAYLOAD" \
@@ -37,9 +54,9 @@ if [[ -x "$root/scripts/nullmoth-provider-fingerprint.sh" ]]; then
     fi
 fi
 
-installer_python - "$plist" "$label" "$launcher" "$nullmoth_fingerprint" "$@" <<'PY'
+installer_python - "$plist" "$label" "$launcher" "$nullmoth_fingerprint" "$native_asset_dev" "${INTEL_HAO_ASSET_BACKEND:-auto}" "$@" <<'PY'
 import plistlib, sys
-path, label, executable, nullmoth_fingerprint, *args = sys.argv[1:]
+path, label, executable, nullmoth_fingerprint, native_asset_dev, asset_backend, *args = sys.argv[1:]
 data = {
     'Label': label,
     'ProgramArguments': [executable, *args],
@@ -49,10 +66,15 @@ data = {
     'StandardErrorPath': __import__('os').path.expanduser('~/Library/Logs/Intel-Hao-Xcode27/launchd-start.log'),
 }
 data['EnvironmentVariables'] = {
+    'INTEL_HAO_ASSET_BACKEND': asset_backend,
     'HAO_NULLMOTH_CACHE': __import__('os').path.expanduser('~/Library/Application Support/Intel-Hao-Xcode27/nullmoth-runtime-cache'),
     'HAO_NULLMOTH_MISS_QUEUE': __import__('os').path.expanduser('~/Library/Application Support/Intel-Hao-Xcode27/nullmoth-misses.tsv'),
     'HAO_NULLMOTH_ENABLE_PROVIDERS': '1',
     'HAO_NULLMOTH_PREFER_PROVIDER': '1',
+    # Route eligible, verified embedded child tools through a matching
+    # NullMoth executable cache when available. Set the installer environment
+    # to 0 to retain Hao's normal child route.
+    'HAO_NULLMOTH_EXECUTABLES': __import__('os').environ.get('INTEL_HAO_NULLMOTH_EXECUTABLES', '1'),
     # Let the resumable AOT worker observe which signed Xcode images actually
     # incur JIT work. Hao restricts this switch to reporting; it does not
     # change translation, trust, or library-validation policy.
@@ -64,6 +86,9 @@ data['EnvironmentVariables'] = {
 }
 if nullmoth_fingerprint:
     data['EnvironmentVariables']['HAO_NULLMOTH_TOOL_FINGERPRINT'] = nullmoth_fingerprint
+if native_asset_dev:
+    data['EnvironmentVariables']['HAO_NATIVE_XCODE_DEVELOPER_DIR'] = native_asset_dev
+    data['EnvironmentVariables']['HAO_NATIVE_ASSET_DEVELOPER_DIR'] = native_asset_dev
 if __import__('os').environ.get('INTEL_HAO_DIAGNOSTICS') == 'YES':
     # Opt-in, low-volume diagnostics. Targeted runtime tracing is capped in
     # libhao; the launcher writes output to launcher.log.

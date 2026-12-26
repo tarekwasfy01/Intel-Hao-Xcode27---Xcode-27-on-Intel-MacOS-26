@@ -333,8 +333,10 @@ def analyze(img):
         tsec = m['sects'].get(('__TEXT', '__text'))
         if not tsec: raise SystemExit(f'{path}: no function starts (LC_FUNCTION_STARTS) and no __TEXT,__text')
         tlo, tsz = tsec[0], tsec[1]
-        if m['entryoff'] is None: raise SystemExit(f'{path}: no function starts (LC_FUNCTION_STARTS) and no LC_MAIN')
-        rec = {m['lo'] + m['entryoff']}
+        # A dylib may omit both LC_FUNCTION_STARTS and LC_MAIN. Recover
+        # boundaries from text symbols and direct calls below. An image with
+        # no recoverable boundaries is still rejected.
+        rec = {m['lo'] + m['entryoff']} if m['entryoff'] is not None else set()
         for a_ in re.findall(r'^\s*[0-9a-f]+:\s+bl\s+0x([0-9a-f]+)', open(dis).read(), re.M):
             v = int(a_, 16)
             if tlo <= v < tlo + tsz: rec.add(v)
@@ -346,7 +348,7 @@ def analyze(img):
             if mnm and tlo <= int(mnm.group(1), 16) < tlo + tsz: rec.add(int(mnm.group(1), 16))
         if not rec: raise SystemExit(f'{path}: no function starts (LC_FUNCTION_STARTS) and none could be recovered')
         st = [f'{v:x}' for v in sorted(rec)]
-        print(f'starts: {path} has NO LC_FUNCTION_STARTS — {len(st)} recovered from LC_MAIN + bl targets in __text')
+        print(f'starts: {path} has NO LC_FUNCTION_STARTS; {len(st)} boundaries recovered from entry, symbols and calls')
     starts = os.path.join(out, 'starts.txt')
     open(starts, 'w').write(''.join(f'{int(a, 16):016x}\n' for a in st))
     fsegs, rep = split_fns.split(dis, starts)

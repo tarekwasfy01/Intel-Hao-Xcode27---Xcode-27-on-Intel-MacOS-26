@@ -5,7 +5,12 @@ source "$(dirname "$0")/installer-python.sh"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 home=${HOME:?HOME is not set}
 work="$home/Library/Application Support/Intel-Hao-Xcode27"
-state="$work/full-translation-state"
+mode=${1:-}
+case "$mode" in
+    ""|--include-experimental-simulator-tools|--executables-only) ;;
+    *) echo "Usage: $0 [--executables-only|--include-experimental-simulator-tools]" >&2; exit 64 ;;
+esac
+state="$work/full-translation-state${mode:+-executables}"
 if [[ -n "${INTEL_HAO_NULLMOTH_PAYLOAD:-}" ]]; then
     payload=$INTEL_HAO_NULLMOTH_PAYLOAD
 elif [[ -d "$root/upstream/nullmoth" ]]; then
@@ -77,11 +82,12 @@ done
 
 outroot="$work/translations"
 mkdir -p "$outroot"
-manifest="$outroot/translation-manifest.tsv"
+manifest="$outroot/translation-manifest${mode:+-executables}.tsv"
 if [[ ! -f "$manifest" ]]; then
     printf 'target\tsource_sha256\tstatus\texception_status\toutput\tupdated_utc\n' > "$manifest"
 fi
 lock="$work/.translation-running"
+if [[ "$mode" == --executables-only ]]; then lock="$work/.nullmoth-executables-running"; fi
 if [[ -d "$work/.installer-running" ]]; then
     echo "Phase 1 is active. Wait for it to finish before starting Phase 2." >&2
     exit 75
@@ -122,7 +128,8 @@ record() {
     } > "$tmp"
     mv -f "$tmp" "$state"
     local manifest_tmp="$manifest.tmp"
-    /usr/bin/awk -F '\t' -v target="$name" 'NR == 1 || $1 != target' "$manifest" > "$manifest_tmp"
+    /usr/bin/awk -F '\t' -v target="$name" -v hash="$digest" \
+        'NR == 1 || $1 != target || $2 != hash' "$manifest" > "$manifest_tmp"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$name" "$digest" "$status" "$exception_status" "$output" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$manifest_tmp"
     mv -f "$manifest_tmp" "$manifest"
@@ -156,7 +163,15 @@ translate_one() {
     # The universal file carries the ARM slice and constructor that initializes
     # ARM_IMAGE/ARM_FIXUPS; invoking only the thin file bypasses that bootstrap.
     output="$output_dir/$(basename "$source")"
-    if [[ -x "$output" && -f "$output_dir/source.sha256" && "$(cat "$output_dir/source.sha256")" == "$digest" ]]; then
+    local output_valid=YES
+    if [[ "$mode" == --executables-only ]]; then
+        output_valid=NO
+        if [[ -f "$output" && -f "$output_dir/output.sha256" ]] &&
+           [[ "$(/usr/bin/shasum -a 256 "$output" | /usr/bin/awk '{print $1}')" == "$(/bin/cat "$output_dir/output.sha256")" ]]; then
+            output_valid=YES
+        fi
+    fi
+    if [[ "$output_valid" == YES && -x "$output" && -f "$output_dir/source.sha256" && "$(cat "$output_dir/source.sha256")" == "$digest" ]]; then
         echo "[resume] $name already translated from the same source hash; keeping its validation state separate."
         dwarf_count=$(/usr/bin/sed -n 's/^eh:.*; \([0-9][0-9]*\) DWARF-unwind functions.*/\1/p' "$translation_log" 2>/dev/null | /usr/bin/awk '{n += $1} END {print n+0}')
         if [[ -f "$translation_log" ]] && /usr/bin/grep -q 'DWARF-unwind functions with a personality (LSDA in __eh_frame: NOT read)' "$translation_log"; then
@@ -195,12 +210,38 @@ translate_one() {
     fi
     printf '%s\n' "$digest" > "$output_dir/source.sha256.tmp"
     mv -f "$output_dir/source.sha256.tmp" "$output_dir/source.sha256"
+    /usr/bin/shasum -a 256 "$output" | /usr/bin/awk '{print $1}' > "$output_dir/output.sha256"
     printf 'source=%s\nsource_sha256=%s\nstatus=translated_pending_runtime_validation\nexception_status=%s\noutput=%s\n' \
         "$source" "$digest" "$exception_status" "$output" > "$output_dir/status"
     record "$name" "$source" "$digest" translated_pending_runtime_validation "$output" "$exception_status"
     smoke_simctl "$name" "$source" "$digest" "$output" "$exception_status"
     echo "[pending-validation] $name output is cached at $output"
 }
+
+if [[ "$mode" == --executables-only ]]; then
+    fingerprint=$(/bin/bash "$root/scripts/nullmoth-provider-fingerprint.sh")
+    [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid translator fingerprint." >&2; exit 69; }
+    min_free_gb=${INTEL_HAO_TRANSLATION_MIN_FREE_GB:-10}
+    [[ "$min_free_gb" =~ ^[1-9][0-9]*$ ]] || exit 64
+    seen=0 ready=0 failed=0
+    while IFS= read -r -d '' candidate; do
+        free_kb=$(/bin/df -Pk "$work" | /usr/bin/awk 'NR == 2 {print $4}')
+        if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb < min_free_gb * 1024 * 1024 )); then
+            echo "[NullMoth] Paused for free space. Rerun --executables-only to resume."
+            break
+        fi
+        seen=$((seen + 1))
+        echo "[NullMoth executable $seen] $candidate"
+        if translate_one "xcode-tools/$fingerprint" "$candidate"; then
+            ready=$((ready + 1))
+        else
+            failed=$((failed + 1))
+            echo "[NullMoth] Unsupported or failed executable; continuing with the next image."
+        fi
+    done < <("$python" "$root/scripts/scan-arm-xcode-executables.py" "$xcode/Contents")
+    echo "[NullMoth] Executable scan finished or paused. Seen $seen, cached $ready, failed $failed. Outputs require separate runtime validation."
+    exit 0
+fi
 
 echo "Phase 2 translates into the user cache only. It does not replace Xcode files, install system services, or claim XPC compatibility."
 echo "Per-target status matrix: $manifest"
@@ -218,6 +259,10 @@ mkdir -p "$cache"
 provider_roots=(
     "$xcode/Contents"
     /Library/Developer/PrivateFrameworks
+    /System/Library/PrivateFrameworks
+    /System/Library/Frameworks
+    /usr/lib
+    /Library/Apple
 )
 provider_seen=0
 provider_ready=0
@@ -258,7 +303,7 @@ for provider_root in "${provider_roots[@]}"; do
             record_provider "$candidate_hash" failed_or_unsupported "$candidate"
             echo "[provider $provider_seen] Translation failed or was unsupported; Hao's existing guest/JIT path remains available."
         fi
-    done < <("$python" "$scanner" --null "$provider_root")
+    done < <("$python" "$scanner" --null --host-only "$provider_root")
     (( provider_scan_complete == 1 )) || break
 done
 if (( provider_scan_complete == 1 )); then

@@ -128,12 +128,16 @@ against a partially translated Xcode bundle.
 If the kernel log reports `adhoc signed but contains restricted entitlements`
 for `Contents/MacOS/Xcode`, the Intel slice inherited Apple-only entitlements
 from the ARM executable. AMFI rejects the process before Hao can initialize.
-The Xcode embed path now signs its generated Intel stubs with only the public
-`com.apple.security.*` entitlement set, preserving Hao's JIT entitlement and
-the required Hardened Runtime while dropping Apple-private keys and
-`application-identifier`. The same entitlement policy is used when generating
-release or host-local skeletons and when embedding Xcode tools and the Swift
-plug-in server.
+The Beta 3 source and current PackageKit logs identify a narrower cause: the
+primary Xcode stub must preserve Xcode's source
+`com.apple.private.system_installd.connection` entitlement. The current
+embed path had dropped it with `--public-entitlements-only`, which matches
+PackageKit's `Client not entitled for connection` denial. The installer now
+preserves that one source entitlement only on the primary Xcode stub, while
+keeping Library Validation enabled and rejecting DisableLV. The rest of the
+Xcode-private entitlements, application identity, and temporary exceptions
+remain stripped. `xcodebuild`, `actool`, `ibtool`, `ibtoold`, Swift plug-in
+servers, and other child stubs do not receive the system-installer exception.
 The installer app bundles this repository's current `hao-embed` and its four
 Python support modules, so an older embedder inside a cached/runtime archive
 cannot silently restore the unsafe entitlement-copy behavior.
@@ -141,14 +145,15 @@ The installer-app build runs the entitlement-filter fixture against that exact
 bundled copy, including Apple-private, application identity, and temporary
 exception keys, before it packages the app.
 
-Capabilities that require Apple's restricted entitlement cannot be enabled on
-an ad-hoc signature. In particular, if Xcode's Components UI still cannot
-connect to Apple's installation service after this change, that is a separate
-service-authorization limitation; do not restore private entitlements onto
-the ad-hoc stub, because that returns to the pre-Hao SIGKILL failure.
+The generated-stub validator requires this entitlement on the primary Xcode
+stub and rejects it on child tools. This matches the earlier Beta 3 embed
+policy without restoring Xcode's unrelated private entitlements.
 
-The installer checks the main Xcode stub and each image-set stub for remaining
-restricted keys. A failure is reported before claiming the image is ready.
+The installer checks the main Xcode stub and each image-set stub for this
+scoped entitlement policy and for DisableLV. A failure is reported before
+claiming the image is ready. This source-level fix still needs a rebuilt
+installer and a fresh Xcode Components UI acceptance run; it is not evidence
+that the service now succeeds on every host.
 
 ### `Swift plug-in server embedding failed` during install
 
@@ -175,7 +180,11 @@ Command Line Tools; it is not yet a clean install result from the second Mac.
 If the preflight fails, preserve the diagnostic and resume only after the
 native linker prerequisite is corrected.
 
-Collect the ARM-only and universal executable lists before the first embed.
+Collect the bundle-wide ARM-only and universal launchable executable lists before the first embed. The universal
+inventory covers `Contents` and includes only regular executable Mach-O images
+with both x86_64 and ARM slices, `MH_EXECUTE`, and `LC_MAIN`; frameworks and
+other libraries are not process images. Hard-linked aliases stay in the list
+so the embedding phase can split aliases before changing any executable.
 Create ML in the original Xcode 27.2 bundle is ARM-only. After the first
 embed it has an Intel slice, so a fresh universal scan would select it again
 and ask for a skeleton keyed to the modified executable.
@@ -1897,3 +1906,95 @@ modes; the test-switches runtime passed 20/20 in JIT and combined modes. The
 test still prints per-child signal/exit and stage diagnostics on failures.
 These results resolve the reproduced failure on this host but are not a full
 runtime release gate or a claim that every Intel host/workload is covered.
+
+### 2026-12-25: release-flags runtime and CoreSimulator separation
+
+A local x86_64 Hao rebuild with the Xcode 27 release flags resolves the prior
+`_objc_debug_tag60_permutations` import and lets `xcodebuild -find simctl`
+return the Xcode 27.2 tool path. CoreSimulatorService then still fails its XPC
+connection. The host services are CoreSimulator 1051.54 and CoreDevice 518.31;
+Xcode 27.2 expects 1174.21 and 651.32. This is a separate host-service
+compatibility/startup blocker. Do not interpret tool discovery as simulator
+runtime discovery or a successful simulator install.
+
+The native host cache is x86_64h UUID
+`196F330150DA380B8364BE52D4538D1B`; the current runtime's 16 cache-derived
+ABI tables reference other UUIDs. The strict ABI gate therefore fails. No
+matching table generator was located in the local/upstream checkout, so no
+compatible table data was produced. The locally built beta4 diagnostic archive
+reuses 305 skeleton pairs but remains `release_eligible=false` and
+`compatible_with_host_cache=false`. It must not be published or consumed by
+the installer updater. Runtime unit tests and compilation passed, but project
+builds, simulator install/launch, and release eligibility remain unverified
+for this newly built candidate.
+
+### Unified asset and Interface Builder probe
+
+An isolated Xcode 27.2 clone with the rebuilt Xcode compatibility runtime
+and optional Dynarmic adapter passed `actool-ios-asset-compile` and
+`ibtoold-storyboard-compile` (75 seconds per probe). The expected Assets.car
+and storyboard output were present. The logs show the adapter was loaded.
+They do not prove Dynarmic executed instructions in those two probes.
+
+A separate serial ARM64 fixture with backend tracing returned the expected
+exit code 42 and logged reference-validated execution by the Dynarmic
+adapter. The full ChemSplash generic iOS build reached asset compilation and
+SwiftCompile before its 180-second deadline. It did not complete within
+that bound. CoreSimulator XPC reported connection refused during the build.
+
+Logs: `.work/tools-unified-probe/smoke.log`,
+`.work/tools-unified-probe/backend-serial-smoke.log` and
+`.work/tools-unified-probe/chemsplash-ios.log`. No installed Xcode or system
+framework was replaced. These results do not establish simulator support.
+
+### CoreSimulator XPC boundary
+
+Run `python3 scripts/diagnose-coresimulator.py --xcode /path/to/Xcode.app`
+for a read-only host/client inventory. Add `--probe` to query the host
+simctl directly. The probe may start services and is bounded to 30 seconds.
+
+For translated Xcode processes, set `INTEL_HAO_TRACE_CORESIMULATOR=1`
+when running `scripts/xcodebuild-hao.sh`. Hao logs named CoreSimulator
+send, asynchronous reply and synchronous reply calls at the native
+boundary, up to 128 per process. It does not record message bodies or
+modify responses. Anonymous connections and calls not crossing this
+boundary are not covered.
+
+On this host the direct simctl query returned connection refused.
+The Xcode destination probe observed requests to
+`com.apple.CoreSimulator.CoreSimulatorService` and
+`com.apple.CoreSimulator.simdiskimaged`, followed by invalid connections.
+The host framework reports 1051.54 and the Xcode wrapper expects 1174.21.
+A successful xcodebuild exit for destination listing does not establish
+simulator availability.
+
+A client-side framework overlay can translate client code. It does not
+replace launchd's independently started services or their XPC protocol.
+A service shim would need an implementation of the actual request and
+reply semantics, lifecycle, authorization and device-image operations.
+No synthetic success replies are installed by this diagnostic.
+
+### CoreSimulator client overlay experiment
+
+The host simctl query outside the agent sandbox returned iOS 26.5 (23F77)
+as available. Sandbox runs had launchd lookup error 159 and cannot establish
+host service availability. Xcode's host destination query still reported
+1051.54 versus its expected 1174.21.
+
+An isolated client overlay from the existing 1174.21 backup loaded the newer
+CoreSimulator framework and its nested frameworks. Xcode logged that it
+attempted to remove the existing service registration because its version
+was 1051.54. The query timed out and CoreDevice imports also remained
+unresolved. Avoid running mixed CoreSimulator clients concurrently. The
+overlay can affect the shared service registration even when its files live
+in a project directory. It is not enabled by the installer.
+
+Logs: .work/coresimulator-host-summary.json,
+.work/coresimulator-host-xcode-trace.log and
+.work/coresimulator-overlay-xcode-trace.log.
+
+CoreSimulator framework overlays now require
+`INTEL_HAO_EXPERIMENTAL_SIM_OVERLAY=1` in addition to
+`HAO_GUEST_FRAMEWORK_ROOT`. The default overlay path preserves the host
+CoreSimulator registration. Nested CoreSimulator frameworks are covered
+by the same path check.

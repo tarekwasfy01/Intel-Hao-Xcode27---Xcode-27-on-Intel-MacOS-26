@@ -11,14 +11,16 @@ HAO=${HAO:-$repo/build/hao}
 SWIFTC=${SWIFTC:-$(xcrun --find swiftc)}
 SDK=${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}
 mkdir -p "$OUT"
-"$SWIFTC" -module-cache-path "$OUT/module-cache" -sdk "$SDK" -target arm64e-apple-macos26.0 \
-    -O "$here/foundation-dictiter.swift" -o "$OUT/foundation-dictiter.arm64e"
-"$SWIFTC" -module-cache-path "$OUT/module-cache" -sdk "$SDK" -target x86_64-apple-macos26.0 \
-    -O "$here/foundation-dictiter.swift" -o "$OUT/foundation-dictiter.x86_64"
-codesign -s - -f "$OUT/foundation-dictiter.arm64e" >/dev/null 2>&1
-codesign -s - -f "$OUT/foundation-dictiter.x86_64" >/dev/null 2>&1
-"$OUT/foundation-dictiter.x86_64" > "$OUT/native.out"
-HAO_NO_AOT=1 "$HAO" --allow-unsigned "$OUT/foundation-dictiter.arm64e" > "$OUT/hao.out"
-cmp "$OUT/native.out" "$OUT/hao.out"
-grep -q '^alpha=42,beta=hello$' "$OUT/hao.out"
+for optimization in O Onone; do
+    for arch in arm64e x86_64; do
+        binary="$OUT/foundation-dictiter.$optimization.$arch"
+        "$SWIFTC" -module-cache-path "$OUT/module-cache" -sdk "$SDK" -target "$arch-apple-macos26.0" \
+            "-$optimization" "$here/foundation-dictiter.swift" -o "$binary"
+        codesign -s - -f "$binary" >/dev/null 2>&1
+    done
+    "$OUT/foundation-dictiter.$optimization.x86_64" > "$OUT/native.out"
+    HAO_NO_AOT=1 "$HAO" --allow-unsigned "$OUT/foundation-dictiter.$optimization.arm64e" > "$OUT/hao.out"
+    cmp "$OUT/native.out" "$OUT/hao.out"
+    grep -q '^alpha=42,beta=hello$' "$OUT/hao.out"
+done
 echo "foundation-dictiter: PASS"

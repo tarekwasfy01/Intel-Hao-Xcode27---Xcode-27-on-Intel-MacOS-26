@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Embed iOS Swift's sandboxed plug-in server with its ARM image self-contained."""
+"""Embed sandboxed Swift and asset tools with self-contained ARM images."""
 
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -53,10 +55,16 @@ def main():
     if not otool:
         raise SystemExit("otool is unavailable; cannot validate Swift plug-in server load commands")
 
-    # Swift's generic iOS build invokes this platform helper under the macro
-    # sandbox. Keep the compatibility change scoped to the proven path; the
-    # other platform and toolchain copies are not needed for this build path.
-    candidates = [developer / "Platforms/iPhoneOS.platform/Developer/usr/bin/swift-plugin-server"]
+    # Swift can select the platform-specific server for either macOS or iOS.
+    # Both need the embedded image when launched under the macro sandbox.
+    asset_tools = [developer / "usr/bin" / name for name in ("actool", "ibtool", "ibtoold")]
+    for program in asset_tools:
+        if not program.is_file():
+            raise SystemExit(f"required asset tool is missing: {program}")
+    candidates = asset_tools + [
+        developer / f"Platforms/{platform}.platform/Developer/usr/bin/swift-plugin-server"
+        for platform in ("MacOSX", "iPhoneOS")
+    ]
 
     updated = 0
     already_ready = 0
@@ -89,16 +97,22 @@ def main():
             continue
 
         relative_runtime = os.path.relpath(runtime, program.parent)
-        fd, output_name = tempfile.mkstemp(prefix=f".{program.name}.hao-selfcontained-", dir=program.parent)
-        os.close(fd)
-        os.unlink(output_name)
-        output = Path(output_name)
-        command = [sys.executable, str(embed), "--translate", "--self-contained",
-                   "--public-entitlements-only", "--stub", str(stub), "--bundle-runtime", relative_runtime,
-                   "-o", str(output), str(program)]
-        if x86_cache:
-            command[3:3] = ["--x86-cache", str(x86_cache)]
-        try:
+        # Hao requires an output directory owned by the invoking user or root.
+        # XIP extraction can leave Xcode directories owned by the login user
+        # while this phase runs as root. Mirror the bundle in private staging
+        # so the encoded @loader_path stays correct without relaxing that check.
+        original = program.stat()
+        with tempfile.TemporaryDirectory(prefix="hao-selfcontained-") as staging:
+            staged = Path(staging) / program.relative_to(xcode)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            output = staged.with_name(staged.name + ".embedded")
+            command = [sys.executable, str(embed), "--translate", "--self-contained",
+                       "--public-entitlements-only", "--stub", str(stub), "--bundle-runtime", relative_runtime,
+                       "-o", str(output), str(program)]
+            if program.name in ("actool", "ibtool", "ibtoold"):
+                command.insert(3, "--keep-library-validation")
+            if x86_cache:
+                command[3:3] = ["--x86-cache", str(x86_cache)]
             print(f"Embedding self-contained ARM image: {program}", flush=True)
             run(command)
             result_archs = set(run([lipo, "-archs", output], capture=True).split())
@@ -106,21 +120,25 @@ def main():
                 raise RuntimeError(f"unexpected architecture slices after embedding: {sorted(result_archs)}")
             if "__HAO_MAIN" not in run([otool, "-l", output], capture=True):
                 raise RuntimeError("self-contained output is missing its __HAO_MAIN segment")
-            os.replace(output, program)
+            fd = os.open(program, os.O_WRONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "wb") as target:
+                current = os.fstat(target.fileno())
+                if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+                    raise RuntimeError(f"Xcode image changed during staging: {program}")
+                with output.open("rb") as source:
+                    shutil.copyfileobj(source, target)
+                target.truncate()
+                target.flush()
+                os.fsync(target.fileno())
             updated += 1
-        finally:
-            try:
-                output.unlink()
-            except FileNotFoundError:
-                pass
 
     if not updated and not already_ready and not unavailable:
         raise SystemExit(
-            "no compatible iOS Swift plug-in server was embedded or already ready "
+            "no compatible self-contained tool was embedded or already ready "
             f"({without_arm_slice} had no ARM slice)"
         )
     print(
-        f"Embedded {updated} self-contained iOS Swift plug-in server(s); "
+        f"Embedded {updated} self-contained Xcode tool(s); "
         f"already ready {already_ready}; no ARM slice {without_arm_slice}; unavailable {unavailable}."
     )
 
@@ -129,5 +147,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(f"Swift plug-in server embedding failed: {error}", file=sys.stderr)
+        print(f"Self-contained tool embedding failed: {error}", file=sys.stderr)
         raise SystemExit(1)

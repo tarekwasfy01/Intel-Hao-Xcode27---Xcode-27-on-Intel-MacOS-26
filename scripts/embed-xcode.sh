@@ -8,6 +8,7 @@ prebuilt=${2:-"$root/.work/prebuilt-hao"}
 manifest="$prebuilt/manifest.json"
 [[ -d "$xcode" ]] || { echo "Usage: $0 /path/to/Xcode.app [prebuilt-Hao-directory]" >&2; exit 64; }
 [[ -f "$manifest" ]] || { echo "Prebuilt manifest missing: $manifest" >&2; exit 69; }
+/bin/bash "$root/scripts/validate-xcode-target.sh" "$xcode" "$manifest"
 developer="$xcode/Contents/Developer"
 
 # Hao relinks x86_64 stubs while Xcode is still pristine. Xcode's shims can
@@ -76,27 +77,17 @@ installer_python "$embed" --help 2>&1 | grep -q -- '--public-entitlements-only' 
     echo "Rebuild the installer app with its bundled HaoEmbedTools before modifying Xcode." >&2
     exit 69
 }
+installer_python "$embed" --help 2>&1 | grep -q -- '--xcode-system-installer' || {
+    echo "The selected Hao embedder cannot preserve Xcode's system installer entitlement." >&2
+    echo "Rebuild the installer app with the current HaoEmbedTools before modifying Xcode." >&2
+    exit 69
+}
 
-read -r expected_os expected_os_build expected_xcode expected_xcode_build expected_cache < <(installer_python - "$manifest" <<'PY'
-import json, os, sys
-m=json.load(open(sys.argv[1]))
-status=m.get('status')
-if status not in ('alpha', 'released') and not (status == 'staged' and os.environ.get('INTEL_HAO_ALLOW_STAGED') == 'YES'):
-    raise SystemExit('Hao package manifest is not alpha/released (staged payloads require INTEL_HAO_ALLOW_STAGED=YES for local experiments)')
-print(m['target']['macos_version'], m['target']['macos_build'], m['xcode']['version'],
-      m['xcode']['build'], m['cache']['uuid'])
+expected_cache=$(installer_python - "$manifest" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))['cache']['uuid'])
 PY
 )
-os_version=$(/usr/bin/sw_vers -productVersion)
-os_build=$(/usr/bin/sw_vers -buildVersion)
-xcode_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode/Contents/Info.plist")
-xcode_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$xcode/Contents/Info.plist")
-[[ "$os_version" == "$expected_os" && "$os_build" == "$expected_os_build" ]] || {
-    echo "No matching Hao skeletons for macOS $os_version ($os_build)." >&2; exit 65;
-}
-[[ "$xcode_version" == "$expected_xcode" && "$xcode_build" == "$expected_xcode_build" ]] || {
-    echo "No matching Hao skeletons for Xcode $xcode_version ($xcode_build)." >&2; exit 65;
-}
 
 cache_result=$(installer_python - "$prebuilt/tools" "$expected_cache" <<'PY'
 import json, os, sys
@@ -157,13 +148,12 @@ selected_cache_dir="$scan_dir/selected-host-cache"
 # Use these same lists for embedding. Rescanning would classify previously
 # embedded ARM-only tools such as Create ML as original universal binaries.
 installer_python "$embed" --scan "$xcode" > "$list"
-"$root/scripts/list-xcode-universal-tools.sh" "$xcode" > "$universal_tools"
-# Xcode's build asset pipeline invokes these universal developer tools from
-# Contents/Developer/usr/bin, outside Contents/Applications. They must use
-# Hao's x86_64 stub too: native x86 slices can otherwise load incompatible
-# guest-only Xcode frameworks, while DisableLV prevents ibtoold's XPC child
-# from loading the embedded runtime. Keep this explicit list separate from
-# the GUI-app scan so the scope stays limited and reviewable.
+"$root/scripts/list-xcode-universal-tools.sh" "$xcode" "$(dirname "$embed")" > "$universal_tools"
+# Xcode's asset pipeline and other bundled helper processes live outside
+# Contents/Applications. Scan the entire bundle for actual universal LC_MAIN
+# executables so those process images are covered alongside Hao's ARM-only
+# scan. Frameworks/dylibs and non-launchable Mach-O files are excluded by the
+# scanner; duplicate hard-linked paths remain listed for safe unlinking.
 : > "$asset_tools"
 for tool in actool ibtool ibtoold; do
     path="$developer/usr/bin/$tool"
@@ -171,6 +161,7 @@ for tool in actool ibtool ibtoold; do
     printf '%s\n' "$path" >> "$asset_tools"
 done
 { printf '%s\n' "$main"; cat "$list" "$universal_tools" "$asset_tools"; } | /usr/bin/sort -u > "$coverage_list"
+echo "Xcode image inventory: $(/usr/bin/wc -l < "$list" | /usr/bin/tr -d ' ') ARM-only programs, $(/usr/bin/wc -l < "$universal_tools" | /usr/bin/tr -d ' ') universal launchable programs, $(/usr/bin/wc -l < "$asset_tools" | /usr/bin/tr -d ' ') required asset-tool paths."
 image_list="$scan_dir/images"
 installer_python - "$main" "$list" "$universal_tools" "$asset_tools" > "$image_list" <<'PY'
 import os, sys
@@ -275,11 +266,20 @@ PY
 runtime="$xcode/Contents/MacOS/HaoRuntime"
 mkdir -p "$runtime"
 cp "$prebuilt/lib/libhao.dylib" "$prebuilt/lib/libhao_identity.dylib" "$runtime/"
+cp "$prebuilt/bin/hao" "$runtime/hao"
 if [[ -f "$prebuilt/lib/libhao_swift_compat.dylib" ]]; then
     cp "$prebuilt/lib/libhao_swift_compat.dylib" "$runtime/"
 fi
+if [[ -f "$prebuilt/lib/libhao_integer_leaf.dylib" ]]; then
+    cp "$prebuilt/lib/libhao_integer_leaf.dylib" "$runtime/"
+fi
+for library in libhao_unicorn_leaf.dylib libunicorn.2.dylib libhao_dynarmic_leaf.dylib libhao_lumenwing_dynarmic.dylib; do
+    if [[ -f "$prebuilt/lib/$library" ]]; then
+        cp "$prebuilt/lib/$library" "$runtime/"
+    fi
+done
 
-installer_python "$embed" --translate --in-place --keep-library-validation --public-entitlements-only --x86-cache "$selected_cache_dir" --stub "$stub" --bundle-runtime HaoRuntime \
+installer_python "$embed" --translate --in-place --keep-library-validation --public-entitlements-only --xcode-system-installer --x86-cache "$selected_cache_dir" --stub "$stub" --bundle-runtime HaoRuntime \
     --skeletons "$skeletons" "$main"
 installer_python - "$main" <<'PY'
 import plistlib, subprocess, sys
@@ -296,9 +296,13 @@ except Exception as exc:
     raise SystemExit(f"embedded Xcode stub entitlement plist is invalid: {exc}")
 if entitlements.get("com.apple.security.cs.disable-library-validation"):
     raise SystemExit("embedded Xcode stub still has DisableLV; refusing installer flow")
-bad=[key for key in entitlements if not key.startswith("com.apple.security.") or ".private." in key]
+installer_key="com.apple.private.system_installd.connection"
+bad=[key for key in entitlements if (not key.startswith("com.apple.security.") or ".private." in key)
+     and key != installer_key]
 if bad:
     raise SystemExit("embedded Xcode stub still claims AMFI-restricted entitlements: " + ", ".join(sorted(bad)))
+if installer_key not in entitlements:
+    raise SystemExit("embedded Xcode stub lost its system_installd connection entitlement; Components installation would be denied")
 if not entitlements.get("com.apple.security.cs.allow-jit"):
     raise SystemExit("embedded Xcode stub lacks Hao's allow-jit entitlement")
 v=subprocess.run(["codesign", "-d", "-vvv", "--arch", "x86_64", path], capture_output=True, text=True)
@@ -317,4 +321,9 @@ installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode"
 # kernel-mapped image without reopening the executable.
 installer_python "$root/scripts/embed-xcode-selfcontained-swift-plugins.py" \
     "$xcode" "$embed" "$stub" "$runtime" "$selected_cache_dir"
+installer_python "$root/scripts/validate-xcode-tool-stubs.py" "$xcode"
+# Check every scanned executable after embedding, including hard-linked paths
+# and helpers outside Contents/Developer. The full bundle scan is available
+# separately for auditing libraries and plugins.
+installer_python "$root/scripts/inventory-xcode-mach-o.py" "$xcode/Contents" --verify-list "$coverage_list"
 echo "This records preparation only; full acceptance remains pending."

@@ -6,21 +6,20 @@ case "$expected" in *.0) expected=${expected%.0} ;; esac
 expected_build=${XCODE_BUILD:-}
 candidates=()
 if [[ -n "${XCODE_APP_PATH:-}" ]]; then candidates+=("$XCODE_APP_PATH"); fi
-for app in "/Applications/Xcode-27.2"*.app "$HOME/Applications/Xcode-27.2"*.app; do
-    [[ -d "$app" ]] && candidates+=("$app")
-done
-candidates+=("/Applications/Xcode.app" "$HOME/Applications/Xcode.app")
+# Do not fall back to the generic Xcode.app. It may be a separate toolchain.
+candidates+=("/Applications/Xcode-27.2.0.app" "/Applications/Xcode-27.2.app"
+             "$HOME/Applications/Xcode-27.2.0.app" "$HOME/Applications/Xcode-27.2.app")
 
 for app in "${candidates[@]}"; do
     [[ -d "$app" ]] || continue
     version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)
     build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist" 2>/dev/null || true)
-    [[ "$version" == "$expected" && -x "$app/Contents/MacOS/Xcode" ]] || continue
-    if [[ -n "$expected_build" && "$build" != "$expected_build" ]]; then
-        echo "Rejecting $app: Xcode $version build $build does not match required build $expected_build." >&2
+    [[ -n "$version" && -x "$app/Contents/MacOS/Xcode" ]] || continue
+    normalized_version=${version%.0}
+    if [[ "$normalized_version" != "$expected" || ( -n "$expected_build" && "$build" != "$expected_build" ) ]]; then
+        echo "Skipping $app: Xcode $version ($build) differs from requested $expected ($expected_build)." >&2
         continue
     fi
-
     # Embedding Hao replaces the Apple-signed launcher. Never mistake that
     # modified app for a clean source on a later installer run.
     main="$app/Contents/MacOS/Xcode"

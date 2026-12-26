@@ -8,6 +8,10 @@
 #include "hao/gmap.h"
 #include <setjmp.h>
 
+/* Optional checked leaf dispatch from JIT interpreter helpers. Returns true
+ * only when a backend produced a reference-validated result. */
+bool hao_backend_jit_step(hao_cpu *cpu, uint32_t instruction, uint64_t pc);
+
 /* Guest return sentinel: a guest `ret` to this address ends hao_run(). It is
  * a canonical 47-bit address, so a guest that strips its own return address
  * (XPACLRI, XPACI: a64_xpac) keeps it, as it keeps a real one natively; no
@@ -753,6 +757,7 @@ const struct hao_swiftcall *hao_swiftcall_bind(uint64_t native);
 void hao_swiftcall_before(hao_cpu *c, const struct hao_swiftcall *s, uint64_t native);
 void hao_swiftcall_after(hao_cpu *c, const struct hao_swiftcall *s, uint64_t native);
 const char *hao_swiftcall_symbol_at(uint64_t native);
+const char *hao_swiftcall_symbol(const struct hao_swiftcall *s);
 /* The callback direction: the row of a protocol requirement (its descriptor
  * at REQ) for native calls of a guest witness, and around such a call its
  * arguments to the guest's encoding (RESULTS false) and its results to the

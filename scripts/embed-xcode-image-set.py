@@ -109,10 +109,16 @@ def main():
         return result.stdout.strip()
 
     jobs = max(1, int(os.environ.get("INTEL_HAO_EMBED_JOBS", "12")))
+    total = len(tasks)
+    print(f"[embedding] Starting {total} image groups with {jobs} workers.", file=sys.stderr, flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for output in pool.map(embed_one, tasks):
+        futures = [pool.submit(embed_one, task) for task in tasks]
+        for completed, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            output = future.result()
             if output:
-                print(output, file=sys.stderr)
+                print(output, file=sys.stderr, flush=True)
+            print(f"[embedding] {completed}/{total} ({100 * completed // total}%)",
+                  file=sys.stderr, flush=True)
     if split_count:
         print(f"Split {split_count} hard-linked images with different Hao runtime paths.", file=sys.stderr)
     print(len(tasks))

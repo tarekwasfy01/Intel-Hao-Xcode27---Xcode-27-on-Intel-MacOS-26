@@ -116,8 +116,11 @@ separate update mechanism.
 ## Limits
 
 There is no full Xcode backup. A failure during the in-place embed may require
-restoring from the original XIP. The package does not include Apple software,
-Xcode 26 binaries, simulator runtimes, or a Homebrew installation. Profile
-metadata compatibility does not fix CoreSimulatorService or simulator boot.
+restoring from the original XIP. The package does not bundle Apple software,
+Xcode 26 binaries, simulator runtimes, or a Homebrew installation. The explicit
+GUI action **Prepare Xcode 26 asset-tool fallback** reuses a local Intel-capable
+Xcode 26 or downloads Apple's full Xcode 26.5 XIP and extracts it into the
+user's Application Support cache. It never replaces `/Applications/Xcode.app`.
+Profile metadata compatibility does not fix CoreSimulatorService or simulator boot.
 Settings is intermittent. See
 [STATUS.md](STATUS.md).

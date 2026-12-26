@@ -32,6 +32,7 @@ for c in /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/L
 done
 pass() { echo "PASS $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+if r=$(python3 -I "$here/test_hao_embed_signature_cleanup.py" 2>&1); then pass "$r"; else bad "signature cleanup: $r"; fi
 # payman PAYLOAD: its payload-manifest.json as tools/hao-image-payload writes it (hao-install.py installs only what
 # that lists)
 payman() {

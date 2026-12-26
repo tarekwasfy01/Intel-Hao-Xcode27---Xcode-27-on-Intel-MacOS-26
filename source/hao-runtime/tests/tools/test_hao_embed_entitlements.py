@@ -6,7 +6,8 @@ import importlib.util
 from pathlib import Path
 import sys
 
-TOOLS = Path(sys.argv[1]).resolve().parent if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "tools"
+TOOLS = (Path(sys.argv[1]).resolve().parent if __name__ == "__main__" and len(sys.argv) > 1
+         else Path(__file__).resolve().parents[2] / "tools")
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("hao_embed", str(TOOLS / "hao-embed"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -29,6 +30,29 @@ def test_public_entitlement_filter():
     }
 
 
+def test_xcode_installer_entitlement_is_scoped():
+    original = {
+        "application-identifier": "TEAM.com.apple.dt.Xcode",
+        "com.apple.private.system_installd.connection": True,
+        "com.apple.private.other": True,
+        "com.apple.security.cs.allow-jit": True,
+        "com.apple.security.cs.disable-library-validation": True,
+    }
+    expected = {
+        "com.apple.security.cs.allow-jit": True,
+        "com.apple.private.system_installd.connection": True,
+    }
+    assert hao_embed.stub_entitlements(
+        original, public_only_mode=True, keep_library_validation=True,
+        xcode_system_installer=True,
+    ) == expected
+    assert hao_embed.stub_entitlements(
+        original, public_only_mode=True, keep_library_validation=True,
+        xcode_system_installer=False,
+    ) == {"com.apple.security.cs.allow-jit": True}
+
+
 if __name__ == "__main__":
     test_public_entitlement_filter()
-    print("PASS: public entitlement filter removes Apple-private, identity, and temporary-exception entitlements")
+    test_xcode_installer_entitlement_is_scoped()
+    print("PASS: system installer entitlement is preserved only for Xcode's primary stub")

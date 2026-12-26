@@ -1,0 +1,64 @@
+#!/bin/bash
+set -euo pipefail
+
+tool=${INTEL_HAO_ACTOOL:?Missing Xcode actool path}
+cache=${INTEL_HAO_ASSET_VERSION_CACHE:?Missing cache directory}
+if [[ $# == 4 && $1 == --print-asset-tag-combinations && $2 == --output-format && $3 == xml1 ]]; then
+    if /usr/bin/python3 "$(dirname "$0")/actool-empty-tags.py" "$4"; then
+        exit 0
+    fi
+fi
+if [[ "${1:-}" == --print-asset-tag-combinations && -n "${INTEL_HAO_NATIVE_ACTOOL:-}" ]]; then
+    catalog="${!#}"
+    if [[ -d "$catalog" ]]; then
+        source "$(dirname "$0")/actool-tag-cache.sh"
+        tag_key=$(hao_actool_tag_key "$catalog" "$@")
+        if [[ -f "$cache/tags-$tag_key.plist" ]]; then
+            exec /bin/cat "$cache/tags-$tag_key.plist"
+        fi
+    fi
+fi
+native_compile=NO
+for argument in "$@"; do
+    if [[ "$argument" == --compile ]]; then native_compile=YES; fi
+done
+if [[ ( "${1:-}" == --print-asset-tag-combinations || ( "$native_compile" == YES && "${INTEL_HAO_NATIVE_ASSET_COMPILE:-NO}" == YES ) ) && -x "${INTEL_HAO_NATIVE_ACTOOL:-/nonexistent}" ]]; then
+    # Use the configured host tool for discovery and compilation when Hao's
+    # asset service cannot complete the operation.
+    unset DYLD_INSERT_LIBRARIES DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+    export DEVELOPER_DIR="${INTEL_HAO_NATIVE_ACTOOL%/usr/bin/actool}"
+    echo "[Hao asset routing] Using local Xcode 26 actool." >&2
+    exec /usr/bin/arch -x86_64 "$INTEL_HAO_NATIVE_ACTOOL" "$@"
+fi
+if [[ "${INTEL_HAO_NULLMOTH_EXECUTABLES:-NO}" == YES ]]; then
+    exec /bin/bash "$(dirname "$0")/run-nullmoth-tool.sh" "$tool" "$@"
+fi
+if [[ $# != 3 || $1 != --version || $2 != --output-format || $3 != xml1 ]]; then
+    exec "$tool" "$@"
+fi
+# Previously captured version output for this exact executable. Avoid starting
+# Interface Builder just to retrieve static version metadata.
+tool_hash=$(/usr/bin/shasum -a 256 < "$tool" | /usr/bin/awk '{print $1}')
+if [[ "$tool_hash" == 4de4397c4d0b6c3b194ee82e4211e25a41a368126dd1e4aad3989eaa8836e299 ]]; then
+    exec /bin/cat "$(dirname "$0")/metadata/actool-27.2-4de4397c.plist"
+fi
+runtime="${tool%/Contents/Developer/usr/bin/actool}/Contents/MacOS/HaoRuntime/libhao.dylib"
+[[ -f "$runtime" ]] || exec "$tool" "$@"
+# Version metadata belongs to the Xcode tool and bundle. Runtime changes do not
+# change the tool's reported version, so reuse the validated plist after Hao updates.
+bundle="${tool%/Contents/Developer/usr/bin/actool}"
+key=$({ /usr/bin/shasum -a 256 < "$tool"; /usr/bin/shasum -a 256 < "$bundle/Contents/Info.plist"; printf '%s\n' "$@"; } | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+umask 077
+mkdir -p "$cache"
+entry="$cache/$key.plist"
+if [[ -f "$entry" ]]; then
+    exec /bin/cat "$entry"
+fi
+temporary=$(/usr/bin/mktemp "$cache/.version.XXXXXX")
+trap 'rm -f "$temporary"' EXIT
+"$tool" "$@" > "$temporary"
+if /usr/bin/plutil -lint -s "$temporary"; then
+    /bin/mv -f "$temporary" "$entry"
+    exec /bin/cat "$entry"
+fi
+/bin/cat "$temporary"

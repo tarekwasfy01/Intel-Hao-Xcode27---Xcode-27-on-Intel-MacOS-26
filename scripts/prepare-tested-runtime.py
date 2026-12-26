@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Package an exact previously tested Hao build with matching skeletons.
+"""Package an exact previously tested Hao build as a diagnostic-only archive.
 
-The ABI table gate remains unverified for this legacy build. This tool records
-that limitation and requires real successful macOS and iOS build logs.
+Passing macOS/iOS builds and reusing compatible Xcode skeletons do not validate
+the compiled-in ABI tables against the current host dyld cache. This helper
+preserves the test evidence but must never promote a legacy payload to a
+release-eligible runtime.
 """
 import argparse
 import hashlib
@@ -57,18 +59,19 @@ def main():
     inventory = {str(p.relative_to(out)): sha(p) for p in out.rglob("*")
                  if p.is_file() and p != out / "manifest.json"}
     manifest.update({
-        "status": "alpha",
-        "release_eligible": True,
+        "status": "diagnostic",
+        "release_eligible": False,
+        "compatible_with_host_cache": False,
         "abi_tables": {"host_cache_uuid": manifest["cache"]["uuid"],
                        "host_cache_validation": "legacy-unverified"},
         "legacy_tested_runtime": {"libhao_sha256": args.runtime_sha256,
                                   "build_evidence": evidence},
         "files_sha256": inventory,
         "artifact": {"filename": archive.name, "sha256": None, "url": None},
-        "release_note": "Exact legacy runtime used in the recorded macOS and iOS builds. "
-                        "ABI tables remain unverified; broader compatibility is not established.",
+        "release_note": "Diagnostic archive of an exact previously tested legacy runtime. "
+                        "ABI tables remain unverified against the target host cache; "
+                        "not eligible for distribution or automatic runtime updates.",
     })
-    manifest.pop("compatible_with_host_cache", None)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     with tarfile.open(archive, "w:gz") as package:
         package.add(out, arcname=".")

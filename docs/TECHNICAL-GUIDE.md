@@ -355,8 +355,9 @@ preview extensions, `ictool`, and `icrtool` contain universal slices. Its
 `IconComposerKit` framework binaries are ARM64-only. This is a dependency
 compatibility problem in the app's load graph. The inspected installed Xcode
 has HaoRuntime load commands in the x86_64 slice. The release builder and
-installer now use `hao-embed --translate` for each universal executable under
-`Contents/Applications`, so those developer apps and helper tools can run
+installer now use `hao-embed --translate` for each universal launchable
+executable across `Contents`, so developer apps and helper processes outside
+the Applications folder can run
 their ARM image through Hao and reach its NullMoth provider resolver. The
 current target scan found 15 executables across six apps and generated their
 skeletons successfully. This is coverage evidence only; app startup and
@@ -459,12 +460,25 @@ full license before redistribution for a commercial purpose.
 
 ## 7. System Components and code-signing behavior
 
-In one local run, the Xcode UI completed System Components installation
-through Hao without the earlier “move off of DisableLV” error. The current
-embedder specifically retains library validation and checks that the x86_64
-stub does not carry `com.apple.security.cs.disable-library-validation`.
-This does not restore Apple's original Team ID to the modified launcher and
-does not prove every future privileged XPC operation will work.
+The maintainer's `/var/log/install.log` confirms that PackageKit accepted the
+Xcode 27.2 GUI on several earlier runs. For example, on 2026-12-05 it accepted
+Xcode PID 8708 at 01:10:35 CET and wrote the System Resources receipt at
+01:14:26 CET. The package's `devicectl` postinstall step reported
+`Bad CPU type in executable` during that run, so the receipt cannot establish
+whether all installed tools worked. The exact signing state of PID 8708
+is unverified.
+
+On 2026-12-26 PackageKit recorded `Client not entitled for connection` for
+both the embedded GUI and a root `xcodebuild -runFirstLaunch` attempt. The
+inspected GUI stub had Hardened Runtime and the explicit Library Validation
+flag, but did not carry Xcode's original
+`com.apple.private.system_installd.connection` entitlement. The Beta 3 source
+did preserve it; a later `--public-entitlements-only` change removed it. The
+current fix restores only this entitlement on the primary Xcode stub and
+leaves it off of build tools and helper stubs. The read-only
+`scripts/diagnose-system-components.sh` helper accepts an explicit Xcode
+bundle path and `--logs` to show PackageKit client records for that bundle.
+The source fix has not yet been accepted in a fresh Xcode Components UI run.
 
 Do not hex-patch DVTFoundation or InstallHelper, disable SIP, weaken AMFI, or
 manually install internal Apple packages to disguise a broken code identity.
@@ -536,6 +550,10 @@ x86_64 LLVM tools (subject to its Noncommercial license). It does not contain:
 - Xcode 26 frameworks, Xcode 26 apps, or simulator-repair scripts;
 - Homebrew, a generic Python runtime, or an Xcode 26 app/framework payload.
 
+The installer offers an explicit **Prepare Xcode 26 asset-tool fallback**
+action. It reuses an existing Intel-capable Xcode 26 or downloads Apple's full
+Xcode 26.5 XIP and extracts it into the user's Application Support cache. It
+does not bundle Apple binaries or replace the user's Xcode in /Applications.
 The target obtains Apple software through Apple's authenticated flow. The
 installer does not compile Hao on the target Mac. The maintainer build needs
 Swift, Clang, Go 1.27+, a writable Go module cache, and the checksum-locked

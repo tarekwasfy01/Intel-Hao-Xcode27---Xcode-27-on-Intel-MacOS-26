@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app=${1:-"$root/dist/Intel-Hao-Xcode27 Installer.app"}
-app_version=${INSTALLER_VERSION:-0.2.0-beta3.5}
+app_version=${INSTALLER_VERSION:-0.2.0-beta4}
 bundle_identifier=${INSTALLER_BUNDLE_ID:-com.intelhaoxcode.installer}
 app_sign_identity=${APP_SIGN_IDENTITY:-}
 if [[ "$app" != /* ]]; then app="$root/$app"; fi
@@ -21,9 +21,19 @@ resources="$contents/Resources"
 release_manifest=${INSTALLER_HAO_MANIFEST:-"$root/releases/prebuilt-tahoe.json"}
 release_status=$(/usr/bin/python3 - "$release_manifest" <<'PY'
 import json, sys
+import os
 m = json.load(open(sys.argv[1]))
 if m.get('release_eligible') is False or m.get('compatible_with_host_cache') is False:
-    raise SystemExit('Refusing to bundle an incompatible diagnostic Hao payload.')
+    local_diagnostic = (os.environ.get('INSTALLER_ALLOW_DIAGNOSTIC') == 'YES' and
+        not os.environ.get('APP_SIGN_IDENTITY') and not os.environ.get('INSTALLER_IDENTITY'))
+    signed_candidate = (os.environ.get('INSTALLER_ALLOW_DIAGNOSTIC_DISTRIBUTION') == 'YES' and
+        os.environ.get('INSTALLER_EXTERNAL_HAO') == 'YES' and
+        (m.get('artifact', {}).get('url') or '').startswith('https://github.com/tarekwasfy01/'))
+    if not (local_diagnostic or signed_candidate):
+        raise SystemExit('Diagnostic Hao requires a local test build or explicit external-runtime distribution opt-in.')
+    if m.get('status') != 'alpha':
+        raise SystemExit('Diagnostic local installer requires an alpha runtime archive.')
+    print('Bundling explicitly authorized diagnostic Hao; compatibility remains unverified.', file=sys.stderr)
 print(m.get('status', ''))
 PY
 )
@@ -51,7 +61,9 @@ mkdir -p "$contents/MacOS" "$resources/InstallerPayload"
 mkdir -p "$root/.work/swift-module-cache"
 swiftc -parse-as-library -swift-version 5 -O -module-cache-path "$root/.work/swift-module-cache" \
     -framework SwiftUI -framework AppKit \
-    "$root/installer/InstallerApp.swift" "$root/installer/XcodeDownloadProgress.swift" \
+    "$root/installer/InstallerApp.swift" "$root/installer/InstallerVersionOrdering.swift" \
+    "$root/installer/GitHubReleasePagination.swift" \
+    "$root/installer/XcodeDownloadProgress.swift" \
     -o "$contents/MacOS/Intel-Hao-Xcode27-Installer"
 icon_work="$root/.work/installer-icon"
 mkdir -p "$icon_work"
@@ -79,10 +91,12 @@ for kind, name in entries:
 payload = b''.join(chunks)
 output.write_bytes(struct.pack('>4sI', b'icns', len(payload) + 8) + payload)
 PY
-# Keep the shipped installer payload intentionally small and scoped to the
-# Xcode-only alpha. In particular, do not package the local simulator repair
-# scripts or the project-build wrapper as if they were supported features.
+# Bundle the optional browser worker and its native Hao adapter.
+bash "$root/scripts/build-browser-worker.sh" "$resources/InstallerPayload/browser-tools"
+# Include the optional CLI build supervisor alongside the installation scripts.
+# Simulator boot remains outside the supported installation workflow.
 payload_scripts=(
+    hao-workerctl
     check-host.sh
     cleanup-obsolete-launchers.sh
     disable-unsupported-platforms.sh
@@ -100,13 +114,36 @@ payload_scripts=(
     install.sh
     install-runtime-update.sh
     install-root-phase.sh
+    xcodebuild-hao.sh
+    ibtool
+    ibtool-route.py
+    find-native-xcode26.sh
+    validate-xcode-target.sh
+    ensure-native-xcode26-tools.sh
+    prepare-coredevice-client-overlay.sh
+    simctl-host.sh
+    smoke-simulator-host.py
+    run-simulator-smoke.sh
+    smoke-build-matrix.py
+    create-build-tool-wrapper.py
+    actool
+    actool-tag-cache.sh
+    recover-xcodebuild.py
+    repair-xcode-tool-architecture.py
+    swift-manifest-host.py
+    swift-manifest-host.sh
+    swift-host-environment.sh
+    swiftpm-hao.sh
     repair-xcode27-simulator-profile-compat.py
+    run-optional-simulator-profile-repair.sh
     launch-xcode.sh
+    open-system-components-installer.sh
     prepare-hao-guest-root.sh
     validate-guest-cache.sh
     build-launcher.sh
     aot-xcode.sh
     create-support-report.sh
+    redact-support-report.py
     self-update.sh
     translate-full.sh
     prepare-nullmoth-provider.sh
@@ -114,9 +151,17 @@ payload_scripts=(
     validate-xcode-tool-stubs.py
     validate-hao-embed-tools.py
     supplement-hao-skeletons.py
+    skeleton_inventory.py
     scan-arm-only-dylibs.py
+    scan-arm-xcode-executables.py
+    seed-nullmoth-prewarm.py
+    inventory-xcode-mach-o.py
     nullmoth-provider-worker.sh
+    start-nullmoth-prewarm.sh
+    nullmoth-prewarm-once.sh
+    run-nullmoth-tool.sh
     list-xcode-universal-tools.sh
+    list-xcode-universal-tools.py
     restore-unsupported-platforms.sh
     unhide-xcode.sh
 )
@@ -162,6 +207,9 @@ if [[ -d "$nullmoth" ]]; then
     ditto "$nullmoth" "$resources/InstallerPayload/upstream/nullmoth" \
         --norsrc --noextattr --noqtn
     find "$resources/InstallerPayload/upstream/nullmoth" -type d -name __pycache__ -prune -exec rm -rf {} +
+    ditto "$root/source/nullmoth-liberator-beta12" \
+        "$resources/InstallerPayload/upstream/nullmoth-liberator-beta12" \
+        --norsrc --noextattr --noqtn
 else
     echo "Bundled NullMoth source payload is missing: $nullmoth" >&2
     exit 69
@@ -313,6 +361,7 @@ if [[ -n "$app_sign_identity" ]]; then
     payload="$resources/InstallerPayload"
     nullmoth_bundle="$payload/upstream/nullmoth"
     for binary in "$payload/Launch" "$payload/bin/local-workspace-mcp" "$payload/bin/openai-tunnel-client" \
+        "$payload/browser-tools/hao-browser-worker" "$payload/browser-tools/libhao_browser_leaf.dylib" \
         "$payload/tools/xcodes" "$payload/tools/ipsw" "$nullmoth_bundle/bin/nm-arm-cpuid" \
         "$nullmoth_bundle"/llvm/bin/{llc,llvm-as,opt} "$nullmoth_bundle/llvm/lib/libLLVM.dylib" \
         "$nullmoth_bundle"/lib/arm2x86{,-g1037}/vendor/libc++.1.0.dylib; do

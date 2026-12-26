@@ -1,13 +1,25 @@
 # NullMoth ARM translator payload
 
-## Upstream comparison — 2026-12-15
+## Upstream comparison — 2026-12-25
 
-The latest checked public Liberator main was
-`16338e8f3ea5c39b816ace7a0dd41236f5274121`. Its translator differs from the
-local offline provider integration. The working local snapshot and its
-licenses are retained; a wholesale replacement has not been validated.
-Local changes include the Objective-C bridge. Refresh `SHA256SUMS` when
-editing the snapshot.
+Liberator Beta 12 (`3c1fa1ea494ca7741d9ece97d4ffa7e58b7acce8`, 2026-12-16)
+was freshly cloned and compared. Its current `source/translator` and upstream
+license/notices are vendored under `source/nullmoth-liberator-beta12/` for
+source review.
+Selected fixes already present in the active provider include one-slice FAT
+Mach-O detection, weak-import/fixup parsing, and handling SDK-unavailable C
+symbols when determining x86 symbol aliases. The active `lib/arm2x86` remains
+the tested, complete offline provider snapshot with the Intel-Hao absolute
+dependency-closure patch.
+
+The Beta 12 translator tree is not a drop-in replacement: it imports helper
+modules (`split_fns`, `abi_scan`, and `eh`) that are not in its published
+`source/translator` directory, while the active offline package carries its
+own versions, runtime shims, and provider interface. The full Beta 12 translator
+has therefore been preserved for review but is not selected by the installer
+until those interfaces and the resulting provider are tested end to end.
+This avoids silently replacing the working provider with an incomplete source
+set. Upstream license and notices are retained beside the snapshot.
 
 
 - Project: [NullMoth Liberator](https://github.com/nullmoth/liberator)
@@ -52,7 +64,7 @@ the Intel-Hao-modified file. The original source version remains identified by
 `VERSION`; this repo does not claim an upstream commit hash for the local
 package snapshot.
 
-## Newer upstream comparison (2026-12-05)
+## Earlier upstream comparison (2026-12-05)
 
 The public Liberator repository was reviewed at commit `ea74e99` (Beta 8). Its
 2.7.2 changelog describes exception-continuation and older-DWARF fixes for the
@@ -62,3 +74,12 @@ still documents exception unwinding through translated frames as unsupported
 and its compact-unwind parser still does not read DWARF-mode LSDA. Keep the
 simctl output marked experimental until an AOT-specific exception bridge is
 implemented and demonstrated.
+
+## Local function boundary recovery
+
+The local xlat2 fallback can now recover dylib function boundaries from text
+symbols and direct calls when both LC_FUNCTION_STARTS and LC_MAIN are absent.
+It still rejects an image with no recoverable boundaries. The
+AccessibilitySupport reexport shim exercised this rejection in the local
+provider test. No provider was published for it. SHA256SUMS covers the modified
+file. This recovery requires further execution testing before release.

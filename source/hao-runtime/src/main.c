@@ -1149,6 +1149,39 @@ static void hao_asset_tool_jsc_policy(const char *argv0)
                 name, strcmp(setting, "0") == 0 ? "disabled" : "enabled", setting, setting);
 }
 
+/* A tool can be entered directly through its embedded stub, bypassing the
+ * guest's spawn hooks. Route that entry before initializing the guest too. */
+static void native_asset_entry(const char *exe, char **argv, char **envp)
+{
+    char target[MAXPATHLEN];
+    const char *dev = getenv("HAO_NATIVE_XCODE_DEVELOPER_DIR");
+    if (!dev) dev = getenv("HAO_NATIVE_ASSET_DEVELOPER_DIR");
+    if (!dev || !argv || !envp || !hao_native_xcode_tool_path(exe, target)) return;
+    size_t count = 0;
+    while (envp[count]) if (++count > ARG_MAX / sizeof(char *)) return;
+    char **clean = calloc(count + 2, sizeof *clean);
+    char setting[MAXPATHLEN + sizeof "DEVELOPER_DIR="];
+    if (!clean || snprintf(setting, sizeof setting, "DEVELOPER_DIR=%s", dev) >= (int)sizeof setting) {
+        free(clean);
+        return;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (!strncmp(envp[i], "DYLD_", 5) || !strncmp(envp[i], "HAO_", 4) ||
+            !strncmp(envp[i], "INTEL_HAO_", 10) || !strncmp(envp[i], "DEVELOPER_DIR=", 14))
+            continue;
+        clean[n++] = envp[i];
+    }
+    clean[n++] = setting;
+    char *original = argv[0];
+    argv[0] = target;
+    execve(target, argv, clean);
+    int saved = errno;
+    argv[0] = original;
+    free(clean);
+    fprintf(stderr, "hao: native asset tool %s could not start (%s); using Hao\n", target, strerror(saved));
+}
+
 int hao_self_main(int argc, char **argv, char **envp, char **apple)
 {
     char exe[1100], vpath[MAXPATHLEN], self[64];
@@ -1166,6 +1199,7 @@ int hao_self_main(int argc, char **argv, char **envp, char **apple)
     if (!self_vnode(apple, &dev, &ino, vpath, sizeof vpath)) {
         return refuse(exe, "%s: the kernel does not say which file this process runs; refusing to run", exe);
     }
+    native_asset_entry(exe, argv, envp);
     /* the re-exec's loop guard: this file, whatever path reaches it */
     snprintf(self, sizeof self, "%llu:%llu", (unsigned long long)dev, (unsigned long long)ino);
     const char *kpath = exe;
@@ -1324,7 +1358,12 @@ static int run_guest(const char *path, int fd, hao_slice *mapped, const char *ma
         if (fd >= 0) close(fd);
         return refuse(path, "%s", companion_error);
     }
-    if (hao_opt.interp) hao_use_jit = 0;
+    /* Xcode's bundled Python uses fork before exec in build scripts. A fork
+     * child on Intel cannot execute inherited Hao JIT pages. Keep this tool
+     * in the interpreter from startup so no translated frame spans fork. */
+    bool xcode_python = path && strstr(path, "/Library/Frameworks/Python3.framework/") &&
+                        strstr(path, "/Python.app/Contents/MacOS/Python");
+    if (hao_opt.interp || (xcode_python && !getenv("INTEL_HAO_PYTHON_JIT"))) hao_use_jit = 0;
     hao_fork_init();
 
     hao_install_fault_handler();

@@ -25,7 +25,7 @@ The build produces these layers:
    `releases/prebuilt-tahoe.json` and copied into the app. It is not rebuilt
    during this step. `build-hao-release.sh` builds directly from the integrated
    Hao tree and produces skeletons for the main application, ARM-only tools,
-   and any original universal tools found in `Xcode/Contents/Applications`.
+   and every universal launchable helper found across `Xcode/Contents`.
 5. The app embeds `source/nullmoth` as an optional translation payload,
    plus `prepare-nullmoth-provider.sh` for building hash-bound runtime dylib
    providers that Hao prefers for app-domain guest libraries and can consume
@@ -73,10 +73,12 @@ go version
 python3 --version
 ```
 
-The package target remains Intel x86_64 on macOS 26. The current prebuilt Hao
-manifest only accepts macOS 26.7.4 build 25G424 and Xcode 27.2 build
-25400.63.5. Do not reuse that payload for a different host build or Xcode
-release.
+The package target remains Intel x86_64. The installer now treats the
+manifest's macOS, Xcode, and cache identities as compatibility information:
+it logs mismatches, discovers an available pristine Xcode, and regenerates
+Xcode executable skeletons from that local Xcode and native cache. Successful
+embedding still depends on that local toolchain and the target's actual image
+layout; mismatch acceptance does not promise runtime compatibility.
 
 ## 3. Prepare the matching Hao archive and pinned helpers
 
@@ -100,24 +102,25 @@ curl --fail --location --retry 3 "$HAO_URL" --output "$HAO_ARCHIVE"
 printf '%s  %s\n' "$HAO_SHA256" "$HAO_ARCHIVE" | shasum -a 256 --check
 ```
 
-The current vendored Hao source is newer than the released runtime, but it is
-not yet a cache-validated Tahoe payload. Its cache-derived ABI tables target
-macOS 27.2.1 / 26B131, while this Tahoe host is 25G424. The strict release
-gate exits 65 before compilation. A previous Alpha 17 `HaoStress` run did
-build iOS device and Simulator SDK targets with the existing table set, so
-the mismatch is not proof that every runtime path fails. It remains an ABI
-validation failure and cannot qualify a payload for distribution.
+The vendored Hao source includes generated ABI tables stamped for macOS
+27.2.1 / 26B131, while this Tahoe host is 25G424. The public source checkout
+does not include the upstream table-generation pipeline, so this repository
+cannot claim that it regenerates those tables for an arbitrary host. The
+installer will attempt a mismatched runtime and report the identities; this
+removes the version gate, not the underlying ABI risk. A previous Alpha 17
+`HaoStress` run built iOS device and Simulator SDK targets with the existing
+table set, but does not establish that all projects or tools work. The
+maintainer release gate remains separate from an install attempt.
 
-For local diagnostics only, the builder can package the current runtime and
-reuse the exact-host Xcode skeletons while preserving the table mismatch in
-its manifest. Both flags below are required; the result is marked
-`compatible_with_host_cache: false` and `release_eligible: false`. Never use
-this mode for GitHub or USB release artifacts:
+For local diagnostics, the builder can compile the current source, use
+host-local Xcode skeletons, and keep the table mismatch in its manifest. This
+is not a full host-specific table rebuild. The builder now continues past the
+cache gate automatically, records the mismatch, and marks the result
+`compatible_with_host_cache: false` and `release_eligible: false`:
 
 ```sh
 XCODE_APP_PATH=/Applications/Xcode-27.2.0.app \
 HAO_LOCAL_ALPHA=YES \
-HAO_ALLOW_UNVERIFIED_ABI_TABLES=YES \
 HAO_REUSE_SKELETONS_FROM="$PWD/dist/prebuilt-tahoe-25G424-iosbuild-alpha17" \
 HAO_RELEASE_STAGE="$PWD/.work/hao-diagnostic-stage" \
 HAO_RELEASE_ARCHIVE="$PWD/.work/hao-diagnostic.tar.gz" \
@@ -126,8 +129,8 @@ HAO_RELEASE_ARCHIVE="$PWD/.work/hao-diagnostic.tar.gz" \
 
 The upstream Swift ABI table generator is not included in the public source.
 This local mode reuses existing tables; it neither regenerates them nor
-validates them for Tahoe. The normal builder remains strict unless both
-explicit diagnostic flags are set.
+validates them for Tahoe. The generated payload can be installed for an
+explicit local experiment, but it must not be described as a validated release.
 
 After the gate passes, build a fresh local Hao payload from an untouched copy
 of the pinned Xcode release on the matching Intel Tahoe host. Each build uses

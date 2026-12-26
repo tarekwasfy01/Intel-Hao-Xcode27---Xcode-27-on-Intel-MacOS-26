@@ -66,21 +66,6 @@ logs="$HOME/Library/Logs/Intel-Hao-Xcode27"
     fi
 } > "$raw"
 
-# Redact common personal and machine identifiers without modifying the source logs.
-installer_python - "$raw" "$report" "$HOME" <<'PY'
-import re, sys
-src, dst, home = sys.argv[1:]
-text = open(src, encoding='utf-8', errors='replace').read()
-text = text.replace(home, '<HOME>')
-text = re.sub(r'(?i)(serial(?:\s+number)?\s*[:=]\s*)[^\s,]+', r'\1<REDACTED>', text)
-text = re.sub(r'(?i)(hardware\s+uuid\s*[:=]\s*)[^\s,]+', r'\1<REDACTED>', text)
-text = re.sub(r'(?im)^(computer name|host name)\s*:\s*.+$', r'\1: <REDACTED>', text)
-text = re.sub(r'\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b', '<MAC-REDACTED>', text)
-text = re.sub(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', '<IP-REDACTED>', text)
-text = re.sub(r'\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', '<EMAIL-REDACTED>', text, flags=re.I)
-text = re.sub(r'(?i)(password|token|authorization|cookie)(\s*[:=]\s*)[^\s]+', r'\1\2<REDACTED>', text)
-text = re.sub(r'(?i)([?&](?:token|access_token|auth|key|password)=)[^&\s]+', r'\1<REDACTED>', text)
-open(dst, 'w', encoding='utf-8').write(text)
-PY
+installer_python "$(dirname "$0")/redact-support-report.py" "$raw" "$report" "$HOME"
 /bin/rm -f "$raw"
 echo "$report"

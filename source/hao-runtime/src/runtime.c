@@ -24,6 +24,8 @@
 #include "hao/bridge.h"
 #include "hao/native_bundle.h"
 #include "hao/dlsym_once.h"
+#include "hao/unicorn_leaf.h"
+#include <unistd.h>
 #include "nullmoth_exports.h"
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -45,6 +47,290 @@
 #include <sys/time.h>
 #include <sys/ucontext.h>
 #include <sys/sysctl.h>
+
+/* Optional leaf backends. Only explicitly configured absolute paths are loaded.
+ * Handles remain alive until process exit, including while race workers run.
+ */
+typedef int (*hao_leaf_backend)(hao_cpu *, const uint32_t *, size_t);
+#define HAO_MAX_LEAF_BACKENDS 4
+static hao_leaf_backend leaf_backends[HAO_MAX_LEAF_BACKENDS];
+static int (*leaf_eligible[HAO_MAX_LEAF_BACKENDS])(uint32_t);
+static unsigned leaf_backend_count;
+static int unicorn_race_enabled;
+static int unicorn_race_active;
+static int jit_leaf_enabled;
+static int backend_trace;
+static unsigned backend_used_mask;
+static unsigned backend_rejected_mask;
+
+static void load_leaf_backend(const char *path, const char *symbol)
+{
+    if (!path || path[0] != '/' || leaf_backend_count >= HAO_MAX_LEAF_BACKENDS) return;
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        fprintf(stderr, "[Hao] Leaf backend could not load: %s\n", dlerror());
+        return;
+    }
+    hao_leaf_backend step = (hao_leaf_backend)dlsym(handle, symbol);
+    if (!step) {
+        fprintf(stderr, "[Hao] Leaf backend missing %s: %s\n", symbol, path);
+        dlclose(handle);
+        return;
+    }
+    leaf_eligible[leaf_backend_count] = (int (*)(uint32_t))dlsym(handle, "hao_cpu_leaf_eligible");
+    leaf_backends[leaf_backend_count++] = step;
+    if (getenv("INTEL_HAO_BACKEND_TRACE"))
+        fprintf(stderr, "[Hao] Loaded leaf backend: %s\n", path);
+}
+
+__attribute__((constructor)) static void load_unicorn_leaf(void)
+{
+    /* The bundled integer adapter is opt-in while its cost is evaluated.
+     * Resolve it next to this runtime, never through the process PATH. */
+    const char *integer = getenv("INTEL_HAO_INTEGER_LEAF");
+    if (integer && !strcmp(integer, "1")) {
+        Dl_info info;
+        char path[PATH_MAX];
+        if (dladdr((const void *)load_unicorn_leaf, &info) && info.dli_fname &&
+            info.dli_fname[0] == '/' && strlen(info.dli_fname) < sizeof path) {
+            strcpy(path, info.dli_fname);
+            char *slash = strrchr(path, '/');
+            if (slash && (size_t)(slash - path) + sizeof "/libhao_integer_leaf.dylib" <= sizeof path) {
+                strcpy(slash, "/libhao_integer_leaf.dylib");
+                load_leaf_backend(path, "hao_cpu_leaf");
+            }
+        }
+    }
+    const char *unicorn = getenv("INTEL_HAO_UNICORN_LEAF");
+    if (unicorn) load_leaf_backend(unicorn, "hao_unicorn_leaf");
+    else if (!getenv("INTEL_HAO_BUNDLED_UNICORN") ||
+             strcmp(getenv("INTEL_HAO_BUNDLED_UNICORN"), "0")) {
+        Dl_info info;
+        char path[PATH_MAX];
+        if (dladdr((const void *)load_unicorn_leaf, &info) && info.dli_fname &&
+            info.dli_fname[0] == '/' && strlen(info.dli_fname) < sizeof path) {
+            strcpy(path, info.dli_fname);
+            char *slash = strrchr(path, '/');
+            if (slash && (size_t)(slash - path) + sizeof "/libhao_unicorn_leaf.dylib" <= sizeof path) {
+                strcpy(slash, "/libhao_unicorn_leaf.dylib");
+                if (access(path, R_OK) == 0) load_leaf_backend(path, "hao_unicorn_leaf");
+            }
+        }
+    }
+    /* Experimental Dynarmic adapter. Explicit opt-in until full tool
+     * compatibility and process-wide exception handling are verified. */
+    const char *dynarmic = getenv("INTEL_HAO_BUNDLED_DYNARMIC");
+    if (dynarmic && !strcmp(dynarmic, "1")) {
+        Dl_info info;
+        char path[PATH_MAX];
+        if (dladdr((const void *)load_unicorn_leaf, &info) && info.dli_fname &&
+            info.dli_fname[0] == '/' && strlen(info.dli_fname) < sizeof path) {
+            strcpy(path, info.dli_fname);
+            char *slash = strrchr(path, '/');
+            if (slash && (size_t)(slash - path) + sizeof "/libhao_dynarmic_leaf.dylib" <= sizeof path) {
+                strcpy(slash, "/libhao_dynarmic_leaf.dylib");
+                load_leaf_backend(path, "hao_cpu_leaf");
+            }
+        }
+    }
+    const char *paths = getenv("INTEL_HAO_CPU_BACKENDS");
+    if (paths) {
+        char *copy = strdup(paths);
+        if (copy) {
+            char *state = NULL;
+            for (char *path = strtok_r(copy, ":", &state); path;
+                 path = strtok_r(NULL, ":", &state))
+                load_leaf_backend(path, "hao_cpu_leaf");
+            free(copy);
+        }
+    }
+    /* Explicitly configured backends participate in first-valid-result
+     * selection by default. Keep the older switch for existing launchers. */
+    const char *mode = getenv("INTEL_HAO_BACKEND_MODE");
+    const char *legacy = getenv("INTEL_HAO_UNICORN_RACE");
+    bool first = mode ? strcmp(mode, "serial") != 0 : (!legacy || strcmp(legacy, "0") != 0);
+    unicorn_race_enabled = leaf_backend_count && first;
+    /* Native JIT blocks remain untouched. This opt-in also lets a helper
+     * use the same validated adapters without globally disabling the JIT. */
+    const char *jit_leaf = getenv("INTEL_HAO_JIT_LEAF");
+    jit_leaf_enabled = jit_leaf && !strcmp(jit_leaf, "1") && leaf_backend_count;
+    backend_trace = getenv("INTEL_HAO_BACKEND_TRACE") != NULL;
+
+}
+
+/* Compare only architectural state that register-only instructions may
+ * change. Reject any backend that changes other state in its CPU copy.
+ */
+static int leaf_matches_reference(const hao_cpu *input, const hao_cpu *result,
+                                  uint32_t instruction)
+{
+    hao_cpu expected = *input;
+    if (a64_exec(&expected, instruction, input->pc) != HAO_EXIT_NONE) return 0;
+    const uint64_t flag_mask = HAO_FL_SF | HAO_FL_ZF | HAO_FL_CF | HAO_FL_OF;
+    if (memcmp(expected.x, result->x, sizeof(expected.x)) ||
+        expected.pc != result->pc ||
+        ((expected.flags ^ result->flags) & flag_mask)) return 0;
+    /* The ABI permits changes to x, pc and NZCV only. */
+    hao_cpu normalized = *result;
+    memcpy(normalized.x, input->x, sizeof(input->x));
+    normalized.pc = input->pc;
+    normalized.flags = input->flags;
+    return memcmp(&normalized, input, sizeof(normalized)) == 0;
+}
+
+static int checked_leaf_step(hao_leaf_backend backend, hao_cpu *cpu, uint32_t instruction)
+{
+    unsigned bit = 0;
+    for (unsigned k = 0; k < leaf_backend_count; k++)
+        if (leaf_backends[k] == backend) { bit = 1u << k; break; }
+    if (!bit || (__atomic_load_n(&backend_rejected_mask, __ATOMIC_RELAXED) & bit)) return 0;
+    hao_cpu result = *cpu;
+    if (!backend(&result, &instruction, 1)) return 0;
+    if (!leaf_matches_reference(cpu, &result, instruction)) {
+        /* Quarantine a backend that returned an incorrect architectural
+         * result. Declining an instruction alone does not quarantine it. */
+        __atomic_fetch_or(&backend_rejected_mask, bit, __ATOMIC_RELAXED);
+        static int reported;
+        if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "[Hao] Leaf backend disagreed with reference; using Hao.\n");
+        return 0;
+    }
+    if (backend_trace) {
+        for (unsigned k = 0; k < leaf_backend_count; k++) {
+            if (leaf_backends[k] != backend) continue;
+            unsigned bit = 1u << k;
+            if (!(__atomic_fetch_or(&backend_used_mask, bit, __ATOMIC_RELAXED) & bit))
+                fprintf(stderr, "[Hao] Reference-validated execution by leaf backend %u.\n", k);
+            break;
+        }
+    }
+    const uint64_t flag_mask = HAO_FL_SF | HAO_FL_ZF | HAO_FL_CF | HAO_FL_OF;
+    memcpy(cpu->x, result.x, sizeof(cpu->x));
+    cpu->flags = (cpu->flags & ~flag_mask) | (result.flags & flag_mask);
+    cpu->pc = result.pc;
+    return 1;
+}
+
+bool hao_backend_jit_step(hao_cpu *cpu, uint32_t instruction, uint64_t pc)
+{
+    if (!jit_leaf_enabled || !hao_unicorn_leaf_instruction(instruction)) return false;
+    /* Helpers receive the instruction PC separately. Never let a backend
+     * mutate live state until its result matches the reference interpreter. */
+    hao_cpu input = *cpu;
+    input.pc = pc;
+    for (unsigned k = 0; k < leaf_backend_count; k++) {
+        if (leaf_eligible[k] && !leaf_eligible[k](instruction)) continue;
+        hao_cpu result = input;
+        if (!checked_leaf_step(leaf_backends[k], &result, instruction)) continue;
+        memcpy(cpu->x, result.x, sizeof(cpu->x));
+        cpu->flags = result.flags;
+        cpu->pc = result.pc;
+        return true;
+    }
+    return false;
+}
+
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t ready;
+    unsigned refs, done, winner;
+    uint32_t instruction;
+    hao_cpu input, output;
+} unicorn_race_job;
+
+typedef struct {
+    unicorn_race_job *job;
+    unsigned engine;
+} unicorn_race_arg;
+
+static void unicorn_race_release(unicorn_race_job *job)
+{
+    if (__atomic_sub_fetch(&job->refs, 1, __ATOMIC_ACQ_REL)) return;
+    pthread_cond_destroy(&job->ready);
+    pthread_mutex_destroy(&job->lock);
+    free(job);
+    __atomic_store_n(&unicorn_race_active, 0, __ATOMIC_RELEASE);
+}
+
+static void *unicorn_race_worker(void *opaque)
+{
+    unicorn_race_arg arg = *(unicorn_race_arg *)opaque;
+    free(opaque);
+    unicorn_race_job *job = arg.job;
+    hao_cpu result = job->input;
+    int ok = arg.engine == 1
+        ? a64_exec(&result, job->instruction, result.pc) == HAO_EXIT_NONE
+        : checked_leaf_step(leaf_backends[arg.engine - 2], &result, job->instruction);
+    pthread_mutex_lock(&job->lock);
+    if (ok && !job->winner) {
+        job->output = result;
+        job->winner = arg.engine;
+    }
+    job->done++;
+    pthread_cond_signal(&job->ready);
+    pthread_mutex_unlock(&job->lock);
+    unicorn_race_release(job);
+    return NULL;
+}
+
+/* Only register operations are eligible. Workers never access guest memory
+ * or the live CPU state. At most one job can outlive the caller's deadline.
+ */
+static int unicorn_race_step(hao_cpu *cpu, uint32_t instruction, unsigned eligible_mask)
+{
+    if (!hao_unicorn_leaf_instruction(instruction) ||
+        __atomic_exchange_n(&unicorn_race_active, 1, __ATOMIC_ACQ_REL)) return 0;
+    unicorn_race_job *job = calloc(1, sizeof(*job));
+    if (!job) { __atomic_store_n(&unicorn_race_active, 0, __ATOMIC_RELEASE); return 0; }
+    if (pthread_mutex_init(&job->lock, NULL) != 0) {
+        free(job); __atomic_store_n(&unicorn_race_active, 0, __ATOMIC_RELEASE); return 0;
+    }
+    if (pthread_cond_init(&job->ready, NULL) != 0) {
+        pthread_mutex_destroy(&job->lock); free(job);
+        __atomic_store_n(&unicorn_race_active, 0, __ATOMIC_RELEASE); return 0;
+    }
+    job->refs = 1;
+    job->input = *cpu;
+    job->instruction = instruction;
+    unsigned started = 0;
+    for (unsigned engine = 1; engine <= 1 + leaf_backend_count; engine++) {
+        if (engine > 1 && !(eligible_mask & (1u << (engine - 2)))) continue;
+        unicorn_race_arg *arg = malloc(sizeof(*arg));
+        if (!arg) continue;
+        arg->job = job;
+        arg->engine = engine;
+        __atomic_add_fetch(&job->refs, 1, __ATOMIC_RELAXED);
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, unicorn_race_worker, arg) != 0) {
+            free(arg);
+            unicorn_race_release(job);
+        } else {
+            pthread_detach(thread);
+            started++;
+        }
+    }
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 5000000;
+    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&job->lock);
+    while (!job->winner && job->done < started) {
+        if (pthread_cond_timedwait(&job->ready, &job->lock, &deadline) != 0) break;
+    }
+    int won = job->winner != 0;
+    if (won) {
+        memcpy(cpu->x, job->output.x, sizeof(cpu->x));
+        cpu->flags = job->output.flags;
+        cpu->pc = job->output.pc;
+        static int reported;
+        if (getenv("INTEL_HAO_UNICORN_TRACE") &&
+            !__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "[Hao race] engine %u completed first (1 = Hao).\n", job->winner);
+    }
+    pthread_mutex_unlock(&job->lock);
+    unicorn_race_release(job);
+    return won;
+}
 #include <unistd.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -54,6 +340,7 @@
 #include <os/log.h>
 #include <mach-o/loader.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <xpc/xpc.h>
 
 hao_image *hao_main_image;
 static hao_real_dlopen_fn native_open;
@@ -317,6 +604,14 @@ static bool fork_trace;
 #endif
 static void fork_child(void)
 {
+    /* Unicorn and race workers may have held locks in vanished threads.
+     * Resume with Hao until the child executes a new process.
+     */
+    leaf_backend_count = 0;
+    unicorn_race_enabled = 0;
+    jit_leaf_enabled = 0;
+    backend_used_mask = backend_rejected_mask = 0;
+    __atomic_store_n(&unicorn_race_active, 0, __ATOMIC_RELAXED);
     HAO_FORK_TRACE_MARK("hao-fork: begin\n");
     fork_parent = getppid();
     fork_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -840,8 +1135,62 @@ __attribute__((noinline)) static void swift_stack_args(hao_thread *t, uint64_t p
     if (n > 0) hao_thunk_native_stack_swift(t, off, n, mask);
 }
 
+static void *trace_xpc_sync_target;
+static void *trace_sim_xpc_targets[3];
+static unsigned trace_sim_xpc_count;
+static void *trace_foundation_iterator;
+static bool trace_foundation_enabled;
+static unsigned trace_foundation_count;
+__attribute__((constructor)) static void xpc_trace_init(void)
+{
+    if (getenv("INTEL_HAO_TRACE_XPC_SYNC"))
+        trace_xpc_sync_target = dlsym(RTLD_DEFAULT, "xpc_connection_send_message_with_reply_sync");
+    if (getenv("INTEL_HAO_TRACE_CORESIMULATOR")) {
+        trace_sim_xpc_targets[0] = dlsym(RTLD_DEFAULT, "xpc_connection_send_message");
+        trace_sim_xpc_targets[1] = dlsym(RTLD_DEFAULT, "xpc_connection_send_message_with_reply");
+        trace_sim_xpc_targets[2] = dlsym(RTLD_DEFAULT, "xpc_connection_send_message_with_reply_sync");
+    }
+    trace_foundation_enabled = getenv("INTEL_HAO_TRACE_FOUNDATION_ITERATOR") != NULL;
+    if (trace_foundation_enabled)
+        trace_foundation_iterator = dlsym(RTLD_DEFAULT, "$sSo12NSDictionaryC10FoundationE8IteratorC4nextyp3key_ypvaluetSgyF");
+}
+
 static inline void native_call(hao_cpu *c, uint64_t pc, const hao_plan *p)
 {
+    const char *trace_symbol = trace_foundation_enabled && p && p->swiftcall ? hao_swiftcall_symbol(p->swiftcall) : NULL;
+    if (((trace_foundation_iterator && pc == (uint64_t)(uintptr_t)trace_foundation_iterator) ||
+        (trace_symbol && strstr(trace_symbol, "NSDictionaryC10FoundationE8IteratorC4next"))) &&
+        __atomic_fetch_add(&trace_foundation_count, 1, __ATOMIC_RELAXED) < 16) {
+        fprintf(stderr, "hao-dictiter pid=%d mapped=%d x8=%#llx x20=%#llx lr=%#llx\n", getpid(),
+                p && p->swiftcall != NULL, (unsigned long long)c->x[8],
+                (unsigned long long)c->x[20], (unsigned long long)c->x[30]);
+        fflush(stderr);
+    }
+    /* Observe only named CoreSimulator connections at the native boundary.
+     * Do not change messages, replies, credentials or service registration.
+     * Other XPC connections and anonymous endpoints are left untouched. */
+    if (trace_sim_xpc_targets[0] || trace_sim_xpc_targets[1] || trace_sim_xpc_targets[2]) {
+        for (unsigned k = 0; k < 3; k++) {
+            if (!trace_sim_xpc_targets[k] || pc != (uint64_t)(uintptr_t)trace_sim_xpc_targets[k]) continue;
+            const char *service = c->x[0] ? xpc_connection_get_name((xpc_connection_t)(uintptr_t)c->x[0]) : NULL;
+            if (service && (strstr(service, "CoreSimulator") || strstr(service, "coresimulator"))) {
+                unsigned n = __atomic_fetch_add(&trace_sim_xpc_count, 1, __ATOMIC_RELAXED);
+                if (n < 128)
+                    fprintf(stderr, "[Hao CoreSimulator XPC] pid=%d mode=%s service=%s guest_pc=%#llx\n",
+                            getpid(), k == 0 ? "send" : k == 1 ? "async-reply" : "sync-reply",
+                            service, (unsigned long long)c->x[30]);
+            }
+            break;
+        }
+    }
+    /* Diagnose a synchronous XPC wait without inspecting message contents. */
+    if (trace_xpc_sync_target && pc == (uint64_t)(uintptr_t)trace_xpc_sync_target) {
+        const char *service = c->x[0] ? xpc_connection_get_name((xpc_connection_t)(uintptr_t)c->x[0]) : NULL;
+        fprintf(stderr, "hao-xpc-sync pid=%d target=%s native=0x%llx guest=0x%llx connection=0x%llx service=%s\n",
+                getpid(), "xpc_connection_send_message_with_reply_sync", (unsigned long long)pc, (unsigned long long)c->x[30],
+                (unsigned long long)c->x[0], service ? service : "(anonymous)");
+        fflush(stderr);
+    }
     char kind = p ? p->kind : 0;
     if (kind == 'A' && hao_call_native_sig(c, pc, p->enc)) return;
     /* Foundation.Data? arguments and result (hao/bridge.h kind 'D'): only the nil differs */
@@ -1331,7 +1680,32 @@ static void run_loop(void *arg)
              * accesses: a signal handler gets this pc instead */
             c->host_scratch[HAO_SCRATCH_HELPER] = pc;
             c->host_scratch[HAO_SCRATCH_IN_GUEST] = 1;
-            st = a64_step(c);
+            if (leaf_backend_count) {
+                uint32_t instruction = hao_code_read32(c->pc);
+                int completed = 0;
+                if (hao_unicorn_leaf_instruction(instruction)) {
+                    unsigned eligible_mask = 0;
+                    for (unsigned k = 0; k < leaf_backend_count; k++) {
+                        if (!leaf_eligible[k] || leaf_eligible[k](instruction))
+                            eligible_mask |= 1u << k;
+                    }
+                    if (eligible_mask && unicorn_race_enabled)
+                        completed = unicorn_race_step(c, instruction, eligible_mask);
+                    else if (eligible_mask) {
+                        for (unsigned k = 0; k < leaf_backend_count && !completed; k++)
+                            if (eligible_mask & (1u << k))
+                                completed = checked_leaf_step(leaf_backends[k], c, instruction);
+                    }
+                }
+                if (completed) {
+                    c->insn_count++;
+                    st = HAO_EXIT_NONE;
+                } else {
+                    st = a64_step(c);
+                }
+            } else {
+                st = a64_step(c);
+            }
             c->host_scratch[HAO_SCRATCH_IN_GUEST] = c->host_scratch[HAO_SCRATCH_HELPER] = 0;
             t->steps++;
         }
@@ -4284,7 +4658,8 @@ static bool selected_arm_path(const char *canonical)
     return hao_app_domain_root[0] && path_under(canonical, hao_app_domain_root);
 }
 
-static struct guest_lib { char *path; hao_image *img; hao_image *loader; } *glibs;
+static const char *header_install_name(const struct mach_header_64 *mh);
+static struct guest_lib { char *path; hao_image *img; hao_image *loader; const char *install_name; } *glibs;
 static int nglibs, capglibs;
 
 /* The guest loader reserves slots in load order. Only committed, bound
@@ -4398,6 +4773,10 @@ static void glib_mapped(hao_image *img, void *ctx)
 {
     struct guest_lib *g = &glibs[(intptr_t)ctx];
     g->img = img;
+    /* Load commands are immutable for the lifetime of the mapped image.
+     * Resolve LC_ID_DYLIB once rather than walking every resident header for
+     * every dependency in a large framework graph. */
+    g->install_name = header_install_name((const void *)(uintptr_t)img->base);
     img->loader = g->loader;
 }
 
@@ -4577,7 +4956,7 @@ static int glib_slot(const char *path, hao_image *loader)
         capglibs = capglibs ? 2 * capglibs : 16;
         glibs = hao_alloc_check(realloc(glibs, capglibs * sizeof *glibs), "guest library list");
     }
-    glibs[nglibs] = (struct guest_lib){hao_alloc_check(strdup(path), "guest library list"), NULL, loader};
+    glibs[nglibs] = (struct guest_lib){.path=hao_alloc_check(strdup(path), "guest library list"), .loader=loader};
     return nglibs++;
 }
 
@@ -4801,6 +5180,13 @@ static bool guest_private_framework_overlay_path(const char *candidate, char *ou
 {
     static const char developer_private_frameworks[] = "/Library/Developer/PrivateFrameworks/";
     const char *root = getenv("HAO_GUEST_FRAMEWORK_ROOT");
+    /* CoreSimulator registers its framework version with launchd. Mixing
+     * client overlays can replace the shared service registration. */
+    const char *allow_sim = getenv("INTEL_HAO_EXPERIMENTAL_SIM_OVERLAY");
+    if (candidate &&
+        !strncmp(candidate, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/",
+                 sizeof "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/" - 1) &&
+        (!allow_sim || strcmp(allow_sim, "1"))) return false;
     if (!root || !*root || !candidate ||
         strncmp(candidate, developer_private_frameworks, sizeof developer_private_frameworks - 1))
         return false;
@@ -5623,7 +6009,7 @@ static bool companion_candidate(hao_image *loader, const char *name, const char 
 {
     for (int k = 0; k < nglibs; k++) {
         hao_image *resident = glibs[k].img;
-        if (resident && header_has_install_name((const void *)(uintptr_t)resident->base, name)) {
+        if (resident && glibs[k].install_name && !strcmp(glibs[k].install_name, name)) {
             if (hao_companion_resident(original, resident)) return true;
             if (why && n) snprintf(why, n, "resident install-name alias differs from declared original framework");
             return false;
@@ -5689,7 +6075,7 @@ static void *open_library(hao_image *img, const char *name, bool cxx, hao_image 
     if (name[0] == '/' || !strncmp(name, "@rpath/", 7)) {
         for (int k = 0; k < nglibs; k++) {
             hao_image *loaded = glibs[k].img;
-            if (loaded && header_has_install_name((const void *)(uintptr_t)loaded->base, name)) {
+            if (loaded && glibs[k].install_name && !strcmp(glibs[k].install_name, name)) {
                 *guest = loaded;
                 return GUEST_DEP;
             }
@@ -5834,22 +6220,28 @@ static void *native_dlsym(void *h, const char *sym, bool flat)
     return p;
 }
 
-static bool header_has_install_name(const struct mach_header_64 *mh, const char *lib)
+static const char *header_install_name(const struct mach_header_64 *mh)
 {
-    if (mh->magic != MH_MAGIC_64) return false;
+    if (!mh || mh->magic != MH_MAGIC_64) return NULL;
     const uint8_t *c = (const uint8_t *)(mh + 1), *end = c + mh->sizeofcmds;
     for (uint32_t i = 0; i < mh->ncmds && end - c >= (ptrdiff_t)sizeof(struct load_command); i++) {
         const struct load_command *lc = (const void *)c;
-        if (lc->cmdsize < sizeof *lc || lc->cmdsize > (size_t)(end - c)) return false;
+        if (lc->cmdsize < sizeof *lc || lc->cmdsize > (size_t)(end - c)) return NULL;
         if (lc->cmd == LC_ID_DYLIB) {
-            if (lc->cmdsize < sizeof(struct dylib_command)) return false;
+            if (lc->cmdsize < sizeof(struct dylib_command)) return NULL;
             const struct dylib_command *d = (const void *)c;
             size_t off = d->dylib.name.offset, n = lc->cmdsize;
-            return off < n && strnlen((const char *)c + off, n - off) < n - off && !strcmp((const char *)c + off, lib);
+            return off < n && strnlen((const char *)c + off, n - off) < n - off ? (const char *)c + off : NULL;
         }
         c += lc->cmdsize;
     }
-    return false;
+    return NULL;
+}
+
+static bool header_has_install_name(const struct mach_header_64 *mh, const char *lib)
+{
+    const char *name = header_install_name(mh);
+    return name && lib && !strcmp(name, lib);
 }
 
 static bool defined_in(void *p, const char *lib)
@@ -5917,6 +6309,19 @@ static bool spawn_target_path(uint64_t address, char path[PATH_MAX])
     return false;
 }
 
+static bool spawn_read_tool_path(uint64_t address, char path[PATH_MAX])
+{
+    size_t used = 0;
+    while (address && used < PATH_MAX) {
+        size_t n = 4096 - ((address + used) & 4095);
+        if (n > PATH_MAX - used) n = PATH_MAX - used;
+        if (!probe_read(address + used, path + used, n)) return false;
+        if (memchr(path + used, 0, n)) return true;
+        used += n;
+    }
+    return false;
+}
+
 static void trap_guest_spawn(hao_thread *t, uint64_t address)
 {
     typedef int (*spawn_fn)(pid_t *, const char *, const posix_spawn_file_actions_t *,
@@ -5938,15 +6343,80 @@ static void trap_guest_spawn(hao_thread *t, uint64_t address)
         unlock_loads();
     }
     errno = incoming_errno;
-    int result = spawn(pid,eligible ? target : path,actions,attr,args,env);
+    int result = EBADARCH;
+    if ((getenv("HAO_NULLMOTH_EXECUTABLES") || getenv("HAO_NATIVE_XCODE_DEVELOPER_DIR") ||
+         getenv("HAO_NATIVE_ASSET_DEVELOPER_DIR")) && getpid() == spawn_start_pid &&
+        !t->sig_nest && !t->in_fault_handler) {
+        char original[PATH_MAX], cached[PATH_MAX];
+        if (spawn_read_tool_path((uintptr_t)path, original) &&
+            (hao_native_xcode_tool_path(original, cached) || hao_nullmoth_tool_path(original, cached)))
+            result = hao_spawn_retry_embedded(EBADARCH, hao_bridge_original((const void *)spawn),
+                                              pid, original, actions, attr, args, env);
+    }
+    if (result != 0) result = spawn(pid,eligible ? target : path,actions,attr,args,env);
     int spawn_errno = errno;
-    if (eligible && result == EBADARCH) {
+    /* The kernel can reject an explicit ARM preference even when the
+     * executable has a verified Hao Intel slice. Preserve file actions and
+     * retry the same path with only the architecture preference changed. */
+    if (result == EBADARCH && getpid() == spawn_start_pid &&
+        !t->sig_nest && !t->in_fault_handler && geteuid() != 0 && !issetugid()) {
+        char embedded[PATH_MAX];
+        bool retry = eligible;
+        bool copied = false;
+        if (!retry && probe_read((uintptr_t)path, embedded, 1)) {
+            size_t used = 0;
+            while (used < sizeof embedded) {
+                size_t n = 4096 - (((uintptr_t)path + used) & 4095);
+                if (n > sizeof embedded - used) n = sizeof embedded - used;
+                if (!probe_read((uintptr_t)path + used, embedded + used, n)) break;
+                if (memchr(embedded + used, 0, n)) {
+                    copied = true;
+                    retry = hao_spawn_embedded(embedded);
+                    break;
+                }
+                used += n;
+            }
+        }
         posix_spawnattr_t host;
-        if (hao_spawn_host_attr(hao_bridge_original((const void *)spawn),attr,&host)) {
+        bool have_host = false;
+        if (retry && attr)
+            have_host = hao_spawn_host_attr(hao_bridge_original((const void *)spawn),attr,&host);
+        else if (retry && !attr && !posix_spawnattr_init(&host)) {
+            cpu_type_t cpu = CPU_TYPE_X86_64;
+            size_t count = 0;
+            have_host = !posix_spawnattr_setbinpref_np(&host, 1, &cpu, &count) && count == 1;
+            if (!have_host) posix_spawnattr_destroy(&host);
+        }
+        if (have_host) {
             errno = incoming_errno;
-            result = spawn(pid,target,NULL,&host,args,env);
+            result = spawn(pid, eligible ? target : embedded, actions, &host,args,env);
             spawn_errno = errno;
             posix_spawnattr_destroy(&host);
+        }
+        if (!retry && copied) {
+            errno = incoming_errno;
+            result = hao_spawn_retry_embedded(result, hao_bridge_original((const void *)spawn),
+                                              pid, embedded, actions, attr, args, env);
+            spawn_errno = errno;
+        }
+    }
+    if (result == EBADARCH) {
+        /* A failed spawn is the one point where the kernel has confirmed an
+         * architecture mismatch. Report the actual executable for the next
+         * repair pass. Do not rewrite an executable while Xcode is running. */
+        char name[PATH_MAX];
+        size_t used = 0;
+        uint64_t address = (uint64_t)(uintptr_t)path;
+        while (address && used < sizeof name - 1) {
+            size_t n = 4096 - ((address + used) & 4095);
+            if (n > sizeof name - 1 - used) n = sizeof name - 1 - used;
+            if (!probe_read(address + used, name + used, n)) break;
+            if (memchr(name + used, 0, n)) {
+                fprintf(stderr, "hao: spawn failed with bad CPU type: %s%s\n", name,
+                        eligible ? " (recorded generation could not start)" : " (no verified embedded generation)");
+                break;
+            }
+            used += n;
         }
     }
     errno = spawn_errno;
@@ -5976,6 +6446,15 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
     }
     if (!p && (p = native_bool_spelling(h, name, flat, &alt))) nname = alt;
     if (!p) return false;
+    /* Spawn has an opaque attribute object. Always route it through the
+     * typed bridge so a failed architecture selection can be diagnosed.
+     * Attribute conversion remains gated by the exact host ABI witness. */
+    if (!strcmp(name, "_posix_spawn")) {
+        *addr = hao_trap_address(name, trap_guest_spawn, (uint64_t)(uintptr_t)p);
+        hao_bridge_bind_trap(name, HAO_BRS_TRAP);
+        free(alt);
+        return true;
+    }
     if (hao_ffi_native(name, p, addr)) {
         hao_bridge_bind_trap(name, HAO_BRS_TRAP);
         return true;
@@ -5983,10 +6462,7 @@ static bool native_sym(void *h, const char *name, bool flat, uint64_t *addr)
     /* a function an interposer answers under another of its names (a renamed
      * re-export, an alias at the same address): its trap, as for that name */
     uint64_t trap;
-    if (!strcmp(name, "_posix_spawn") && hao_spawn_attr_abi(hao_bridge_original(p))) {
-        *addr = hao_trap_address(name, trap_guest_spawn, (uint64_t)(uintptr_t)p);
-        hao_bridge_bind_trap(name, HAO_BRS_TRAP);
-    } else if (hao_bridge_trap_at((uint64_t)(uintptr_t)p, &trap) > 0) {
+    if (hao_bridge_trap_at((uint64_t)(uintptr_t)p, &trap) > 0) {
         if (hao_verbose > 1) fprintf(stderr, "hao: %s -> trap %#llx (another name of its function)\n", name, (unsigned long long)trap);
         hao_bridge_bind_trap(name, HAO_BRS_TRAP);
         *addr = trap;

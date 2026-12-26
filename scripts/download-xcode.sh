@@ -21,10 +21,6 @@ x=json.load(open(sys.argv[1])).get('xcode', {})
 print(x.get('version', ''), x.get('build', ''))
 PY
 )
-[[ "$expected_version" == "$release_xcode_version" && -n "$expected_build" ]] || {
-    echo "Requested Xcode $expected_version does not match the installer payload's Xcode $release_xcode_version ($expected_build)." >&2
-    exit 64
-}
 work="${HOME:?HOME is not set}/Library/Application Support/Intel-Hao-Xcode27"
 archive_dir="$work/xcode-downloads"
 plan_only=${INTEL_HAO_DOWNLOAD_PLAN_ONLY:-NO}
@@ -172,74 +168,23 @@ fi
 # fresh XIP has been cached, remove only that invalid-signature match; the
 # user chose a reinstall without keeping a second full-size Xcode copy.
 reuse_apple_xip_candidate=""
-for candidate in "/Applications/Xcode-27.2"*.app "$HOME/Applications/Xcode-27.2"*.app "/Applications/Xcode.app" "$HOME/Applications/Xcode.app"; do
+# Only the named destination is eligible for replacement. Never touch the
+# generic Xcode.app, which can contain an independent native toolchain.
+for candidate in "/Applications/Xcode-${expected_version}.0.app" "/Applications/Xcode-${expected_version}.app"                  "$HOME/Applications/Xcode-${expected_version}.0.app" "$HOME/Applications/Xcode-${expected_version}.app"; do
     [[ -d "$candidate" ]] || continue
-    if [[ -f "$candidate/Contents/Info.plist" ]]; then
-        installed_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$candidate/Contents/Info.plist" 2>/dev/null || true)
-    else
-        installed_version=""
-    fi
-    if [[ -z "$installed_version" && "$candidate" == /Applications/Xcode-27.2*.app && -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
-        echo "Removing the incomplete Hao Xcode shell that blocks the official XIP install: $candidate"
-        sudo /bin/rm -rf "$candidate"
-        [[ ! -e "$candidate" ]] || { echo "Could not clear the incomplete Xcode app path: $candidate" >&2; exit 77; }
-        continue
-    fi
-    [[ "$installed_version" == "$expected_version" ]] || continue
-    installed_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$candidate/Contents/Info.plist" 2>/dev/null || true)
-    if [[ "$installed_build" != "$expected_build" ]]; then
-        echo "Found Xcode $installed_version build $installed_build at $candidate, but this installer requires build $expected_build." >&2
-        echo "Preserving the existing app; move it aside manually before installing this different Xcode build." >&2
-        exit 65
-    fi
     main="$candidate/Contents/MacOS/Xcode"
     signature=$(codesign -d -vvv --arch arm64 "$main" 2>&1 || true)
-    if [[ "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" == "YES" ]] && \
-       printf '%s\n' "$signature" | grep -q '^TeamIdentifier=59GAB85EFG$' && \
-       [[ ! -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
-        echo "Reusing the matching Xcode $expected_version ($expected_build) already installed from the cached Apple XIP: $candidate"
+    if [[ "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" == YES ]] &&        printf '%s\n' "$signature" | grep -q '^TeamIdentifier=59GAB85EFG$' &&        [[ ! -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
+        echo "Reusing the Apple Xcode bundle at $candidate."
         reuse_apple_xip_candidate="$candidate"
         break
     fi
-    if printf '%s\n' "$signature" | grep -q '^Authority=Apple Mac OS Application Signing$' && \
-       printf '%s\n' "$signature" | grep -q '^TeamIdentifier=59GAB85EFG$' && \
-       codesign --verify --strict --arch arm64 "$main" >/dev/null 2>&1 && \
-       codesign --verify --deep --strict "$candidate" >/dev/null 2>&1; then
-        continue
-    fi
-    # Never infer that a signed Apple app is modified just because this
-    # machine cannot currently validate Apple's trust chain (for example,
-    # CSSMERR_TP_NOT_TRUSTED). Reinstalling must not delete the only fresh
-    # Xcode bundle on that evidence alone.
-    if [[ "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" == "YES" ]] && \
-       printf '%s\n' "$signature" | grep -q '^TeamIdentifier=59GAB85EFG$' && \
-       [[ ! -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
-        echo "Xcode $expected_version ($expected_build) is present with Apple's Team ID and no embedded Hao runtime; reusing the completed Apple XIP installation."
-        reuse_apple_xip_candidate="$candidate"
-        break
-    fi
-    if [[ -d "$candidate/Contents/MacOS/HaoRuntime" ]]; then
-        echo "Replacing a known Hao-embedded Xcode $expected_version with the cached pristine Apple XIP: $candidate"
-    else
-        echo "Removing modified same-version Xcode after caching the fresh XIP: $candidate"
-    fi
-    # `test -w /Applications` can report writable because of ACLs even when
-    # recursive deletion of a root-owned Xcode bundle is not permitted. Do
-    # not let that partial deletion masquerade as success: obtain an explicit
-    # administrator authorization before touching an app in /Applications.
+    echo "The named Xcode destination needs restoration from the cached XIP: $candidate"
     case "$candidate" in
-        /Applications/*)
-            echo "Administrator authorization is required to replace $candidate."
-            sudo /bin/rm -rf "$candidate"
-            ;;
-        *)
-            /bin/rm -rf "$candidate"
-            ;;
+        /Applications/*) sudo /bin/rm -rf "$candidate" ;;
+        *) /bin/rm -rf "$candidate" ;;
     esac
-    [[ ! -e "$candidate" ]] || {
-        echo "Could not fully remove the existing Xcode bundle; the cached XIP is preserved." >&2
-        exit 77
-    }
+    [[ ! -e "$candidate" ]] || { echo "Could not clear the Xcode destination." >&2; exit 77; }
 done
 
 if [[ -n "$reuse_apple_xip_candidate" ]]; then

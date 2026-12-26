@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <spawn.h>
+#include "spawn_pref.h"
 
 /* the kernel's result convention: x0 = value, or C set with x0 = errno */
 static void svc_result(hao_cpu *c, long r, int err)
@@ -151,6 +153,21 @@ void hao_guest_svc(hao_thread *t)
     uint64_t rdx = 0;
     int err = 0;
     long r = hao_raw_syscall(xnum, args, &rdx, &err);
+    if ((xnum >> 24) == 2 && bsd == SYS_execve && getenv("HAO_TRACE_CHILD_ROUTE"))
+        fprintf(stderr, "[hao child] raw execve result=%ld error=%d\n", r, err);
+    /* A guest can issue execve directly, bypassing libSystem interposition.
+     * Retry only ordinary execve after the kernel reports EBADARCH. Do not
+     * discard the security descriptor of __mac_execve or reinterpret the
+     * private kernel posix_spawn argument layout as a public spawn API. */
+    if (err && r == EBADARCH && (xnum >> 24) == 2 && bsd == SYS_execve) {
+        r = hao_spawn_retry_exec((int)r, (const void *)posix_spawn,
+            (const char *)(uintptr_t)args[0], 0,
+            (char *const *)(uintptr_t)args[1], (char *const *)(uintptr_t)args[2]);
+        err = 1;
+        r = errno;
+        if (getenv("HAO_TRACE_CHILD_ROUTE"))
+            fprintf(stderr, "[hao child] execve retry returned error=%ld\n", r);
+    }
     if (vm_addr && r == KERN_SUCCESS) memcpy(vm_addr, &vm_snap, sizeof vm_snap);   /* raw_vm_guarded's copy, back */
     if (env) munmap(env, envlen);
     /* executable pages the guest maps itself hold arm64 code (interpose.c, as for libc's mmap) */

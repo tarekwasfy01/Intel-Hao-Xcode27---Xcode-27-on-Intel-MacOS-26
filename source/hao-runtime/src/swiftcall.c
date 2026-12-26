@@ -463,10 +463,14 @@ static bool foundation_row(hao_swiftcall **out, const char *uuid, const void *h,
         if (r) {
             (void)add_value(r, "i", foundation_next_type, SWIFTWALK_CONVERT, "x8:rax");
             settle(r);
+            /* The exact address and owning image were verified above. Publish
+             * this row immediately so concurrent callers cannot cache an
+             * unmapped plan while another thread resolves the same symbol. */
+            r->addr = native;
+            __atomic_store_n(&r->resolved, true, __ATOMIC_RELEASE);
         }
     }
     pthread_mutex_unlock(&lock); hao_crit_leave();
-    if (r) resolve(r, handle, h);
     dlclose(handle);
     *out = r;
     return r != NULL;
@@ -477,7 +481,6 @@ const hao_swiftcall *hao_swiftcall_bind(uint64_t native)
 {
     if (!native || hao_opt.no_swift_values) return NULL;
     load();
-    if (!nrows) return NULL;
     hao_crit_enter();
     const struct mach_header *h = dyld_image_header_containing_address((const void *)(uintptr_t)native);
     hao_crit_leave();
@@ -492,8 +495,15 @@ const hao_swiftcall *hao_swiftcall_bind(uint64_t native)
      * table lock: dyld can re-enter Hao and invert the loader/table lock order. */
     if (have_uuid && foundation && path) {
         hao_swiftcall *dynamic = NULL;
-        (void)foundation_row(&dynamic, uuid, h, native, path);
+        if (foundation_row(&dynamic, uuid, h, native, path) && dynamic) {
+            hao_crit_enter();
+            for (unsigned i = 0; i < dynamic->nvalues; i++)
+                if (dynamic->v[i].key) (void)value_type(&dynamic->v[i]);
+            hao_crit_leave();
+            return dynamic;
+        }
     }
+    if (!nrows) { hao_crit_leave(); return NULL; }
     hao_crit_enter(); pthread_mutex_lock(&lock);
     bool any = false;
     if (have_uuid) for (unsigned i = 0; i < nrows && !any; i++) any = !strcmp(rows[i]->uuid, uuid);
@@ -601,6 +611,11 @@ static void convert(hao_cpu *c, const hao_swiftcall *cs, uint64_t native, bool r
         }
         uint64_t address = before[v->arm[0]];
         uint64_t bytes = hao_swift_call_value_size(type);
+        static unsigned trace_count;
+        bool trace = getenv("INTEL_HAO_TRACE_FOUNDATION_ITERATOR") && s->symbol == foundation_next_symbol &&
+                     __atomic_fetch_add(&trace_count, 1, __ATOMIC_RELAXED) < 16;
+        if (trace) fprintf(stderr, "hao-dictiter-result type=%p bytes=%llu buffer=%#llx\n",
+                           type, (unsigned long long)bytes, (unsigned long long)address);
         if (!address || !bytes) {
             hao_swift_call_refused(type, v->key, "the indirect result buffer or metadata size is invalid", s->symbol, lr, native);
             continue;

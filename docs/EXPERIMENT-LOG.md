@@ -83,6 +83,20 @@ machine before making any system-state claim.
   packages manually, and does not change SIP or AMFI. The exact successful
   state is documented as a one-run observation, not as a guaranteed property.
 
+### Beta 3 Xcode install-service entitlement comparison (2026-12-26)
+
+- **Source comparison:** Beta 3 called `hao-embed` with
+  `--keep-library-validation` and did not pass `--public-entitlements-only`.
+  Its vendored `hao-embed` explicitly documented that Xcode's
+  `com.apple.private.system_installd.connection` must survive for Components
+  installation. The later public-only policy removed it.
+- **Current fix:** The primary Xcode stub opts into preserving that single
+  source entitlement. Other Xcode tools and helpers remain public-only. The
+  validation script enforces that exact scope and rejects DisableLV.
+- **Status:** The entitlement fixture and an isolated generated-stub check
+  pass. A fresh Xcode Components UI attempt is still required to establish
+  whether PackageKit accepts the rebuilt stub.
+
 ### Settings and SwiftUI
 
 - **Observed:** Settings opened in at least one earlier run. In later runs,

@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+support="${INTEL_HAO_SUPPORT_DIR:-$HOME/Library/Application Support/Intel-Hao-Xcode27}"
+tools="$support/browser-tools"
+state="$support/browser-worker"
+label=com.intelhaoxcode.browser-worker
+domain="gui/$(id -u)"
+plist="$support/browser-worker-agent.plist"
+logs="$HOME/Library/Logs/Intel-Hao-Xcode27"
+case "${1:-status}" in
+  start|pair)
+    [[ -x "$tools/hao-browser-worker" && -f "$tools/worker-web/leaf.wasm" ]] || { echo "Install the browser worker tools first." >&2; exit 69; }
+    mkdir -p "$support" "$logs"
+    (umask 077; touch "$logs/browser-worker.log")
+    chmod 600 "$logs/browser-worker.log"
+    if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+      /usr/bin/python3 - "$plist" "$label" "$tools/hao-browser-worker" "$state" "$tools/worker-web" "$logs/browser-worker.log" <<'PY'
+import os,plistlib,sys
+path,label,exe,state,web,log=sys.argv[1:]
+with open(path,'wb') as f:
+    plistlib.dump(dict(Label=label,ProgramArguments=[exe,'-state',state,'-web',web,'-open'],
+        RunAtLoad=True,KeepAlive=False,StandardOutPath=log,StandardErrorPath=log),f)
+os.chmod(path,0o600)
+PY
+      launchctl bootstrap "$domain" "$plist"
+    else
+      echo "Worker already running; pairing page URL is in $logs/browser-worker.log"
+    fi
+    touch "$support/browser-worker-enabled"
+    ;;
+  stop)
+    rm -f "$support/browser-worker-enabled"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    ;;
+  status)
+    launchctl print "$domain/$label" 2>/dev/null || { echo "Browser worker stopped"; exit 1; }
+    ;;
+  *) echo "Usage: hao-workerctl start|pair|stop|status" >&2; exit 64 ;;
+esac

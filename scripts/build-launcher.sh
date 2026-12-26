@@ -17,7 +17,22 @@ else
         -o "$contents/MacOS/Launch" "$root/src/launcher.c"
 fi
 cp "$xcode/Contents/Resources/Xcode.icns" "$contents/Resources/Xcode.icns"
+cp "$root/scripts/find-native-xcode26.sh" "$contents/Resources/find-native-xcode26.sh"
 printf '%s\n' "$xcode" > "$contents/Resources/TargetPath.txt"
+# Resolve the optional host compiler on the installation Mac. Keep the helper
+# in the launcher so removing the installer does not break manifest evaluation.
+source "$root/scripts/swift-host-environment.sh"
+if hao_configure_swift_host "$xcode/Contents/Developer"; then
+    if [[ -n "${INTEL_HAO_MANIFEST_DEVELOPER_DIR:-}" ]]; then
+        printf '%s\n' "$INTEL_HAO_MANIFEST_DEVELOPER_DIR" > "$contents/Resources/NativeSwiftDeveloperDir.txt"
+        cp "$root/scripts/swift-manifest-host.py" "$contents/Resources/swift-manifest-host.py"
+        cat > "$contents/Resources/swift-manifest-host" <<'SH'
+#!/bin/bash
+exec /usr/bin/python3 -B "$(dirname "$0")/swift-manifest-host.py" "$@"
+SH
+        chmod 0755 "$contents/Resources/swift-manifest-host"
+    fi
+fi
 if [[ -n "${GUEST_LIBCXX_PATH:-}" ]]; then
     [[ -f "$GUEST_LIBCXX_PATH" ]] || { echo "Guest libc++ file not found: $GUEST_LIBCXX_PATH" >&2; exit 2; }
     printf '%s\n' "$GUEST_LIBCXX_PATH" > "$contents/Resources/GuestLibcxxPath.txt"
@@ -25,6 +40,11 @@ fi
 if [[ -n "${GUEST_ROOT_PATH:-}" ]]; then
     [[ -d "$GUEST_ROOT_PATH" ]] || { echo "Guest root directory not found: $GUEST_ROOT_PATH" >&2; exit 2; }
     printf '%s\n' "$GUEST_ROOT_PATH" > "$contents/Resources/GuestRootPath.txt"
+fi
+rm -f "$contents/Resources/GuestFrameworkRoot.txt"
+if [[ -n "${GUEST_FRAMEWORK_ROOT_PATH:-}" ]]; then
+    [[ -d "$GUEST_FRAMEWORK_ROOT_PATH" ]] || { echo "Guest framework root missing." >&2; exit 2; }
+    printf '%s\n' "$GUEST_FRAMEWORK_ROOT_PATH" > "$contents/Resources/GuestFrameworkRoot.txt"
 fi
 printf 'APPL????' > "$contents/PkgInfo"
 cat > "$contents/Info.plist" <<'PLIST'

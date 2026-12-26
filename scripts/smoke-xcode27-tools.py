@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--hao-runtime", type=Path, help="test an alternate libhao.dylib without modifying the selected Xcode bundle")
     parser.add_argument("--guest-root", type=Path, help="Hao guest root (defaults to the launcher's configured guest root)")
     parser.add_argument("--timeout", type=int, default=45, help="seconds per probe (each timed-out process tree is stopped)")
+    parser.add_argument("--asset-timeout", type=int, default=240, help="seconds for actool and Interface Builder probes, including cold JIT startup")
     parser.add_argument("--without-providers", action="store_true", help="compare Hao with NullMoth providers disabled")
     parser.add_argument("--only", action="append", help="run only the named probe (may be repeated)")
     parser.add_argument("--storyboard", type=Path, help="compile this storyboard instead of the bundled minimal fixture")
@@ -32,8 +33,8 @@ def main():
                         help="compile C, Swift and SwiftUI fixtures directly through the paired Hao CLI")
     parser.add_argument("--hao-cli", type=Path, help="paired Hao CLI (defaults to hao beside the selected runtime)")
     args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error("--timeout must be positive")
+    if args.timeout <= 0 or args.asset_timeout <= 0 or args.project_build_timeout <= 0:
+        parser.error("timeouts must be positive")
 
     root = Path(__file__).resolve().parent.parent
     if args.xcode_bundle:
@@ -94,6 +95,8 @@ def main():
     print(f"Logs: {out}", flush=True)
 
     def probe(name, command, environment, expects_plist=False, expects_path=None, timeout=None):
+        if timeout is None and name.startswith(("actool-", "ibtool-", "ibtoold-")):
+            timeout = args.asset_timeout
         stdout_path, stderr_path = out / (name + ".stdout"), out / (name + ".stderr")
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             try:
@@ -194,6 +197,8 @@ def main():
             'import SwiftUI\npublic struct ProbeView: View {\n public init() {}\n '
             'public var body: some View { Text("Hao iOS SDK compiler probe") }\n}\n')
         probes.extend([
+            ("swiftc-version", [swiftc, "-version"], direct_env, False),
+            ("swift-frontend-version", [swiftc.parent / "swift-frontend", "-version"], direct_env, False),
             ("direct-clang-object-build", [hao_cli, "--interp", clang, "-target", "x86_64-apple-macos26",
              "-isysroot", sdk, "-c", c_source, "-o", out / "DirectCompilerProbe.o"],
              direct_env, False, out / "DirectCompilerProbe.o"),
