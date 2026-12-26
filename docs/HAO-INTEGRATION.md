@@ -1,5 +1,16 @@
 # Hao integration
 
+## Verified real-project builds
+
+The separately published Beta 4 runtime has completed unsigned Release builds
+of BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS
+device SDK) on Intel Tahoe with Xcode 27.2. The tested route used Xcode 26.5
+asset tools and a local CoreDevice client overlay. Older investigation notes
+below describe earlier runtimes and attempts; they do not supersede these
+focused results. Simulator service operation remains unavailable, and the
+runtime ABI-table cache status is still unverified. See
+[the exact runtime report](BETA4-BUILD-TESTED-RUNTIME.md).
+
 This page is a short entry point. The full source lineage, exact build pins,
 runtime model, Xcode embedding pass, project-specific runtime changes,
 diagnostic evidence, and unresolved compatibility boundaries are documented

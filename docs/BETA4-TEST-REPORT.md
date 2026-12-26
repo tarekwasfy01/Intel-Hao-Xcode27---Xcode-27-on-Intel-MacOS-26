@@ -1,5 +1,25 @@
 # Beta 4 local test report
 
+## Current acceptance summary — 2026-12-26
+
+The original local-candidate notes below describe an earlier diagnostic build
+and are retained as historical evidence. Subsequent testing used the exact
+published Beta 4 runtime archive (`b5185c3950fcf1a39ad345abe82c8edc1a4ab84fb7a3881e33db31176b6f0cb4`)
+and completed unsigned Release builds of BigTIFFViewer (macOS), PyManager
+(iOS device SDK), and ChemSplash (iOS device SDK). The route used Xcode 27.2
+SDK/compiler, Xcode 26.5 asset tools, and a local CoreDevice client overlay.
+The runtime package contents were compared with the runtime used for these
+builds. Installer 0.2.0 Beta 4.7 is now published as GitHub Latest; the
+maintainer reports its installation completed on this host.
+
+Xcode 27 Simulator service operation remains unavailable. These passes do not
+validate app signing, export/upload, every app, other host cache UUIDs, or a
+plain x86_64-only/pre-AVX2 cache. The published runtime's ABI-table status
+remains `unverified-cache-mismatch`, and the newer repository source snapshot
+has not been rebuilt into that runtime. See
+[the focused runtime evidence](BETA4-BUILD-TESTED-RUNTIME.md) and
+[the compatibility matrix](COMPATIBILITY-MATRIX.md).
+
 Date: 2026-12-25 (local host)
 
 ## Environment and inputs

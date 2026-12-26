@@ -1,9 +1,33 @@
 # Intel-Hao-Xcode27
 
-Run Xcode 27 on Intel macOS with the Hao runtime. The project focuses on
-building macOS and iOS device applications with the newer SDK. Compatibility
-depends on the host cache, Xcode image and runtime payload. A working GUI
-alone does not establish a successful build.
+Run Xcode 27 on Intel macOS with the Hao runtime. The project has moved beyond
+a GUI-only demonstration: the published Beta 4 runtime has completed real
+macOS and iOS device Release builds on the maintainer's Intel Tahoe host.
+Compatibility still depends on the host cache, Xcode image and runtime payload;
+see the exact scope and limitations below.
+
+## Verified builds
+
+Using the published **Hao Beta 4 build-tested runtime** with Xcode 27.2
+(27B52) on Intel macOS 26.7.4 (25G424), unsigned Release builds completed for:
+
+- **BigTIFFViewer — macOS**
+- **PyManager — iOS device SDK**
+- **ChemSplash — iOS device SDK**
+
+These builds used the project's Xcode 26.5 asset-tool fallback and a local
+CoreDevice client overlay alongside the Xcode 27 SDK/compiler. This is concrete
+evidence that an Intel Mac can build real apps with the newer toolchain; it is
+not a claim that every Xcode tool works or every project is compatible. The
+Xcode 27 Simulator service remains unavailable on this host. See the
+[runtime build evidence](docs/BETA4-BUILD-TESTED-RUNTIME.md) and
+[compatibility matrix](docs/COMPATIBILITY-MATRIX.md) for the full details.
+
+Earlier Beta 3 runtime tests also recorded successful builds for
+GeoDataConverter (macOS), BigTIFFViewer (macOS and iOS device), ChemSplash
+(macOS and iOS device), NTFSWriter, MapsDownloader, OceanMapDownloader,
+StarMapDownloader, VRAMDisk and Ballistics. These are historical results from
+a different runtime and test run; they are not Beta 4 validation.
 
 ## Install
 
@@ -19,14 +43,15 @@ See [installation flow](docs/INSTALLER-FLOW.md) and
 
 ## Current scope
 
-The documented successful builds include GeoDataConverter for macOS and
-ChemSplash for the iOS device SDK on the tested Intel Tahoe host. They used
-the exact runtime identified in the [test report](docs/BETA4-TEST-REPORT.md).
-The default prebuilt manifest selects the published Beta 4 diagnostic runtime;
-its host-cache ABI validation is not established, so it remains marked
-diagnostic. Additional source changes require a rebuilt runtime and independent
-validation. Simulator, signing and App Store submission have separate
-requirements and are not established by an unsigned build.
+The current installer release is **0.2.0 Beta 4.7**. The build results above
+are tied to the separately published Beta 4 runtime archive and maintainer-host
+configuration, not automatically to every runtime/source revision or a clean
+Mac. Simulator support, signing the built apps, App Store validation/upload,
+and compatibility with other host cache UUIDs (including plain x86_64-only
+pre-AVX2 caches) are not established by these unsigned builds. The source
+snapshot has moved forward since the tested runtime was built; rebuild and
+acceptance testing are required before claiming that newer source as a tested
+runtime.
 
 - [Status and historical results](docs/STATUS.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)

@@ -1,5 +1,27 @@
 # Project status
 
+## Current published status — 2026-12-26
+
+Installer **0.2.0 Beta 4.7** is published as the GitHub Latest release. The
+maintainer reports that this installer completed Xcode installation on the
+Intel Tahoe host. The matching published Beta 4 build-tested Hao runtime has
+recorded unsigned Release build passes for **BigTIFFViewer (macOS), PyManager
+(iOS device SDK), and ChemSplash (iOS device SDK)** with Xcode 27.2, the local
+Xcode 26.5 asset-tool fallback, and a CoreDevice client overlay. See
+[the runtime evidence](BETA4-BUILD-TESTED-RUNTIME.md).
+
+Earlier Beta 3-runtime results include GeoDataConverter (macOS),
+BigTIFFViewer (macOS/iOS device), ChemSplash (macOS/iOS device), NTFSWriter,
+MapsDownloader, OceanMapDownloader, StarMapDownloader, VRAMDisk, and Ballistics.
+Those historical passes are not evidence for the Beta 4 runtime. The current
+Xcode 27 Simulator service remains unavailable; signing/upload of these app
+builds, other host cache UUIDs, and plain x86_64-only/pre-AVX2 hosts remain
+unverified. The repository's latest Hao source is newer than the tested Beta 4
+binary and must be rebuilt and independently validated before replacing it.
+
+The dated candidate notes below are retained as history and are superseded
+where they conflict with this current-status section.
+
 ## Source refresh — 2026-12-26
 
 Public upstream HEADs were checked and recorded in [the snapshot](upstream-snapshot.json). The Hao integration patch was regenerated and apply-checked. Source changes include embedding progress, MCP error logging and private staging for self-contained tools. The latest local installation failed at self-contained actool because the Xcode output directory was owned by the login user while embedding ran as root. The staging change is source-only and has not been validated in a complete privileged install. No new release or runtime binary is implied. Historical results follow.

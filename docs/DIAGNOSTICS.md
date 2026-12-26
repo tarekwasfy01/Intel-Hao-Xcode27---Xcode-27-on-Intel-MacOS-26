@@ -1,5 +1,17 @@
 # Diagnostic runbook
 
+## Current known-good project build evidence
+
+The published Beta 4 Hao runtime completed unsigned Release builds for
+BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS device
+SDK) on Intel macOS 26.7.4 / Xcode 27.2. These real-project builds used the
+Xcode 26.5 asset-tool fallback and a local CoreDevice client overlay. Xcode 27
+Simulator service operation remains unavailable, and the runtime cache-table
+validation is still marked `unverified-cache-mismatch`. Start from the exact
+hashes and boundaries in [BETA4-BUILD-TESTED-RUNTIME.md](BETA4-BUILD-TESTED-RUNTIME.md);
+do not infer that a newer source checkout, another host cache, or every Xcode
+tool has the same result.
+
 ## Beta 3 verification
 
 Compare the installed runtime's SHA-256 and host cache UUID against

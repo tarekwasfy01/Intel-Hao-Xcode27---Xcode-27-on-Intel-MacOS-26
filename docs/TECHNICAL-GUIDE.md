@@ -1,5 +1,19 @@
 # Technical guide
 
+## Current verified build scope
+
+The published Beta 4 runtime has recorded unsigned Release builds for
+BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS device
+SDK) on the maintainer's Intel macOS 26.7.4 / Xcode 27.2 setup. Those builds
+used the Xcode 26.5 asset-tool fallback and a local CoreDevice client overlay.
+Installer Beta 4.7 is the current GitHub Latest release. Xcode 27 Simulator
+service operation is still unavailable, app signing/upload and compatibility
+with other cache UUIDs remain unverified, and the published runtime's ABI-table
+status remains `unverified-cache-mismatch`. The current repository source is
+newer than that runtime and is not yet a reproducible binary build. For exact
+hashes and evidence, see [BETA4-BUILD-TESTED-RUNTIME.md](BETA4-BUILD-TESTED-RUNTIME.md).
+The historical sections below retain their original dates and candidate scope.
+
 This document is the authoritative engineering reference for Intel-Hao-Xcode27.
 It describes the current prototype, exact build pins, installer behavior,
 Hao changes, known failures, release boundaries, and how to reproduce the work.
