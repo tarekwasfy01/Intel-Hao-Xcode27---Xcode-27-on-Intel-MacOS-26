@@ -1,8 +1,7 @@
-# Beta 4 runtime and installer Beta 4.7
+# Beta 4 runtime and installer Beta 4.8
 
-Installer **0.2.0 Beta 4.7** is the current GitHub Latest release. Its
-installation completed on the maintainer's Intel Tahoe host, according to the
-maintainer. The tested runtime is published separately as the
+Installer **0.2.0 Beta 4.8** is the current GitHub Latest release. The tested
+runtime is published separately as the
 [Hao Beta 4 build-tested runtime](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/tag/hao-v0.2.0-beta4-build-tested).
 
 ## Successful real-project builds

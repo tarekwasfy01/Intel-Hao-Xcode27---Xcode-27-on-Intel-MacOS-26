@@ -110,6 +110,7 @@ payload_scripts=(
     fetch-guest-cache.sh
     fetch-prebuilt-hao.sh
     fetch-xcodes-cli.sh
+    select-xcodes-architecture.py
     find-xcode.sh
     install.sh
     install-runtime-update.sh

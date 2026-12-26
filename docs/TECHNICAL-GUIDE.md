@@ -6,7 +6,16 @@ The published Beta 4 runtime has recorded unsigned Release builds for
 BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS device
 SDK) on the maintainer's Intel macOS 26.7.4 / Xcode 27.2 setup. Those builds
 used the Xcode 26.5 asset-tool fallback and a local CoreDevice client overlay.
-Installer Beta 4.7 is the current GitHub Latest release. Xcode 27 Simulator
+Installer Beta 4.8 is the current GitHub Latest release. It fixes selection of
+the Universal Xcode 26.5 fallback: Apple's release list contains duplicate
+ARM-only and Universal entries for the same version, and xcodes can otherwise
+choose the ARM-only first entry on Intel. The installer refreshes the release
+list, filters the requested release to its x86_64-capable entry, and moves an
+earlier non-native fallback aside. The Universal app was extracted locally;
+`actool`, `ibtool`, `ibtoold`, and `clang-stat-cache` each report `x86_64 arm64`.
+The Beta 4.8 app and package are Developer ID signed and notarized. The Xcode
+26.5 fallback is the asset-tool/host-tools route; Xcode 27.2 remains the
+selected SDK and compiler for the recorded builds. Xcode 27 Simulator
 service operation is still unavailable, app signing/upload and compatibility
 with other cache UUIDs remain unverified, and the published runtime's ABI-table
 status remains `unverified-cache-mismatch`. The current repository source is

@@ -55,15 +55,22 @@ See [installation flow](docs/INSTALLER-FLOW.md) and
 
 ## Current scope
 
-The current installer release is **0.2.0 Beta 4.7**. The build results above
-are tied to the separately published Beta 4 runtime archive and maintainer-host
-configuration, not automatically to every runtime/source revision or a clean
-Mac. Simulator support, signing the built apps, App Store validation/upload,
-and compatibility with other host cache UUIDs (including plain x86_64-only
-pre-AVX2 caches) are not established by these unsigned builds. The source
-snapshot has moved forward since the tested runtime was built; rebuild and
-acceptance testing are required before claiming that newer source as a tested
-runtime.
+The current installer release is **0.2.0 Beta 4.8**. It fixes Xcode 26 asset
+fallback selection on Intel: the installer now chooses Apple's Universal XIP
+instead of the ARM-only duplicate and accepts the fallback only after
+`actool`, `ibtool`, `ibtoold`, and `clang-stat-cache` pass the x86_64 check.
+The Universal fallback was downloaded and validated on the maintainer's Intel
+Tahoe host. Beta 4.8 is Developer ID signed and Apple notarized. Its Hao
+runtime is the separately published Beta 4 build-tested archive; the runtime
+manifest still marks host-cache compatibility as unverified. The project
+build results above belong to that runtime and the maintainer-host setup, not
+to every runtime/source revision or a clean Mac. Simulator support, signing
+the built apps, App Store validation/upload, and compatibility with other
+host cache UUIDs (including plain x86_64-only pre-AVX2 caches) remain
+unestablished.
+
+See [Beta 4.8 release notes](docs/BETA4.8-RELEASE-NOTES.md) for the exact
+installer change and validation scope.
 
 - [Status and historical results](docs/STATUS.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)

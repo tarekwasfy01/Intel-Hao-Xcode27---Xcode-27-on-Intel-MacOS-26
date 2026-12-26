@@ -31,6 +31,42 @@ else
     xcodes_command=$("$root/scripts/fetch-xcodes-cli.sh" "$support/toolchain")
 fi
 
+# xcodes 2.2.1 can resolve duplicate Xcode entries to the first one in its
+# release cache. Apple currently puts the Apple-Silicon XIP before the
+# Universal XIP for the same build. Refresh the list, then retain only the
+# x86_64-capable entry for this requested release before asking xcodes to
+# download it. This is the same cache-order workaround documented upstream in
+# XcodesOrg/xcodes#456, made automatic and limited to the requested version.
+xcodes_cache="$HOME/Library/Application Support/com.robotsandpencils.xcodes/available-xcodes.json"
+echo "[Xcode 26 tools] Refreshing the xcodes release list and selecting the Universal Intel-capable XIP." >&2
+if ! "$xcodes_command" list --architecture universal --no-color >/dev/null 2>&1; then
+    echo "[Xcode 26 tools] Release-list refresh failed; checking the existing xcodes cache." >&2
+fi
+installer_python "$root/scripts/select-xcodes-architecture.py" "$xcodes_cache" "$version" >&2
+
+# If an earlier run expanded the wrong duplicate (Apple-Silicon-only) XIP,
+# move that exact version and its XIP out of the active cache. Keep them for
+# diagnosis, but do not let the next resume silently reuse the same bad build.
+cache_stamp=$(/bin/date -u +%Y%m%dT%H%M%SZ)
+quarantine="$cache_dir/arm64-only-$cache_stamp"
+for app in "$cache_dir"/Xcode-26*.app "$cache_dir"/Xcode.app; do
+    [[ -f "$app/Contents/Info.plist" ]] || continue
+    app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)
+    [[ "$app_version" == "$version"* ]] || continue
+    if ! /usr/bin/lipo "$app/Contents/Developer/usr/bin/ibtoold" -verify_arch x86_64 >/dev/null 2>&1; then
+        mkdir -p "$quarantine"
+        mv "$app" "$quarantine/$(basename "$app")"
+        echo "[Xcode 26 tools] Moved the cached ARM-only Xcode $version app aside: $quarantine" >&2
+        for stale in "$archive_dir"/Xcode-"$version"*.xip; do
+            [[ -f "$stale" ]] || continue
+            mv "$stale" "$quarantine/$(basename "$stale").arm64-only"
+            echo "[Xcode 26 tools] Moved the matching ARM-only archive aside: $quarantine/$(basename "$stale").arm64-only" >&2
+        done
+        rm -f "$archive_dir/install-input-$version.xip"
+        break
+    fi
+done
+
 archive=""
 for candidate in "$archive_dir"/Xcode-"$version"*.xip "$HOME/Downloads"/Xcode-"$version"*.xip; do
     [[ -f "$candidate" ]] || continue

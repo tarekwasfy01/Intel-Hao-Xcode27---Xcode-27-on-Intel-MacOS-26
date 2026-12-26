@@ -39,7 +39,14 @@ Apple Developer Downloads through the bundled `xcodes` helper, keeps the XIP
 under `~/Library/Application Support/Intel-Hao-Xcode27/xcode-downloads`, and
 expands Xcode into the user-local `xcode26-installations` cache. It does not
 replace `/Applications/Xcode.app` or require administrator access. The next
-run reuses the extracted app and cached XIP. Set
+run reuses the extracted app and cached XIP only after the required tools have
+an x86_64 slice. On Intel, the installer refreshes the xcodes release list and
+filters the requested release to its Universal entry before download. This
+works around [Xcodes issue #456](https://github.com/XcodesOrg/xcodes/issues/456),
+where duplicate Apple Silicon and Universal entries can cause `xcodes install`
+to choose the first, ARM-only XIP on an Intel Mac. An earlier ARM-only app and
+archive are retained under an `arm64-only-*` cache folder for diagnosis and
+are never accepted as the Intel fallback. Set
 `INTEL_HAO_XCODE26_DOWNLOAD=NO` to disable the download fallback.
 Before extraction it checks for roughly three times the XIP size in free space;
 if that reserve is unavailable, it leaves the completed XIP cached for resume.

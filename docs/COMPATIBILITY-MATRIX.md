@@ -6,8 +6,11 @@ The published Beta 4 build-tested runtime completed unsigned Release builds of
 BigTIFFViewer for macOS and PyManager and ChemSplash for the iOS device SDK on
 the maintainer Intel Tahoe host. The builds used Xcode 27.2's SDK/compiler,
 the Xcode 26.5 asset-tool fallback, and a local CoreDevice client overlay.
-Installer Beta 4.7 is the current GitHub Latest release; its installation was
-reported successful on the maintainer host. These results do not establish
+Installer Beta 4.8 is the current GitHub Latest release. Its Xcode 26.5
+Universal fallback was downloaded and validated locally on the maintainer
+Intel Tahoe host; Beta 4.8 is Developer ID signed and Apple notarized. The
+Beta 4.7 second-Mac installation report predates this installer update. These
+results do not establish
 Simulator support, app signing/upload, or compatibility with other cache UUIDs.
 See [the exact runtime report](BETA4-BUILD-TESTED-RUNTIME.md).
 
@@ -17,7 +20,7 @@ window is not a build result.
 
 | Host / target | Evidence | Installer | Xcode GUI | macOS device build | iOS device build | Simulator |
 |---|---|---|---|---|---|---|
-| Maintainer Intel, macOS 26.7.4 / 25G424, x86_64h, Xcode 27.2 + published Beta 4 build-tested runtime | Exact archive/hash and project evidence in `docs/BETA4-BUILD-TESTED-RUNTIME.md` | Beta 4.7 installation reported PASS on maintainer host | Xcode 27.2 used for the builds | PASS: BigTIFFViewer Release, using Xcode 26.5 asset fallback + CoreDevice overlay | PASS: PyManager and ChemSplash Release device-SDK builds, using Xcode 26.5 asset fallback + CoreDevice overlay | Xcode 27 Simulator unavailable; native Xcode 26.5 host smoke is separate |
+| Maintainer Intel, macOS 26.7.4 / 25G424, x86_64h, Xcode 27.2 + published Beta 4 build-tested runtime | Exact archive/hash and project evidence in `docs/BETA4-BUILD-TESTED-RUNTIME.md` | Beta 4.8 notarized; Universal Xcode 26.5 fallback PASS locally; second-Mac Beta 4.8 install NOT YET TESTED | Xcode 27.2 used for prior Beta 4 project builds | PASS: BigTIFFViewer Release, using Xcode 26.5 asset fallback + CoreDevice overlay (prior candidate) | PASS: PyManager and ChemSplash Release device-SDK builds, using Xcode 26.5 asset fallback + CoreDevice overlay (prior candidate) | Xcode 27 Simulator unavailable; native Xcode 26.5 host smoke is separate |
 | Maintainer Intel, macOS 26.7.4 / 25G424, earlier Beta 3 runtime | Historical results retained in `docs/STATUS.md` | Historical PASS | Historical PASS | Historical PASS for named projects | Historical PASS for named projects | NOT RUN / unavailable |
 | Ivy Bridge, x86_64-only, no AVX2, 25G424 | Public #1 report; local cache-path source and signature fixtures | Beta2 embed reported PASS | Manual workaround reportedly reached Welcome | FAIL / helper execution reported AMFI-killed | NOT RUN | FAIL / helpers reported AMFI-killed |
 | Intel i9 x86_64h, 26.7.4 / 25G429 | Public #4 read-only static report | Original Beta2 stopped early; new source no longer rejects build string alone | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
