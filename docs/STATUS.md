@@ -18,6 +18,17 @@ does not validate the Hao runtime ABI tables; the published runtime manifest
 still marks host-cache compatibility as unverified. See
 [Beta 4.8 release notes](BETA4.8-RELEASE-NOTES.md).
 
+## Next installer candidate — Beta 4.9
+
+The local Beta 4.9 candidate adds the missing Xcode 26.5 CoreSimulator
+device-type profiles to the installer flow when its native asset fallback is
+available. Its local app and unsigned PKG build successfully, and the required
+profile-install helper is bundled. The current PyManager iOS build still
+fails during Xcode 26 `actool` asset thinning before profiles are applied; a
+post-install build is the required confirmation. The app and PKG are Developer ID signed and Apple notarized. The candidate
+has not been published. See
+[Beta 4.9 release-candidate notes](BETA4.9-RELEASE-CANDIDATE.md).
+
 Earlier Beta 3-runtime results include GeoDataConverter (macOS),
 BigTIFFViewer (macOS/iOS device), ChemSplash (macOS/iOS device), NTFSWriter,
 MapsDownloader, OceanMapDownloader, StarMapDownloader, VRAMDisk, and Ballistics.

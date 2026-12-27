@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -lt 7 || $# -gt 9 ]]; then
-    echo "Usage: $0 Xcode.app prebuilt-Hao launcher.app destination.app support-directory home-directory trust-unavailable [diagnostic-log] [license-consent]" >&2
+if [[ $# -lt 7 || $# -gt 10 ]]; then
+    echo "Usage: $0 Xcode.app prebuilt-Hao launcher.app destination.app support-directory home-directory trust-unavailable [diagnostic-log] [license-consent] [Xcode26-Developer-dir]" >&2
     exit 64
 fi
 
@@ -15,6 +15,7 @@ user_home=$6
 trust_unavailable=${7:-NO}
 diagnostic_log=${8:-}
 license_consent=${9:-NO}
+xcode26_developer=${10:-}
 payload="$(cd "$(dirname "$0")/.." && pwd)"
 
 export HOME="$user_home"
@@ -141,6 +142,19 @@ fi
 # a prerequisite for installing Xcode or producing macOS/iOS device builds.
 /bin/bash "$payload/scripts/run-optional-simulator-profile-repair.sh" \
     "$payload/scripts/repair-xcode27-simulator-profile-compat.py"
+
+# Xcode 26's Intel asset tools also need their device-type database. Xcode 27
+# replaced those entries with a newer profile schema, which makes the native
+# Xcode 26 actool report that no built-in iPhone/iPad type exists even though
+# the tool and SDK are present. Restore the matching profile set from the
+# already-prepared user-local Xcode 26 bundle, retaining a dated backup.
+if [[ -n "$xcode26_developer" && -x "$xcode26_developer/usr/bin/actool" ]]; then
+    xcode26_app=$(cd "$xcode26_developer/../.." && pwd)
+    echo "[privileged] Installing Xcode 26 asset-tool device profiles from $xcode26_app."
+    /bin/bash "$payload/scripts/install-xcode26-simulator-device-profiles.sh" "$xcode26_app"
+else
+    echo "[privileged] No Xcode 26 profile source was prepared; Hao-only asset builds remain available." >&2
+fi
 
 /bin/mkdir -p "$support/disabled-platforms"
 /bin/bash "$payload/scripts/disable-unsupported-platforms.sh" \

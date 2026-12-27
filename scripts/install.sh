@@ -310,14 +310,14 @@ fi
 # can be staged before the one privileged transaction that embeds Hao and
 # installs the launcher.
 current_phase=launcher-build
+native_xcode26_developer=""
 if [[ "${INTEL_HAO_ASSET_BACKEND:-auto}" != hao && "${INTEL_HAO_PREPARE_XCODE26:-YES}" == YES ]]; then
-    if /bin/bash "$root/scripts/find-native-xcode26.sh" >/dev/null 2>&1; then
-        echo "[Hao assets] Reusing the local Intel-capable Xcode 26 toolchain."
+    echo "[Hao assets] Preparing and checking the local Xcode 26 native asset-tool framework overlay."
+    if native_xcode26_developer=$(/bin/bash "$root/scripts/ensure-native-xcode26-tools.sh"); then
+        echo "[Hao assets] Xcode 26 compatibility profiles can be installed from: $native_xcode26_developer"
     else
-        echo "[Hao assets] Preparing the optional Xcode 26 toolchain from Apple."
-        if ! /bin/bash "$root/scripts/ensure-native-xcode26-tools.sh" >/dev/null; then
-            echo "[Hao assets] Xcode 26 fallback unavailable; Hao remains available. Use Prepare Xcode 26 asset-tool fallback to retry." >&2
-        fi
+        native_xcode26_developer=""
+        echo "[Hao assets] Xcode 26 fallback unavailable; Hao remains available. Use Prepare Xcode 26 asset-tool fallback to retry." >&2
     fi
 fi
 framework_overlay=""
@@ -343,7 +343,8 @@ privileged_log="$work/privileged-install.log"
 echo "[privileged] Diagnostic log: $privileged_log"
 if ! sudo /bin/bash "$root/scripts/install-root-phase.sh" \
     "$xcode" "$prebuilt" "$launcher" "$dest" "$work" "$home" \
-    "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" "$privileged_log" "$xcode_license_consent"; then
+    "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" "$privileged_log" "$xcode_license_consent" \
+    "$native_xcode26_developer"; then
     echo "[privileged] Xcode or launcher deployment failed. Captured administrator-phase output follows:" >&2
     if [[ -r "$privileged_log" ]]; then
         /usr/bin/tail -n 100 "$privileged_log" >&2

@@ -9,8 +9,10 @@ embedded before the GUI route is available.
 
 The default `INTEL_HAO_ASSET_BACKEND=auto` discovers an unembedded Xcode 26
 under /Applications, including /Applications/Xcode.app. When found, the CLI
-wrapper uses its actool for asset discovery and compilation and its ibtool
-for Interface Builder. Hao also handles intercepted launches of actool,
+wrapper uses its actool for asset discovery and compilation. Interface Builder
+version probes use the local native Xcode 26 ibtool; storyboard compilation
+defaults to the Xcode 27 translated ibtool so it retains the Xcode 27 platform
+context. Hao also handles intercepted launches of actool,
 ibtool and ibtoold from Xcode's Developer/usr/bin directory. It also routes
 Xcode 27 clang-stat-cache to the matching Xcode 26 toolchain executable. Set
 `INTEL_HAO_XCODE26_APP` to an alternate app path. The current runtime reads
@@ -19,11 +21,52 @@ Set `INTEL_HAO_ASSET_BACKEND=hao` to keep the Hao route or `xcode26` to
 require a local installation. `INTEL_HAO_NATIVE_ASSET_COMPILE=NO` disables
 native asset compilation while retaining native tag discovery.
 
-The native tools run inside a complete Xcode 26 bundle with their matching
-frameworks, platform registry and resources. The wrapper and Hao clear
-inherited DYLD overrides and set DEVELOPER_DIR for the native invocation. An
-immediate spawn failure falls back to the Hao route. Independent launchd and
-XPC requests are not routed.
+Native Xcode 26 asset tools need their matching private system frameworks.
+The wrapper extracts these from that Xcode bundle's XcodeSystemResources.pkg
+into a user-local cache and uses DYLD_FRAMEWORK_PATH for the native process.
+It does not replace system frameworks. It also clears inherited DYLD overrides
+and sets DEVELOPER_DIR for the native invocation. Independent launchd and XPC
+requests are not routed.
+
+They also need the Xcode 26 device-type profile database. Xcode 27 can replace
+the profiles under `/Library/Developer/CoreSimulator/Profiles/DeviceTypes`
+with a newer schema while leaving the old profile bundle names in place. In
+that state, Xcode 26 `actool` starts successfully but fails compiling a normal
+iPhone asset catalog with `Failed to find device type` / `No built-in simulator
+device type found`. The tool binary and SDK are not the missing pieces. The
+installer now passes the prepared Xcode 26 Developer directory into its
+privileged deployment step and installs the matching Xcode 26 profiles, saving
+the prior profile directories in a dated backup. If Xcode or simulator
+services are active, the profile installer stops and the overall install can
+be resumed after those processes are closed.
+
+This system profile step is distinct from the user-local private-framework
+overlay: the frameworks stay in the user's support cache, while CoreSimulator
+looks for device profiles in its fixed system profile directory. The profile
+change enables the local Xcode 26 `actool` route; it does not make the Xcode 27
+Simulator service compatible or enable iOS 27 simulator runtimes.
+
+## Profile fallback diagnosis — 2026-12-27
+
+On the current host, the extracted Xcode 26.5 `CoreSimulator`, `CoreDevice`,
+`DVTDownloads`, `ROCKit`, and nested helper frameworks all contain x86_64
+slices. Both native Xcode 26 asset-tool version queries succeed when launched
+with the user-local framework overlay. A PyManager iOS 27.2 device build then
+compiled its storyboard, C/C++ sources, and linked the app, but Xcode 26
+`actool` failed while thinning the catalog because it could not find a built-in
+iPhone device type. All 124 Xcode 26.5 device-profile bundle names are present
+on the host, but their contents differ from the Xcode 26 donor profiles. This
+matches the earlier successful build state, which had the Xcode 26 profile set
+installed system-wide.
+
+The installer now carries that profile installer and supplies it with the
+resolved Xcode 26 Developer directory during the privileged deployment phase.
+It backs up the replaced profile bundles and aborts that install phase with a
+clear retryable message if Xcode or simulator services are still active. The
+updated installer app was built and its bundle contains the profile installer,
+private-framework overlay helper, and pinned actool metadata. A post-install
+full iOS build with the restored profiles has not yet been run; this is the
+specific remaining verification step before calling the asset fix confirmed.
 
 ## Existing install and user-local download cache
 

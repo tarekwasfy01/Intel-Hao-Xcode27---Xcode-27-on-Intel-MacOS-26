@@ -2,19 +2,31 @@
 set -euo pipefail
 
 developer_dir=${INTEL_HAO_NATIVE_IB_DEVELOPER_DIR:?Missing native Interface Builder Developer directory}
-if [[ "${1:-}" == --version || "${INTEL_HAO_IB_PREFER_TRANSLATED:-NO}" != YES ]]; then
-    unset DYLD_INSERT_LIBRARIES DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
-    export DEVELOPER_DIR="$developer_dir"
-    echo "[Hao asset routing] Using local Xcode 26 ibtool." >&2
-    exec /usr/bin/arch -x86_64 "$developer_dir/usr/bin/ibtool" "$@"
+if [[ "${1:-}" == --version || "${INTEL_HAO_IB_PREFER_TRANSLATED:-YES}" != YES ]]; then
+    exec "$(dirname "$0")/run-native-xcode26-tool.sh" "$developer_dir" ibtool "$@"
 fi
 if [[ "${INTEL_HAO_NULLMOTH_EXECUTABLES:-NO}" == YES && -n "${INTEL_HAO_TRANSLATED_IBTOOL:-}" ]]; then
     exec /bin/bash "$(dirname "$0")/run-nullmoth-tool.sh" "$INTEL_HAO_TRANSLATED_IBTOOL" "$@"
 fi
 if [[ -n "${INTEL_HAO_TRANSLATED_IBTOOL:-}" && -n "${INTEL_HAO_TRANSLATED_IB_RUNTIME:-}" ]]; then
-    export DYLD_INSERT_LIBRARIES="$INTEL_HAO_TRANSLATED_IB_RUNTIME"
-    export DEVELOPER_DIR="${INTEL_HAO_TRANSLATED_IBTOOL%/usr/bin/ibtool}"
-    exec /usr/bin/arch -x86_64 "$INTEL_HAO_TRANSLATED_IBTOOL" "$@"
+    # The translated Xcode 27 helper must resolve its own guest frameworks.
+    # Xcode 26's native framework overlay is used only by native tools and
+    # must not leak into Hao's translated child process.
+    unset DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+    translated_developer_dir="${INTEL_HAO_TRANSLATED_IBTOOL%/usr/bin/ibtool}"
+    env_args=(
+        "HOME=${HOME:-/tmp}"
+        "TMPDIR=${TMPDIR:-/tmp}"
+        "PATH=${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+        "LANG=${LANG:-en_US.UTF-8}"
+        "DEVELOPER_DIR=$translated_developer_dir"
+        "DYLD_INSERT_LIBRARIES=$INTEL_HAO_TRANSLATED_IB_RUNTIME"
+        "INTEL_HAO_JSC_USE_JIT=${INTEL_HAO_JSC_USE_JIT:-0}"
+    )
+    for name in HAO_GUEST_ROOT HAO_GUEST_FRAMEWORK_ROOT HAO_GUEST_LIBCXX_PATH; do
+        if [[ -n "${!name:-}" ]]; then env_args+=("$name=${!name}"); fi
+    done
+    exec /usr/bin/env -i "${env_args[@]}" /usr/bin/arch -x86_64 "$INTEL_HAO_TRANSLATED_IBTOOL" "$@"
 fi
 unset DYLD_INSERT_LIBRARIES DYLD_VERSIONED_FRAMEWORK_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
 export DEVELOPER_DIR="$developer_dir"

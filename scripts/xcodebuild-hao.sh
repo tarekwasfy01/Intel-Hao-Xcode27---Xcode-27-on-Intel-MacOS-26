@@ -128,7 +128,7 @@ create_tool_wrapper() {
             key=${setting%%=*}
             value=${setting#*=}
             case "$key" in
-                HAO_NATIVE_XCODE_DEVELOPER_DIR|HAO_NATIVE_ASSET_DEVELOPER_DIR|INTEL_HAO_ACTOOL|INTEL_HAO_ASSET_VERSION_CACHE|HAO_GUEST_ROOT|INTEL_HAO_JSC_USE_JIT|INTEL_HAO_NATIVE_IB_DEVELOPER_DIR|INTEL_HAO_TRANSLATED_IBTOOL|INTEL_HAO_TRANSLATED_IB_RUNTIME|INTEL_HAO_NATIVE_ACTOOL|INTEL_HAO_NATIVE_ASSET_COMPILE|INTEL_HAO_IB_PREFER_TRANSLATED|INTEL_HAO_IB_CACHE|INTEL_HAO_NULLMOTH_EXECUTABLES) ;;
+                HAO_NATIVE_XCODE_DEVELOPER_DIR|HAO_NATIVE_ASSET_DEVELOPER_DIR|INTEL_HAO_ACTOOL|INTEL_HAO_ASSET_VERSION_CACHE|HAO_GUEST_ROOT|INTEL_HAO_JSC_USE_JIT|INTEL_HAO_NATIVE_IB_DEVELOPER_DIR|INTEL_HAO_TRANSLATED_IBTOOL|INTEL_HAO_TRANSLATED_IB_RUNTIME|INTEL_HAO_NATIVE_ACTOOL|INTEL_HAO_NATIVE_ASSET_COMPILE|INTEL_HAO_IB_PREFER_TRANSLATED|INTEL_HAO_IB_CACHE|INTEL_HAO_NULLMOTH_EXECUTABLES|INTEL_HAO_XCODE26_FRAMEWORK_PATH) ;;
                 *) return 64 ;;
             esac
             printf 'export %s=%q\n' "$key" "$value"
@@ -194,6 +194,11 @@ if [[ "$has_build_action" == YES ]]; then
     if [[ -x "${INTEL_HAO_NATIVE_IB_DEVELOPER_DIR:-/nonexistent}/usr/bin/actool" ]]; then
         native_actool="$INTEL_HAO_NATIVE_IB_DEVELOPER_DIR/usr/bin/actool"
     fi
+    native_framework_path="${INTEL_HAO_XCODE26_FRAMEWORK_PATH:-}"
+    if [[ -n "$native_dev" && -z "$native_framework_path" ]]; then
+        native_framework_path=$("$root/scripts/prepare-xcode26-private-framework-overlay.sh" "$native_dev")
+        export INTEL_HAO_XCODE26_FRAMEWORK_PATH="$native_framework_path"
+    fi
     asset_wrapper=$(create_tool_wrapper --tool actool \
         --setting "INTEL_HAO_NULLMOTH_EXECUTABLES=${INTEL_HAO_NULLMOTH_EXECUTABLES:-NO}" \
         --setting "INTEL_HAO_ACTOOL=$INTEL_HAO_ACTOOL" \
@@ -201,6 +206,7 @@ if [[ "$has_build_action" == YES ]]; then
         --setting "HAO_GUEST_ROOT=${HAO_GUEST_ROOT:-}" \
         --setting "INTEL_HAO_JSC_USE_JIT=$INTEL_HAO_JSC_USE_JIT" \
         --setting "INTEL_HAO_NATIVE_ACTOOL=$native_actool" \
+        --setting "INTEL_HAO_XCODE26_FRAMEWORK_PATH=$native_framework_path" \
         --setting "INTEL_HAO_NATIVE_ASSET_COMPILE=${INTEL_HAO_NATIVE_ASSET_COMPILE:-YES}")
     set -- "$@" "ASSETCATALOG_EXEC=$asset_wrapper" \
         "INTEL_HAO_ACTOOL=$INTEL_HAO_ACTOOL" \
@@ -225,7 +231,8 @@ if [[ "$has_build_action" == YES && -n "${INTEL_HAO_NATIVE_IB_DEVELOPER_DIR:-}" 
     ib_wrapper=$(create_tool_wrapper --tool ibtool \
         --setting "INTEL_HAO_NULLMOTH_EXECUTABLES=${INTEL_HAO_NULLMOTH_EXECUTABLES:-NO}" \
         --setting "INTEL_HAO_NATIVE_IB_DEVELOPER_DIR=$ib_developer_dir" \
-        --setting "INTEL_HAO_IB_PREFER_TRANSLATED=${INTEL_HAO_IB_PREFER_TRANSLATED:-NO}" \
+        --setting "INTEL_HAO_XCODE26_FRAMEWORK_PATH=$native_framework_path" \
+        --setting "INTEL_HAO_IB_PREFER_TRANSLATED=${INTEL_HAO_IB_PREFER_TRANSLATED:-YES}" \
         --setting "INTEL_HAO_IB_CACHE=${INTEL_HAO_ASSET_VERSION_CACHE:-$tool_wrappers}/ib-probe" \
         --setting "INTEL_HAO_TRANSLATED_IBTOOL=$INTEL_HAO_TRANSLATED_IBTOOL" \
         --setting "INTEL_HAO_TRANSLATED_IB_RUNTIME=$INTEL_HAO_TRANSLATED_IB_RUNTIME" \

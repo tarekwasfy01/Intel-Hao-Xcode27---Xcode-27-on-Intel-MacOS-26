@@ -121,6 +121,8 @@ payload_scripts=(
     find-native-xcode26.sh
     validate-xcode-target.sh
     ensure-native-xcode26-tools.sh
+    prepare-xcode26-private-framework-overlay.sh
+    run-native-xcode26-tool.sh
     prepare-coredevice-client-overlay.sh
     simctl-host.sh
     smoke-simulator-host.py
@@ -136,6 +138,7 @@ payload_scripts=(
     swift-host-environment.sh
     swiftpm-hao.sh
     repair-xcode27-simulator-profile-compat.py
+    install-xcode26-simulator-device-profiles.sh
     run-optional-simulator-profile-repair.sh
     launch-xcode.sh
     open-system-components-installer.sh
@@ -171,6 +174,8 @@ for script in "${payload_scripts[@]}"; do
     [[ -f "$root/scripts/$script" ]] || { echo "Missing installer payload script: $script" >&2; exit 69; }
     cp "$root/scripts/$script" "$resources/InstallerPayload/scripts/$script"
 done
+mkdir -p "$resources/InstallerPayload/scripts/metadata"
+cp "$root/scripts/metadata/actool-27.2-4de4397c.plist" "$resources/InstallerPayload/scripts/metadata/"
 # Keep the embed policy in the installer source instead of inheriting an
 # older hao-embed copy from a previously published runtime archive. The
 # embedder is Python and these modules are its complete local dependencies.

@@ -11,7 +11,19 @@ archive_dir=${INTEL_HAO_XCODE26_DOWNLOAD_DIR:-"$support/xcode-downloads"}
 download=${INTEL_HAO_XCODE26_DOWNLOAD:-YES}
 
 if developer=$(/bin/bash "$root/scripts/find-native-xcode26.sh" 2>/dev/null); then
-    echo "[Xcode 26 tools] Reusing Intel-capable tools from $developer" >&2
+    echo "[Xcode 26 tools] Checking the native asset tools and their matching private frameworks." >&2
+    if /bin/bash "$root/scripts/run-native-xcode26-tool.sh" "$developer" actool --version --output-format xml1 >/dev/null &&
+       /bin/bash "$root/scripts/run-native-xcode26-tool.sh" "$developer" ibtool --version --output-format xml1 >/dev/null; then
+        echo "[Xcode 26 tools] Reusing functional Intel-capable tools from $developer" >&2
+        printf '%s\n' "$developer"
+        exit 0
+    fi
+    echo "[Xcode 26 tools] Existing Intel tools need their Xcode 26 framework overlay; rebuilding it from the bundled Apple package." >&2
+    framework_path=$("$root/scripts/prepare-xcode26-private-framework-overlay.sh" "$developer")
+    export DEVELOPER_DIR="$developer" DYLD_FRAMEWORK_PATH="$framework_path"
+    /usr/bin/arch -x86_64 "$developer/usr/bin/actool" --version --output-format xml1 >/dev/null
+    /usr/bin/arch -x86_64 "$developer/usr/bin/ibtool" --version --output-format xml1 >/dev/null
+    echo "[Xcode 26 tools] Native asset tools and matching private frameworks are ready." >&2
     printf '%s\n' "$developer"
     exit 0
 fi
@@ -112,7 +124,9 @@ echo "[Xcode 26 tools] Expanding the Apple XIP into the user cache $cache_dir." 
 "$xcodes_command" install "$version" --path "$install_input" --directory "$cache_dir" --no-superuser >&2
 
 if developer=$(/bin/bash "$root/scripts/find-native-xcode26.sh"); then
-    echo "[Xcode 26 tools] Cached native toolchain is ready at $developer" >&2
+    /bin/bash "$root/scripts/run-native-xcode26-tool.sh" "$developer" actool --version --output-format xml1 >/dev/null
+    /bin/bash "$root/scripts/run-native-xcode26-tool.sh" "$developer" ibtool --version --output-format xml1 >/dev/null
+    echo "[Xcode 26 tools] Cached native toolchain and private framework overlay are ready at $developer" >&2
     printf '%s\n' "$developer"
     exit 0
 fi
