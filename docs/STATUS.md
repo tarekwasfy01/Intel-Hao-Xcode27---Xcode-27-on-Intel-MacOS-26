@@ -1,41 +1,22 @@
 # Project status
 
-## Current published status — 2026-12-26
+## Current published status
 
-Installer **0.2.0 Beta 4.8** is the current GitHub Latest release. It corrects
-Xcode 26 fallback selection: xcodes had chosen the ARM-only entry before the
-Universal XIP for the same release. The installer now selects the x86_64
-variant; the Universal Xcode 26.5 archive was downloaded and its four required
-tools passed local architecture checks. Beta 4.8 is Developer ID signed and
-Apple notarized. The matching published Beta 4 build-tested Hao runtime has
-recorded unsigned Release build passes for **BigTIFFViewer (macOS), PyManager
-(iOS device SDK), and ChemSplash (iOS device SDK)** with Xcode 27.2, the local
-Xcode 26.5 asset-tool fallback, and a CoreDevice client overlay. See
-[the runtime evidence](BETA4-BUILD-TESTED-RUNTIME.md).
+The signed and notarized installer **0.2.0-beta4.13** is the GitHub Latest
+release. On the maintainer's Intel macOS 26.7.4 host, Xcode 27.2 completed
+ChemSplash iOS Release/Debug and OceanMapDownloader macOS Release builds
+after installation. PyManager iOS timed out during storyboard compilation.
+See [post-install evidence](BETA4.13-POSTINSTALL-TESTS.md).
 
-The Beta 4.8 package has not yet been tested on the second Mac. Its notarization
-does not validate the Hao runtime ABI tables; the published runtime manifest
-still marks host-cache compatibility as unverified. See
-[Beta 4.8 release notes](BETA4.8-RELEASE-NOTES.md).
+The iOS build uses the iOS 27 SDK, matching the SDK minimum Apple lists for
+[April 2027 submissions](https://developer.apple.com/app-store/submitting/).
+These local builds were unsigned. Distribution signing, upload and Simulator
+boot remain outside the verified scope. The published runtime's host-cache
+compatibility is still marked unverified in its manifest.
 
-## Next installer candidate — Beta 4.10
+## Earlier installer and runtime results
 
-The notarized Beta 4.10 installer adds legacy screen fields after installing
-Xcode 26.5 device profiles. Beta 4.9 iOS builds failed at asset thinning;
-the macOS smoke build timed out. Post-install verification remains pending.
-See [Beta 4.10 notes](BETA4.10-RELEASE-NOTES.md).
-
-Earlier Beta 3-runtime results include GeoDataConverter (macOS),
-BigTIFFViewer (macOS/iOS device), ChemSplash (macOS/iOS device), NTFSWriter,
-MapsDownloader, OceanMapDownloader, StarMapDownloader, VRAMDisk, and Ballistics.
-Those historical passes are not evidence for the Beta 4 runtime. The current
-Xcode 27 Simulator service remains unavailable; signing/upload of these app
-builds, other host cache UUIDs, and plain x86_64-only/pre-AVX2 hosts remain
-unverified. The repository's latest Hao source is newer than the tested Beta 4
-binary and must be rebuilt and independently validated before replacing it.
-
-The dated candidate notes below are retained as history and are superseded
-where they conflict with this current-status section.
+The following dated entries describe previous versions and test conditions.
 
 ## Source refresh — 2026-12-26
 

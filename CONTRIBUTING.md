@@ -5,7 +5,7 @@
 Read `docs/STATUS.md`, `docs/TECHNICAL-GUIDE.md`, `docs/INSTALLER-FLOW.md`,
 `docs/LICENSING.md`, and the feature-specific notes. The installer edits an
 Xcode app bundle and can install privileged system components, so distinguish
-the repeatable product build from machine-specific experiments.
+the repeatable product build from machine-specific investigations.
 
 ## Branch and patch workflow
 

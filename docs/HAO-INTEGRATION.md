@@ -2,14 +2,16 @@
 
 ## Verified real-project builds
 
-The separately published Beta 4 runtime has completed unsigned Release builds
-of BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS
-device SDK) on Intel Tahoe with Xcode 27.2. The tested route used Xcode 26.5
-asset tools and a local CoreDevice client overlay. Older investigation notes
-below describe earlier runtimes and attempts; they do not supersede these
-focused results. Simulator service operation remains unavailable, and the
-runtime ABI-table cache status is still unverified. See
-[the exact runtime report](BETA4-BUILD-TESTED-RUNTIME.md).
+The current installer uses Xcode 27.2 with Hao translation. On the
+maintainer's Intel Tahoe host, ChemSplash iOS Release and OceanMapDownloader
+macOS Release completed after installation. The local builds were unsigned
+and used the trusted-source Swift plugin override. PyManager iOS exceeded
+the test limit during storyboard compilation. See
+[post-install evidence](BETA4.13-POSTINSTALL-TESTS.md).
+
+The Xcode 26.5 native asset fallback remains available. Simulator boot and
+distribution upload have not been verified. Earlier runtime evidence is
+recorded in the [runtime report](BETA4-BUILD-TESTED-RUNTIME.md).
 
 This page is a short entry point. The full source lineage, exact build pins,
 runtime model, Xcode embedding pass, project-specific runtime changes,

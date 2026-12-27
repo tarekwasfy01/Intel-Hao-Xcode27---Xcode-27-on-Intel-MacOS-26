@@ -30,14 +30,12 @@ The complete phase-by-phase implementation and recovery notes are in the
 7. Embed Hao into the universal Xcode launcher and all scanned ARM-only
    program images, preserving library validation. This modifies Xcode in
    place; the original Apple XIP is the recovery source.
-8. Before touching Xcode, check that CoreSimulator 1051.54 is present and
-   simulator services are idle. Then add the legacy screen fields that Tahoe
-   CoreSimulator expects to
-   each Xcode 27 simulator device profile. The installer uses the profile's
-   existing `capabilities.plist`, saves original `profile.plist` files in a
-   dated system backup, and records the change for rollback. This is profile
-   metadata compatibility only; it does not install a simulator runtime or
-   claim that Simulator boot works.
+8. Prepare matching Xcode 26.5 legacy device profiles when the local fallback
+   is available. The installer retains originals in dated backups and adds
+   legacy screen fields. This step requires idle simulator services.
+   System CoreSimulator replacement is opt-in through
+   `INTEL_HAO_INSTALL_NATIVE_ASSET_HOST=YES`. Profile preparation does not
+   install a simulator runtime or establish Simulator boot support.
 9. Preserve optional unsupported platforms outside the Xcode bundle, install
    the visible launcher, register it, hide the embedded Xcode app, and start
    it via launchd in the logged-in GUI session.

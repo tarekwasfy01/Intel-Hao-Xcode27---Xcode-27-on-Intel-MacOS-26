@@ -1,6 +1,6 @@
 # Rebuild and customize the installer
 
-This guide covers a fresh Intel macOS preview app, an optional local PKG, and
+This guide covers a fresh Intel macOS installer app, an optional local PKG, and
 the source paths to change when preparing a custom build for a specific,
 reproducible problem. It does not claim that rebuilding alone fixes Xcode
 Settings, project builds, or Simulator. The current acceptance limits are in
