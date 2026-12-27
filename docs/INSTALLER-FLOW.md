@@ -41,7 +41,7 @@ The complete phase-by-phase implementation and recovery notes are in the
 9. Preserve optional unsupported platforms outside the Xcode bundle, install
    the visible launcher, register it, hide the embedded Xcode app, and start
    it via launchd in the logged-in GUI session.
-10. Leave Xcode System Components to Xcode's UI. The alpha does not install
+10. Leave Xcode System Components to Xcode's UI. The installer does not install
     simulator runtimes or additional developer tools.
 11. Start the resumable usage-aware Hao AOT cache worker after GUI launch. It
    polls Hao JIT-use records every 30 seconds while Xcode is running, queues

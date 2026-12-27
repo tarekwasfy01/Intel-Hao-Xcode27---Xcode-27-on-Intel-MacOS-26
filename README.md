@@ -1,33 +1,32 @@
-# Intel-Hao-Xcode27
+# Xcode 27 on Intel macOS
 
-Run Xcode 27 on Intel macOS with the Hao runtime. The project has moved beyond
-a GUI-only demonstration: the published Beta 4 runtime has completed real
-macOS and iOS device Release builds on the maintainer's Intel Tahoe host.
-Compatibility still depends on the host cache, Xcode image and runtime payload;
-see the exact scope and limitations below.
+**Build iOS 27 and macOS apps with Xcode 27.2 on an Intel Mac.**
 
-## Verified builds
+Intel-Hao-Xcode27 brings the Xcode 27 SDK and compiler to Intel macOS through
+Hao runtime translation. The signed, notarized installer prepares Xcode,
+the launcher and the local tool integrations. Keep your Intel Mac in your
+app development workflow.
 
-Using the published **Hao Beta 4 build-tested runtime** with Xcode 27.2
-(27B52) on Intel macOS 26.7.4 (25G424), unsigned Release builds completed for:
+## Ready for the April 2027 SDK requirement
 
-- **BigTIFFViewer — macOS**
-- **PyManager — iOS device SDK**
-- **ChemSplash — iOS device SDK**
+Apple says iOS and iPadOS submissions to App Store Connect must use the
+iOS & iPadOS 27 SDK or later starting April 2027, with a deployment target
+of iOS 15 or later. [Apple's submission requirements](https://developer.apple.com/app-store/submitting/)
+explain the policy. This project provides a path to building with that SDK
+on Intel. App Store acceptance still depends on Apple's validation and review.
 
-These builds used the project's Xcode 26.5 asset-tool fallback and a local
-CoreDevice client overlay alongside the Xcode 27 SDK/compiler. This is concrete
-evidence that an Intel Mac can build real apps with the newer toolchain; it is
-not a claim that every Xcode tool works or every project is compatible. The
-Xcode 27 Simulator service remains unavailable on this host. See the
-[runtime build evidence](docs/BETA4-BUILD-TESTED-RUNTIME.md) and
-[compatibility matrix](docs/COMPATIBILITY-MATRIX.md) for the full details.
+## Verified on Intel Tahoe
 
-Earlier Beta 3 runtime tests also recorded successful builds for
-GeoDataConverter (macOS), BigTIFFViewer (macOS and iOS device), ChemSplash
-(macOS and iOS device), NTFSWriter, MapsDownloader, OceanMapDownloader,
-StarMapDownloader, VRAMDisk and Ballistics. These are historical results from
-a different runtime and test run; they are not Beta 4 validation.
+With Xcode 27.2 on Intel macOS 26.7.4 (25G424), post-install tests completed:
+
+- **ChemSplash — iOS 27 Release and Debug**, including asset catalogs
+- **OceanMapDownloader — macOS Release**
+
+These were unsigned local builds using the trusted-source Swift plugin
+workaround. PyManager iOS reached storyboard compilation but exceeded the
+360-second test limit. Simulator boot, distribution signing and App Store
+upload have not been verified. See the [post-install evidence](docs/BETA4.13-POSTINSTALL-TESTS.md)
+and [compatibility matrix](docs/COMPATIBILITY-MATRIX.md) for scope and details.
 
 ## Install
 
@@ -43,7 +42,7 @@ brew install --cask tarekwasfy01/intel-hao-xcode27/intel-hao-xcode27
 See [Homebrew cask details](docs/HOMEBREW.md). Each new latest release must
 include the fixed `Intel-Hao-Xcode27-Installer-latest-DeveloperID.pkg` alias.
 
-1. Obtain the installer from the project's GitHub Releases page. https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases
+1. Obtain the installer from [GitHub Releases](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases).
 2. Open the installer and choose **Install & Resume**. Review Apple's Xcode
    agreement and approve macOS administrator authorization when requested.
 3. Launch **Xcode 27 via Hao** from Applications.
@@ -53,32 +52,19 @@ original XIP and backups for recovery. Installation modifies the Xcode bundle.
 See [installation flow](docs/INSTALLER-FLOW.md) and
 [diagnostics](docs/DIAGNOSTICS.md) before troubleshooting.
 
-## Beta 4.13
+## Current release
 
-Post-install tests passed for ChemSplash iOS Release and OceanMapDownloader
-macOS Release. PyManager iOS exceeded the 360-second limit during
-storyboard compilation. See [post-install results](docs/BETA4.13-POSTINSTALL-TESTS.md).
-
-The Beta 4.13 installer defaults to the Hao-translated Xcode 27 asset tools
-for CLI builds. The Xcode 26.5 native fallback remains available through
+The latest installer is [version 0.2.0-beta4.13](https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases/latest).
+It uses Hao's Xcode 27 asset tools by default for CLI builds. The local
+Xcode 26.5 asset fallback remains available through
 `INTEL_HAO_ASSET_BACKEND=xcode26`. System-wide CoreSimulator framework
-replacement is opt-in. The installer prepares matching legacy device profiles
-from the local Xcode 26.5 fallback when available.
+replacement is opt-in. The installer prepares matching legacy device
+profiles from the local Xcode 26.5 fallback when available.
 
-On the maintainer's Intel macOS 26.7.4 (25G424), ChemSplash completed a
-generic iOS device Debug build with original assets, an arm64 executable and
-`Assets.car`. A second incremental run passed. The trusted local test used
-the explicit Swift plugin sandbox override and disabled signing. A clean
-install on another Mac, Release builds through this new route, signing,
-App Store upload and Simulator boot remain unverified. The published Hao
-payload remains the Beta 4 build-tested archive with host-cache compatibility
-limitations. See [Beta 4.13 routing and evidence](docs/BETA4.13-BUILD-ROUTING.md).
-
-Beta 4.11's native Xcode 26 asset route failed the PyManager and ChemSplash
-iOS Release tests when CoreSimulator reported no available runtime.
-The earlier successful build results above refer to a different test setup.
-See [Beta 4.10 host follow-up](docs/BETA4.10-HOST-FOLLOWUP.md) for the
-investigation.
+The installer app and PKG are Developer ID signed and Apple notarized.
+The Hao payload has host-cache compatibility limitations described in the
+[build routing guide](docs/BETA4.13-BUILD-ROUTING.md). Installation modifies
+the Xcode bundle. Keep the original Apple XIP for recovery.
 
 - [Status and historical results](docs/STATUS.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)

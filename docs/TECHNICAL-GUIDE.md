@@ -1,30 +1,23 @@
 # Technical guide
 
-## Current verified build scope
+## Current release and verified build scope
 
-The published Beta 4 runtime has recorded unsigned Release builds for
-BigTIFFViewer (macOS), PyManager (iOS device SDK), and ChemSplash (iOS device
-SDK) on the maintainer's Intel macOS 26.7.4 / Xcode 27.2 setup. Those builds
-used the Xcode 26.5 asset-tool fallback and a local CoreDevice client overlay.
-Installer Beta 4.8 is the current GitHub Latest release. It fixes selection of
-the Universal Xcode 26.5 fallback: Apple's release list contains duplicate
-ARM-only and Universal entries for the same version, and xcodes can otherwise
-choose the ARM-only first entry on Intel. The installer refreshes the release
-list, filters the requested release to its x86_64-capable entry, and moves an
-earlier non-native fallback aside. The Universal app was extracted locally;
-`actool`, `ibtool`, `ibtoold`, and `clang-stat-cache` each report `x86_64 arm64`.
-The Beta 4.8 app and package are Developer ID signed and notarized. The Xcode
-26.5 fallback is the asset-tool/host-tools route; Xcode 27.2 remains the
-selected SDK and compiler for the recorded builds. Xcode 27 Simulator
-service operation is still unavailable, app signing/upload and compatibility
-with other cache UUIDs remain unverified, and the published runtime's ABI-table
-status remains `unverified-cache-mismatch`. The current repository source is
-newer than that runtime and is not yet a reproducible binary build. For exact
-hashes and evidence, see [BETA4-BUILD-TESTED-RUNTIME.md](BETA4-BUILD-TESTED-RUNTIME.md).
-The historical sections below retain their original dates and candidate scope.
+The current notarized installer is version 0.2.0-beta4.13. On Intel
+macOS 26.7.4 (25G424), Xcode 27.2 with Hao completed ChemSplash iOS Release
+and Debug and OceanMapDownloader macOS Release after installation.
+PyManager iOS Release timed out during storyboard compilation. The tests
+used unsigned builds and the explicit trusted-source Swift plugin override.
+See [post-install results](BETA4.13-POSTINSTALL-TESTS.md).
+
+Hao asset tools are the default CLI route. Xcode 26.5 remains an optional
+native asset fallback. System CoreSimulator replacement is opt-in.
+The [Apple submission requirements](https://developer.apple.com/app-store/submitting/)
+specify the iOS 27 SDK starting April 2027. The tested build demonstrates
+SDK compilation. Distribution signing, upload and Simulator boot remain
+unverified. Historical sections below retain their original scope.
 
 This document is the authoritative engineering reference for Intel-Hao-Xcode27.
-It describes the current prototype, exact build pins, installer behavior,
+It describes the build integration, exact build pins, installer behavior,
 Hao changes, known failures, release boundaries, and how to reproduce the work.
 The short acceptance matrix is in [STATUS.md](STATUS.md).
 Chronology and evidence labels are in [EXPERIMENT-LOG.md](EXPERIMENT-LOG.md);
@@ -33,10 +26,11 @@ and reproducible triage commands are in [DIAGNOSTICS.md](DIAGNOSTICS.md).
 
 ## 1. Goal and support boundary
 
-The experiment runs Xcode 27.2's ARM64/ARM64e program images on an Intel
+The integration runs Xcode 27.2's ARM64/ARM64e program images on an Intel
 x86_64 Mac running macOS Tahoe 26 by embedding the open-source Hao runtime.
-The current result is an experimental GUI launcher. It is not a general ARM
-compatibility layer, a supported Xcode port, or a working iOS Simulator port.
+The launcher provides access to Xcode 27.2 through Hao. The tested build scope
+is documented above. General ARM execution and iOS Simulator boot are outside
+the verified scope.
 
 The exact prebuilt payload is valid only for this matrix:
 
