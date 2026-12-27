@@ -152,6 +152,11 @@ if [[ -n "$xcode26_developer" && -x "$xcode26_developer/usr/bin/actool" ]]; then
     xcode26_app=$(cd "$xcode26_developer/../.." && pwd)
     echo "[privileged] Installing Xcode 26 asset-tool device profiles from $xcode26_app."
     /bin/bash "$payload/scripts/install-xcode26-simulator-device-profiles.sh" "$xcode26_app"
+    # The Xcode 26 asset tools read the legacy screen fields even when the
+    # system CoreSimulator framework uses the newer profile schema.
+    source "$payload/scripts/installer-python.sh"
+    installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --legacy-asset-profiles --apply
+    installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --legacy-asset-profiles --verify
 else
     echo "[privileged] No Xcode 26 profile source was prepared; Hao-only asset builds remain available." >&2
 fi

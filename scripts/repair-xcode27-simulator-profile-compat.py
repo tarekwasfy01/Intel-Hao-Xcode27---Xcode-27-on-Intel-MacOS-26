@@ -173,6 +173,8 @@ def restore(backup: pathlib.Path, root: pathlib.Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profiles-root", type=pathlib.Path, default=DEFAULT_ROOT)
+    parser.add_argument("--legacy-asset-profiles", action="store_true",
+                        help="also populate legacy screen fields for the Xcode 26 asset fallback")
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--preflight", action="store_true",
                            help="check system profile host and simulator quiescence without changing files")
@@ -191,7 +193,7 @@ def main() -> int:
             fail("System profile operations require sudo. No change was made.", 77)
         version = load_plist(HOST_FRAMEWORK_INFO).get("CFBundleShortVersionString")
         policy = profile_policy(version)
-        if policy == "native" and not args.restore:
+        if policy == "native" and not args.restore and not args.legacy_asset_profiles:
             print(f"CoreSimulator {version} uses the current profile schema; legacy mapping skipped.")
             if not args.preflight:
                 print("Profiles needing legacy screen fields: 0")

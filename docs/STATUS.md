@@ -18,14 +18,12 @@ does not validate the Hao runtime ABI tables; the published runtime manifest
 still marks host-cache compatibility as unverified. See
 [Beta 4.8 release notes](BETA4.8-RELEASE-NOTES.md).
 
-## Next installer candidate — Beta 4.9
+## Next installer candidate — Beta 4.10
 
-The Beta 4.9 candidate adds Xcode 26.5 CoreSimulator device-type profiles
-when the native asset fallback is prepared. The Developer ID app and PKG
-passed Apple notarization and Gatekeeper assessment. The full iOS build
-after profile installation remains unverified. The candidate has not been
-published as a GitHub release. See
-[Beta 4.9 release-candidate notes](BETA4.9-RELEASE-CANDIDATE.md).
+The notarized Beta 4.10 installer adds legacy screen fields after installing
+Xcode 26.5 device profiles. Beta 4.9 iOS builds failed at asset thinning;
+the macOS smoke build timed out. Post-install verification remains pending.
+See [Beta 4.10 notes](BETA4.10-RELEASE-NOTES.md).
 
 Earlier Beta 3-runtime results include GeoDataConverter (macOS),
 BigTIFFViewer (macOS/iOS device), ChemSplash (macOS/iOS device), NTFSWriter,

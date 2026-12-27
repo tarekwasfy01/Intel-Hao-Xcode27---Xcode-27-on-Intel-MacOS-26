@@ -72,12 +72,11 @@ unestablished.
 See [Beta 4.8 release notes](docs/BETA4.8-RELEASE-NOTES.md) for the exact
 installer change and validation scope.
 
-**Next installer candidate:** Beta 4.9 adds automatic installation of the
-matching Xcode 26.5 CoreSimulator device profiles when the native Xcode 26
-asset fallback is prepared. This addresses an `actool` failure during iOS
-asset thinning. The local candidate is not yet a verified release: a full iOS
-build after applying those profiles is still pending. The app and PKG are
-Developer ID signed and Apple notarized. See [Beta 4.9 candidate notes](docs/BETA4.9-RELEASE-CANDIDATE.md).
+**Next installer candidate:** Beta 4.10 adds legacy screen fields after
+installing Xcode 26.5 device profiles. Beta 4.9 iOS builds failed during asset
+thinning with missing screen fields. The app and PKG are Developer ID signed
+and notarized. Post-install builds remain to be verified.
+See [Beta 4.10 notes](docs/BETA4.10-RELEASE-NOTES.md).
 
 - [Status and historical results](docs/STATUS.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)
