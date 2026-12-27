@@ -55,6 +55,10 @@ See [installation flow](docs/INSTALLER-FLOW.md) and
 
 ## Beta 4.13
 
+Post-install tests passed for ChemSplash iOS Release and OceanMapDownloader
+macOS Release. PyManager iOS exceeded the 360-second limit during
+storyboard compilation. See [post-install results](docs/BETA4.13-POSTINSTALL-TESTS.md).
+
 The Beta 4.13 installer defaults to the Hao-translated Xcode 27 asset tools
 for CLI builds. The Xcode 26.5 native fallback remains available through
 `INTEL_HAO_ASSET_BACKEND=xcode26`. System-wide CoreSimulator framework

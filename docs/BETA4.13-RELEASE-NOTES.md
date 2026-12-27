@@ -1,5 +1,14 @@
 # Intel-Hao-Xcode27 Beta 4.13
 
+## Post-install test results
+
+After installation on the maintainer's Intel Mac, ChemSplash iOS Release
+and OceanMapDownloader macOS Release passed. ChemSplash iOS Debug also
+passed. PyManager iOS Release timed out after 360 seconds during storyboard
+compilation. All tests disabled signing and explicitly enabled the
+Swift plugin sandbox workaround for trusted local source. These results
+do not establish clean-host or Simulator compatibility.
+
 ## What changed
 
 - Restores Hao-translated Xcode 27 asset compilation as the default CLI
@@ -21,8 +30,8 @@ Swift plugin sandbox for trusted source and disabled code signing.
 
 Beta 4.11's native asset route failed PyManager and ChemSplash iOS Release
 builds with no available simulator runtimes. Beta 4.13 has not yet been
-validated by a clean install on a second Mac. Full Release builds with the
-new default, simulator boot, signing and App Store upload remain unverified.
+validated by a clean install on a second Mac. Other Release projects,
+simulator boot, signing and App Store upload remain unverified.
 
 The Hao archive is unchanged from the Beta 4 build-tested payload. Its
 manifest still records host-cache compatibility limitations. Installer
