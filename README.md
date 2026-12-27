@@ -43,7 +43,7 @@ brew install --cask tarekwasfy01/intel-hao-xcode27/intel-hao-xcode27
 See [Homebrew cask details](docs/HOMEBREW.md). Each new latest release must
 include the fixed `Intel-Hao-Xcode27-Installer-latest-DeveloperID.pkg` alias.
 
-1. Obtain the installer from the project's GitHub Releases page.
+1. Obtain the installer from the project's GitHub Releases page. https://github.com/tarekwasfy01/Intel-Hao-Xcode27---Xcode-27-on-Intel-MacOS-26/releases
 2. Open the installer and choose **Install & Resume**. Review Apple's Xcode
    agreement and approve macOS administrator authorization when requested.
 3. Launch **Xcode 27 via Hao** from Applications.
