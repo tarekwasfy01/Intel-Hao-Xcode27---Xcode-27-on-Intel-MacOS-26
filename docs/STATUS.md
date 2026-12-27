@@ -20,13 +20,11 @@ still marks host-cache compatibility as unverified. See
 
 ## Next installer candidate — Beta 4.9
 
-The local Beta 4.9 candidate adds the missing Xcode 26.5 CoreSimulator
-device-type profiles to the installer flow when its native asset fallback is
-available. Its local app and unsigned PKG build successfully, and the required
-profile-install helper is bundled. The current PyManager iOS build still
-fails during Xcode 26 `actool` asset thinning before profiles are applied; a
-post-install build is the required confirmation. The app and PKG are Developer ID signed and Apple notarized. The candidate
-has not been published. See
+The Beta 4.9 candidate adds Xcode 26.5 CoreSimulator device-type profiles
+when the native asset fallback is prepared. The Developer ID app and PKG
+passed Apple notarization and Gatekeeper assessment. The full iOS build
+after profile installation remains unverified. The candidate has not been
+published as a GitHub release. See
 [Beta 4.9 release-candidate notes](BETA4.9-RELEASE-CANDIDATE.md).
 
 Earlier Beta 3-runtime results include GeoDataConverter (macOS),
