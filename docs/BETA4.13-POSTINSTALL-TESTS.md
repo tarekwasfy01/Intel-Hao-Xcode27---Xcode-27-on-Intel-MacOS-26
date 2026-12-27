@@ -1,5 +1,8 @@
 # Beta 4.13 post-install build tests
 
+For simulator testing, use the [Xcode 26 workaround](SIMULATOR-WORKAROUND.md)
+when compatible. These tests cover device and macOS builds.
+
 The installer completed with exit 0 on Intel macOS 26.7.4 (25G424).
 The installed Hao library matched the Beta 4 build-tested payload
 (`3817ae13f4eb8f572e2909c7b321c9e7e962f153186a0355b21d2c60611b31d5`).

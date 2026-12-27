@@ -15,6 +15,14 @@ of iOS 15 or later. [Apple's submission requirements](https://developer.apple.co
 explain the policy. This project provides a path to building with that SDK
 on Intel. App Store acceptance still depends on Apple's validation and review.
 
+## Simulator workaround
+
+For simulator testing, we recommend a separate **Xcode 26** installation with
+its matching iOS Simulator runtime. Xcode 27 via Hao remains the device-build
+toolchain. The Xcode 27 Components download may hang at Preparing.
+See the [Simulator workaround guide](docs/SIMULATOR-WORKAROUND.md) for setup
+and compatibility limits.
+
 ## Verified on Intel Tahoe
 
 With Xcode 27.2 on Intel macOS 26.7.4 (25G424), post-install tests completed:

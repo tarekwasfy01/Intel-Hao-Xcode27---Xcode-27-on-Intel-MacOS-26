@@ -1,5 +1,10 @@
 # Diagnostic runbook
 
+# Simulator testing
+
+For compatible apps, use a separate Xcode 26 Simulator installation.
+See [Simulator workaround](SIMULATOR-WORKAROUND.md) for setup and limitations.
+
 ## Current known-good project build evidence
 
 The published Beta 4 Hao runtime completed unsigned Release builds for

@@ -1,5 +1,9 @@
 # Project status
 
+**Simulator:** We recommend the separate Xcode 26 simulator workflow for
+compatible apps. See [Simulator workaround](SIMULATOR-WORKAROUND.md).
+Xcode 27 Simulator boot remains unverified.
+
 ## Current published status
 
 The signed and notarized installer **0.2.0-beta4.13** is the GitHub Latest

@@ -1,5 +1,8 @@
 # Technical guide
 
+For simulator workflows, follow the [Xcode 26 workaround](SIMULATOR-WORKAROUND.md).
+The Xcode 27 Settings download and CoreSimulator boot path remain unverified.
+
 ## Current release and verified build scope
 
 The current notarized installer is version 0.2.0-beta4.13. On Intel

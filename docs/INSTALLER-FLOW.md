@@ -1,5 +1,9 @@
 # Installer flow
 
+**Simulator:** For testing, we recommend a separate Xcode 26 installation
+with its matching runtime. The installer does not guarantee Xcode 27 Simulator
+boot. See [Simulator workaround](SIMULATOR-WORKAROUND.md).
+
 The complete phase-by-phase implementation and recovery notes are in the
 [technical guide](TECHNICAL-GUIDE.md#4-installer-phases-and-recovery).
 

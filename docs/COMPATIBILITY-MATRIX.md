@@ -1,5 +1,8 @@
 # Compatibility and validation matrix
 
+For simulator testing, use the [recommended Xcode 26 workaround](SIMULATOR-WORKAROUND.md)
+where the app and host are compatible. Xcode 27 Simulator boot remains unverified.
+
 ## Current release and build evidence
 
 Version 0.2.0-beta4.13 is the current signed and notarized GitHub release.

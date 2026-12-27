@@ -1,5 +1,9 @@
 # CoreSimulator profile compatibility experiment
 
+For normal simulator testing, we recommend the separate
+[Xcode 26 workflow](SIMULATOR-WORKAROUND.md). The profile repairs below are
+experimental and do not establish Xcode 27 Simulator support.
+
 ## Host version selection — 2026-12-15
 
 The installer applies the legacy screen-field migration only to CoreSimulator
@@ -84,3 +88,8 @@ same-Xcode profile conversion instead of replacing device profiles with an
 Xcode 26 donor set. It still uses a separate Xcode 26.5 framework overlay for
 Intel host slices; that overlay remains experimental and excluded from the
 public installer.
+
+## Further proposals
+
+See [Simulator fallback proposals](SIMULATOR-FALLBACK-IDEAS.md) for GUI routing,
+native export/import and alternative workflows.
