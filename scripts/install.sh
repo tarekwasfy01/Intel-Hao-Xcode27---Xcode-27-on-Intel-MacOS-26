@@ -344,7 +344,7 @@ echo "[privileged] Diagnostic log: $privileged_log"
 if ! sudo /bin/bash "$root/scripts/install-root-phase.sh" \
     "$xcode" "$prebuilt" "$launcher" "$dest" "$work" "$home" \
     "${INTEL_HAO_ALLOW_APPLE_XIP_TRUST_UNAVAILABLE:-NO}" "$privileged_log" "$xcode_license_consent" \
-    "$native_xcode26_developer"; then
+    "$native_xcode26_developer" "${INTEL_HAO_INSTALL_NATIVE_ASSET_HOST:-NO}"; then
     echo "[privileged] Xcode or launcher deployment failed. Captured administrator-phase output follows:" >&2
     if [[ -r "$privileged_log" ]]; then
         /usr/bin/tail -n 100 "$privileged_log" >&2

@@ -139,6 +139,7 @@ payload_scripts=(
     swiftpm-hao.sh
     repair-xcode27-simulator-profile-compat.py
     install-xcode26-simulator-device-profiles.sh
+    install-intel-simulator-host-frameworks.sh
     run-optional-simulator-profile-repair.sh
     launch-xcode.sh
     open-system-components-installer.sh

@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/scripts/installer-python.sh"
 # A local Xcode 26 is optional. Its tools stay in their own bundle and use
 # their matching frameworks. No Apple binaries are copied into the installer.
-asset_backend=${INTEL_HAO_ASSET_BACKEND:-auto}
+asset_backend=${INTEL_HAO_ASSET_BACKEND:-hao}
 case "$asset_backend" in auto|xcode26|hao) ;; *) echo "Invalid INTEL_HAO_ASSET_BACKEND." >&2; exit 64 ;; esac
 native_dev=${HAO_NATIVE_XCODE_DEVELOPER_DIR:-${HAO_NATIVE_ASSET_DEVELOPER_DIR:-${INTEL_HAO_NATIVE_IB_DEVELOPER_DIR:-}}}
 if [[ "$asset_backend" != hao && -z "$native_dev" ]]; then
@@ -207,7 +207,7 @@ if [[ "$has_build_action" == YES ]]; then
         --setting "INTEL_HAO_JSC_USE_JIT=$INTEL_HAO_JSC_USE_JIT" \
         --setting "INTEL_HAO_NATIVE_ACTOOL=$native_actool" \
         --setting "INTEL_HAO_XCODE26_FRAMEWORK_PATH=$native_framework_path" \
-        --setting "INTEL_HAO_NATIVE_ASSET_COMPILE=${INTEL_HAO_NATIVE_ASSET_COMPILE:-YES}")
+        --setting "INTEL_HAO_NATIVE_ASSET_COMPILE=${INTEL_HAO_NATIVE_ASSET_COMPILE:-$([[ "$asset_backend" == xcode26 ]] && echo YES || echo NO)}")
     set -- "$@" "ASSETCATALOG_EXEC=$asset_wrapper" \
         "INTEL_HAO_ACTOOL=$INTEL_HAO_ACTOOL" \
         "INTEL_HAO_ASSET_VERSION_CACHE=$INTEL_HAO_ASSET_VERSION_CACHE"

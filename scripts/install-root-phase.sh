@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -lt 7 || $# -gt 10 ]]; then
+if [[ $# -lt 7 || $# -gt 11 ]]; then
     echo "Usage: $0 Xcode.app prebuilt-Hao launcher.app destination.app support-directory home-directory trust-unavailable [diagnostic-log] [license-consent] [Xcode26-Developer-dir]" >&2
     exit 64
 fi
@@ -143,22 +143,31 @@ fi
 /bin/bash "$payload/scripts/run-optional-simulator-profile-repair.sh" \
     "$payload/scripts/repair-xcode27-simulator-profile-compat.py"
 
-# Xcode 26's Intel asset tools also need their device-type database. Xcode 27
-# replaced those entries with a newer profile schema, which makes the native
-# Xcode 26 actool report that no built-in iPhone/iPad type exists even though
-# the tool and SDK are present. Restore the matching profile set from the
-# already-prepared user-local Xcode 26 bundle, retaining a dated backup.
+# Retain the matching legacy device profiles used by the successful
+# Hao device build. Host framework replacement remains explicitly optional.
 if [[ -n "$xcode26_developer" && -x "$xcode26_developer/usr/bin/actool" ]]; then
     xcode26_app=$(cd "$xcode26_developer/../.." && pwd)
-    echo "[privileged] Installing Xcode 26 asset-tool device profiles from $xcode26_app."
+    host_ready=NO
+    if [[ "${11:-NO}" == YES ]]; then
+        echo "[simulator-host] Optional Intel host framework repair requested."
+        if /bin/bash "$payload/scripts/install-intel-simulator-host-frameworks.sh" "$xcode26_app"; then
+            host_ready=YES
+        else
+            echo "[simulator-host] Host repair deferred or failed; close Xcode and Simulator before retrying." >&2
+        fi
+    fi
+    echo "[privileged] Installing matching legacy device profiles from $xcode26_app."
     /bin/bash "$payload/scripts/install-xcode26-simulator-device-profiles.sh" "$xcode26_app"
-    # The Xcode 26 asset tools read the legacy screen fields even when the
-    # system CoreSimulator framework uses the newer profile schema.
     source "$payload/scripts/installer-python.sh"
     installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --legacy-asset-profiles --apply
     installer_python "$payload/scripts/repair-xcode27-simulator-profile-compat.py" --legacy-asset-profiles --verify
+    if [[ "$host_ready" == YES ]]; then
+        if /bin/launchctl print system/com.apple.CoreSimulator.simdiskimaged >/dev/null 2>&1; then
+            /bin/launchctl kickstart -k system/com.apple.CoreSimulator.simdiskimaged || true
+        fi
+    fi
 else
-    echo "[privileged] No Xcode 26 profile source was prepared; Hao-only asset builds remain available." >&2
+    echo "[Hao assets] No Xcode 26 profile source was prepared; keeping existing profiles." >&2
 fi
 
 /bin/mkdir -p "$support/disabled-platforms"

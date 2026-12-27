@@ -22,7 +22,8 @@ native_compile=NO
 for argument in "$@"; do
     if [[ "$argument" == --compile ]]; then native_compile=YES; fi
 done
-if [[ ( "${1:-}" == --print-asset-tag-combinations || ( "$native_compile" == YES && "${INTEL_HAO_NATIVE_ASSET_COMPILE:-NO}" == YES ) ) && -x "${INTEL_HAO_NATIVE_ACTOOL:-/nonexistent}" ]]; then
+if [[ ( "${1:-}" == --print-asset-tag-combinations || "$native_compile" == YES ) &&
+      "${INTEL_HAO_NATIVE_ASSET_COMPILE:-NO}" == YES && -x "${INTEL_HAO_NATIVE_ACTOOL:-/nonexistent}" ]]; then
     # Use the configured host tool for discovery and compilation when Hao's
     # asset service cannot complete the operation.
     developer_dir="${INTEL_HAO_NATIVE_ACTOOL%/usr/bin/actool}"

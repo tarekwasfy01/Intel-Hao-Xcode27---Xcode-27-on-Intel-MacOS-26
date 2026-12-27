@@ -53,30 +53,28 @@ original XIP and backups for recovery. Installation modifies the Xcode bundle.
 See [installation flow](docs/INSTALLER-FLOW.md) and
 [diagnostics](docs/DIAGNOSTICS.md) before troubleshooting.
 
-## Current scope
+## Beta 4.13
 
-The current installer release is **0.2.0 Beta 4.8**. It fixes Xcode 26 asset
-fallback selection on Intel: the installer now chooses Apple's Universal XIP
-instead of the ARM-only duplicate and accepts the fallback only after
-`actool`, `ibtool`, `ibtoold`, and `clang-stat-cache` pass the x86_64 check.
-The Universal fallback was downloaded and validated on the maintainer's Intel
-Tahoe host. Beta 4.8 is Developer ID signed and Apple notarized. Its Hao
-runtime is the separately published Beta 4 build-tested archive; the runtime
-manifest still marks host-cache compatibility as unverified. The project
-build results above belong to that runtime and the maintainer-host setup, not
-to every runtime/source revision or a clean Mac. Simulator support, signing
-the built apps, App Store validation/upload, and compatibility with other
-host cache UUIDs (including plain x86_64-only pre-AVX2 caches) remain
-unestablished.
+The Beta 4.13 installer defaults to the Hao-translated Xcode 27 asset tools
+for CLI builds. The Xcode 26.5 native fallback remains available through
+`INTEL_HAO_ASSET_BACKEND=xcode26`. System-wide CoreSimulator framework
+replacement is opt-in. The installer prepares matching legacy device profiles
+from the local Xcode 26.5 fallback when available.
 
-See [Beta 4.8 release notes](docs/BETA4.8-RELEASE-NOTES.md) for the exact
-installer change and validation scope.
+On the maintainer's Intel macOS 26.7.4 (25G424), ChemSplash completed a
+generic iOS device Debug build with original assets, an arm64 executable and
+`Assets.car`. A second incremental run passed. The trusted local test used
+the explicit Swift plugin sandbox override and disabled signing. A clean
+install on another Mac, Release builds through this new route, signing,
+App Store upload and Simulator boot remain unverified. The published Hao
+payload remains the Beta 4 build-tested archive with host-cache compatibility
+limitations. See [Beta 4.13 routing and evidence](docs/BETA4.13-BUILD-ROUTING.md).
 
-**Next installer candidate:** Beta 4.10 adds legacy screen fields after
-installing Xcode 26.5 device profiles. Beta 4.9 iOS builds failed during asset
-thinning with missing screen fields. The app and PKG are Developer ID signed
-and notarized. Post-install builds remain to be verified.
-See [Beta 4.10 notes](docs/BETA4.10-RELEASE-NOTES.md).
+Beta 4.11's native Xcode 26 asset route failed the PyManager and ChemSplash
+iOS Release tests when CoreSimulator reported no available runtime.
+The earlier successful build results above refer to a different test setup.
+See [Beta 4.10 host follow-up](docs/BETA4.10-HOST-FOLLOWUP.md) for the
+investigation.
 
 - [Status and historical results](docs/STATUS.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)
